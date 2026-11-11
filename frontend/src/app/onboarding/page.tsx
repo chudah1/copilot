@@ -8,6 +8,10 @@ import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { formatCurrency } from "@/lib/utils";
 import {
+  clearPendingStressTest,
+  readPendingStressTest,
+} from "@/lib/stress-test-intent";
+import {
   EMPTY_WIZARD_STATE,
   recoverWizardStateForMissingHolding,
   resolveInitialWizardState,
@@ -90,14 +94,23 @@ function WizardInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryHoldingId = searchParams.get("holding_id");
-  const freshImport = searchParams.get("source") === "import";
+  const source = searchParams.get("source");
+  const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
+  const freshImport = source === "import" || source === "stress-test";
   const initialState = resolveInitialWizardState(loadState(), {
     queryHoldingId,
     freshImport,
   });
+  const pendingStressTest = source === "stress-test" && stressTestTicker
+    ? readPendingStressTest(stressTestTicker)
+    : null;
+  const resumedInitialState = pendingStressTest?.draftThesis && !initialState.answer1.trim()
+    ? { ...initialState, answer1: pendingStressTest.draftThesis }
+    : initialState;
 
-  const [step, setStep] = useState<Step>(() => inferInitialStep(initialState));
-  const [wizardState, setWizardState] = useState<WizardState>(initialState);
+  const [step, setStep] = useState<Step>(() =>
+    source === "stress-test" ? "QUESTION_1" : inferInitialStep(resumedInitialState));
+  const [wizardState, setWizardState] = useState<WizardState>(resumedInitialState);
   const [holding, setHolding] = useState<HoldingContext | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -114,12 +127,12 @@ function WizardInner() {
   }, [wizardState]);
 
   useEffect(() => {
-    if (!freshImport) return;
+    if (source !== "import") return;
     const nextParams = new URLSearchParams(searchParams.toString());
     nextParams.delete("source");
     const query = nextParams.toString();
     router.replace(`/onboarding${query ? `?${query}` : ""}`, { scroll: false });
-  }, [freshImport, router, searchParams]);
+  }, [router, searchParams, source]);
 
   useEffect(() => {
     api
@@ -243,6 +256,7 @@ function WizardInner() {
       // Best-effort — the greeting is a nicety, never a blocker.
       await api.put("/api/settings", { display_name: name }).catch(() => null);
     }
+    if (stressTestTicker) clearPendingStressTest(stressTestTicker);
     router.push(`/dashboard/positions/${holding.ticker}?source=onboarding`);
   };
 

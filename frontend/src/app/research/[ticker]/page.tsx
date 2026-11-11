@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { AlertTriangle, Eye, Shield, TrendingDown, ArrowRight, CheckCircle } from "lucide-react";
@@ -8,6 +8,10 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  readPendingStressTest,
+  savePendingStressTest,
+} from "@/lib/stress-test-intent";
 import { toast } from "sonner";
 import type { StressTestResult } from "@/types";
 
@@ -57,7 +61,38 @@ export default function ResearchPage() {
   const watchItems = result?.what_to_watch ?? [];
   const candidateSignals = result?.candidate_signals ?? [];
 
-  const showGate = !authLoading && !isAuthenticated && hasUsedSessionTest;
+  const showGate = !result && !authLoading && !isAuthenticated && hasUsedSessionTest;
+  const continuationPath = `/research/${encodeURIComponent(ticker)}?resume=1`;
+
+  useEffect(() => {
+    if (authLoading || !isAuthenticated || result) return;
+    const pending = readPendingStressTest(ticker);
+    if (!pending) return;
+
+    // Restore the exact analysis that earned the signup instead of making the
+    // investor repeat the stress test after authentication.
+    const restore = window.setTimeout(() => {
+      setDraftThesis(pending.draftThesis);
+      setResult(pending.result);
+    }, 0);
+    return () => window.clearTimeout(restore);
+  }, [authLoading, isAuthenticated, result, ticker]);
+
+  function authDestination(route: "/login" | "/register") {
+    const query = new URLSearchParams({ next: continuationPath });
+    return `${route}?${query.toString()}`;
+  }
+
+  function continueThroughAuth(route: "/login" | "/register") {
+    if (result) savePendingStressTest(ticker, draftThesis, result);
+    router.push(authDestination(route));
+  }
+
+  function startSaveFlow() {
+    if (result) savePendingStressTest(ticker, draftThesis, result);
+    const query = new URLSearchParams({ source: "stress-test", ticker });
+    router.push(`/connect?${query.toString()}`);
+  }
 
   async function runStressTest() {
     if (!isAuthenticated) {
@@ -74,6 +109,7 @@ export default function ResearchPage() {
       });
       setResult(data);
       if (!isAuthenticated) {
+        savePendingStressTest(ticker, draftThesis, data);
         sessionStorage.setItem(SESSION_KEY, "1");
         window.dispatchEvent(new Event(SESSION_EVENT));
       }
@@ -90,7 +126,13 @@ export default function ResearchPage() {
   }
 
   if (showGate && !isAuthenticated) {
-    return <GatePage ticker={ticker} onLogin={() => router.push("/login")} onRegister={() => router.push("/register")} />;
+    return (
+      <GatePage
+        ticker={ticker}
+        onLogin={() => continueThroughAuth("/login")}
+        onRegister={() => continueThroughAuth("/register")}
+      />
+    );
   }
 
   return (
@@ -424,8 +466,8 @@ export default function ResearchPage() {
               </div>
               <p className="font-sans text-sm text-muted-foreground leading-relaxed">
                 {isAuthenticated
-                  ? "Add the position, write why you own it, and PenKeep will check new evidence against that reason."
-                  : "Create an account to save the decision. PenKeep will alert you only when new evidence directly tests something you wrote."}
+                  ? "Add the real position details, then put your reason and break condition on record. This stress test will stay with you through the setup."
+                  : "Create an account to keep this exact stress test. You will return here after signup, with your writing and result intact."}
               </p>
               {candidateSignals.length > 0 && (
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -441,18 +483,18 @@ export default function ResearchPage() {
               )}
               <div className="flex gap-2 pt-1">
                 {isAuthenticated ? (
-                  <Button onClick={() => router.push("/dashboard")} className="flex-1">
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Open dashboard</span>
+                  <Button onClick={startSaveFlow} className="flex-1">
+                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Save {ticker} thesis</span>
                     <ArrowRight className="w-3.5 h-3.5 ml-2" />
                   </Button>
                 ) : (
-                  <Button onClick={() => router.push("/register")} className="flex-1">
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Create free account</span>
+                  <Button onClick={() => continueThroughAuth("/register")} className="flex-1">
+                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Save this stress test</span>
                     <ArrowRight className="w-3.5 h-3.5 ml-2" />
                   </Button>
                 )}
                 {!isAuthenticated && (
-                  <Button variant="outline" onClick={() => router.push("/login")} className="flex-1">
+                  <Button variant="outline" onClick={() => continueThroughAuth("/login")} className="flex-1">
                     <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Sign in</span>
                   </Button>
                 )}

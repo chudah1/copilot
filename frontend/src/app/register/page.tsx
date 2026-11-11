@@ -1,22 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
+import { safeAuthRedirect } from "@/lib/auth-redirect";
 import { WaitlistForm } from "@/app/_mkt/waitlist-form";
 
 const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
 
-export default function RegisterPage() {
+function RegisterPageInner() {
   const { register } = useAuth();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const next = searchParams.get("next");
+  const redirectTo = next ? safeAuthRedirect(next, "/connect") : null;
 
   const passwordOk = password.length >= 8;
 
@@ -65,7 +70,7 @@ export default function RegisterPage() {
     }
     setLoading(true);
     try {
-      await register(email, password);
+      await register(email, password, redirectTo);
     } catch (error: unknown) {
       setError(getErrorMessage(error, "Registration failed"));
     } finally {
@@ -95,7 +100,10 @@ export default function RegisterPage() {
       footer={(
         <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
           Already have an account?{" "}
-          <Link href="/login" className="underline underline-offset-2 hover:text-foreground transition-colors">
+          <Link
+            href={redirectTo ? `/login?next=${encodeURIComponent(redirectTo)}` : "/login"}
+            className="underline underline-offset-2 hover:text-foreground transition-colors"
+          >
             Sign in
           </Link>
         </p>
@@ -148,5 +156,13 @@ export default function RegisterPage() {
         </form>
       </div>
     </AuthShell>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={null}>
+      <RegisterPageInner />
+    </Suspense>
   );
 }

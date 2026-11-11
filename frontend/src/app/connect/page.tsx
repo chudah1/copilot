@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { getApiBaseUrl } from "@/lib/api-base";
 import { AuthGuard } from "@/components/layout/auth-guard";
@@ -92,23 +92,23 @@ function Note({ children }: { children: React.ReactNode }) {
 
 const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
 
-export default function ConnectPage() {
+function ConnectPageInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [tab, setTab] = useState<TabId>("manual");
 
   // When reached from the dashboard/settings ("add another source") rather than
   // first-run onboarding, return the user where they came from instead of
   // dropping them back into the onboarding flow.
-  const [returnTo, setReturnTo] = useState<string | null>(null);
-  useEffect(() => {
-    // Read once after mount (render null first) to avoid a hydration mismatch
-    // on the URL param.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setReturnTo(new URLSearchParams(window.location.search).get("return"));
-  }, []);
+  const returnTo = searchParams.get("return");
+  const entrySource = searchParams.get("source");
+  const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
   const addingMore = returnTo === "dashboard" || returnTo === "settings";
-  const afterImport = () =>
-    returnTo === "dashboard" ? "/dashboard"
+  const isStressTestFlow = entrySource === "stress-test" && Boolean(stressTestTicker);
+  const afterImport = (holdingId?: string) =>
+    isStressTestFlow && holdingId
+      ? `/onboarding?source=stress-test&holding_id=${encodeURIComponent(holdingId)}&ticker=${encodeURIComponent(stressTestTicker!)}`
+      : returnTo === "dashboard" ? "/dashboard"
       : returnTo === "settings" ? "/settings"
         : "/onboarding?source=import";
 
@@ -117,8 +117,8 @@ export default function ConnectPage() {
   const [brokerError, setBrokerError] = useState("");
   const [brokerLoading, setBrokerLoading] = useState(false);
 
-  const [ticker, setTicker] = useState("");
-  const [name, setName] = useState("");
+  const [ticker, setTicker] = useState(stressTestTicker ?? "");
+  const [name, setName] = useState(stressTestTicker ?? "");
   const [quantity, setQuantity] = useState("");
   const [avgCost, setAvgCost] = useState("");
   const [manualError, setManualError] = useState("");
@@ -128,7 +128,17 @@ export default function ConnectPage() {
   const [csvError, setCsvError] = useState("");
   const [csvLoading, setCsvLoading] = useState(false);
   const [csvResult, setCsvResult] = useState("");
-  const activeTab = TAB_DETAILS[tab];
+  const activeTab = isStressTestFlow && tab === "manual"
+    ? {
+        eyebrow: "Your saved stress test",
+        title: `Keep the ${stressTestTicker} reasoning with the real position.`,
+        body: "Add the holding details, then review the reason and break condition while the analysis is still in front of you.",
+        note: "Your stress-test result and draft are still saved in this browser session.",
+        formTitle: `Add ${stressTestTicker} to your record`,
+        formBody: "Use the real share count and average cost. You can connect the rest of your portfolio later.",
+        after: "Next: review the reason you already wrote and define what would change your mind.",
+      }
+    : TAB_DETAILS[tab];
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,7 +164,7 @@ export default function ConnectPage() {
     setManualError("");
     setManualLoading(true);
     try {
-      await api.post<Holding>("/api/portfolio/holdings", {
+      const holding = await api.post<Holding>("/api/portfolio/holdings", {
         ticker: ticker.toUpperCase(),
         name,
         quantity: parseFloat(quantity),
@@ -164,7 +174,7 @@ export default function ConnectPage() {
       setName("");
       setQuantity("");
       setAvgCost("");
-      router.push(afterImport());
+      router.push(afterImport(holding.id));
     } catch (error: unknown) {
       setManualError(getErrorMessage(error, "Failed to add holding"));
     } finally {
@@ -210,13 +220,17 @@ export default function ConnectPage() {
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)]">
                 <div className="space-y-3">
                   <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
-                    {addingMore ? "Add a source" : "Getting started"}
+                    {isStressTestFlow ? "Saved stress test" : addingMore ? "Add a source" : "Getting started"}
                   </p>
                   <h1 className="font-display italic text-[2.4rem] leading-tight text-foreground">
-                    {addingMore ? "Add more holdings." : "Connect your portfolio."}
+                    {isStressTestFlow
+                      ? `Add ${stressTestTicker} to your record.`
+                      : addingMore ? "Add more holdings." : "Connect your portfolio."}
                   </h1>
                   <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
-                    {addingMore
+                    {isStressTestFlow
+                      ? "Your analysis is preserved. Add this one real position now, then put the reason and break condition on record. The rest of your portfolio can wait."
+                      : addingMore
                       ? "Connect another broker, upload a CSV, or add a position by hand. New holdings are added to what you already have."
                       : "Import what you own, then write the thesis for your largest position by value."}
                   </p>
@@ -228,7 +242,9 @@ export default function ConnectPage() {
                       Outcome
                     </p>
                     <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                      Holdings in first. Thesis work next.
+                      {isStressTestFlow
+                        ? `Your ${stressTestTicker} analysis, kept intact.`
+                        : "Holdings in first. Thesis work next."}
                     </p>
                   </div>
                   <div className="border border-border/60 bg-background/70 p-4">
@@ -236,14 +252,16 @@ export default function ConnectPage() {
                       Fastest route
                     </p>
                     <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                      Pick the path that gets you to one written position fastest.
+                      {isStressTestFlow
+                        ? "One real position now. The rest can wait."
+                        : "Pick the path that gets you to one written position fastest."}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="product-panel p-2">
+            {!isStressTestFlow && <div className="product-panel p-2">
               <div className="grid gap-2 md:grid-cols-3">
                 {TABS.map((t) => (
                   <button
@@ -259,7 +277,7 @@ export default function ConnectPage() {
                   </button>
                 ))}
               </div>
-            </div>
+            </div>}
 
             <div className="product-panel p-5 sm:p-6">
               {tab === "csv" && (
@@ -343,7 +361,9 @@ export default function ConnectPage() {
                   <Note>One to three positions is enough to start.</Note>
                   {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
                   <Button type="submit" loading={manualLoading} disabled={!ticker || !quantity || !avgCost}>
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Add Holding</span>
+                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
+                      {isStressTestFlow ? `Continue with ${stressTestTicker}` : "Add Holding"}
+                    </span>
                   </Button>
                 </form>
               )}
@@ -421,5 +441,13 @@ export default function ConnectPage() {
         </div>
       </main>
     </AuthGuard>
+  );
+}
+
+export default function ConnectPage() {
+  return (
+    <Suspense fallback={null}>
+      <ConnectPageInner />
+    </Suspense>
   );
 }

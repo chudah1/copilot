@@ -5,13 +5,14 @@ import { useRouter } from "next/navigation";
 import { api } from "./api";
 import { getApiBaseUrl } from "./api-base";
 import { clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, storeTokens } from "./auth-tokens";
+import { safeAuthRedirect } from "./auth-redirect";
 import type { TokenResponse } from "@/types";
 
 interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, redirectTo?: string | null) => Promise<void>;
+  register: (email: string, password: string, redirectTo?: string | null) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -82,20 +83,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void checkAuth();
   }, []);
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/login", { email, password });
     storeTokens(tokens);
     // Urgent (non-transition) so React commits the state before router.push
     // navigates. Belt-and-braces with the AuthGuard's stored-token fallback.
     setIsAuthenticated(true);
-    router.push("/dashboard");
+    router.push(safeAuthRedirect(redirectTo, "/dashboard"));
   };
 
-  const register = async (email: string, password: string) => {
+  const register = async (email: string, password: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/register", { email, password });
     storeTokens(tokens);
     setIsAuthenticated(true);
-    router.push("/connect");
+    router.push(safeAuthRedirect(redirectTo, "/connect"));
   };
 
   const logout = async () => {
