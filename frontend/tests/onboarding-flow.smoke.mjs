@@ -23,3 +23,10 @@ test("onboarding saves a complete written case from the two answers", () => {
   assert.doesNotMatch(onboardingSource, /must_remain_true:\s*null/);
   assert.doesNotMatch(onboardingSource, /turning it into monitoring checks now/i);
 });
+
+test("saving a reason opens the evidence check for the newly saved thesis", () => {
+  assert.match(onboardingSource, /complete_wizard: true/);
+  assert.match(onboardingSource, /new URLSearchParams\(\{ source: "onboarding", tab: "monitoring", first_check: thesis_id \}\)/);
+  assert.match(onboardingSource, /router\.replace\(`\/dashboard\/positions\/\$\{encodeURIComponent\(holding\.ticker\)\}\?\$\{params\}`\)/);
+  assert.doesNotMatch(onboardingSource, /ON_RECORD|handleEnterProduct/);
+});

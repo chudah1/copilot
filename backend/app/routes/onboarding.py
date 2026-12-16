@@ -466,6 +466,9 @@ async def synthesize_thesis(
     if state.drafts_reviewed_at is None:
         state.drafts_reviewed_at = now
 
+    if body.complete_wizard and state.wizard_completed_at is None:
+        state.wizard_completed_at = now
+
     await db.commit()
 
     # The two-question onboarding path now creates the complete three-part case.
@@ -473,6 +476,10 @@ async def synthesize_thesis(
     # so a new position is not presented as calm before any evidence was read.
     from app.services.check_now import run_first_pulse
     background_tasks.add_task(run_first_pulse, current_user.id, holding.id)
+    if body.complete_wizard:
+        from app.jobs.digest_builder import build_first_digest_for_user
+
+        background_tasks.add_task(build_first_digest_for_user, current_user.id)
 
     # Assess the user's RAW answers (not the AI-cleaned output) to decide whether
     # the thesis should enter the hype-buyer climb (ground via stress-test).

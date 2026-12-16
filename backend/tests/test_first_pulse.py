@@ -8,6 +8,8 @@ from app.models.thesis import Thesis
 from app.services.check_now import (
     _holdings_needing_first_pulse,
     _run_first_pulse_with_session,
+    claim_check_now_slot,
+    release_check_now_slot,
     run_first_pulse,
 )
 
@@ -148,7 +150,7 @@ async def test_one_failure_does_not_stop_the_rest(db, test_user):
     await _add_thesis(db, test_user.id, h2.id)
     await db.commit()
 
-    async def _flaky(holding, thesis, db):
+    async def _flaky(holding, thesis, db, *, send_alerts):
         if holding.ticker == "AAPL":
             raise RuntimeError("market data outage")
 
@@ -167,7 +169,7 @@ async def test_first_pulse_rolls_back_after_failed_check(db, test_user):
     await _add_thesis(db, test_user.id, h2.id)
     await db.commit()
 
-    async def _flaky(holding, thesis, db):
+    async def _flaky(holding, thesis, db, *, send_alerts):
         if holding.ticker == "AAPL":
             raise RuntimeError("provider outage")
 
@@ -180,6 +182,23 @@ async def test_first_pulse_rolls_back_after_failed_check(db, test_user):
 
     assert checked == 1
     m_rollback.assert_awaited_once()
+
+
+async def test_first_pulse_does_not_duplicate_a_running_check(db, test_user):
+    holding = await _add_holding(db, test_user.id)
+    await _add_thesis(db, test_user.id, holding.id)
+    await db.commit()
+
+    assert claim_check_now_slot(holding.id)
+    try:
+        with patch(f"{_CHECK_NOW}.run_check_now", new_callable=AsyncMock) as check:
+            checked = await _run_first_pulse_with_session(
+                db, user_id=test_user.id, holding_id=holding.id, limit=1
+            )
+            check.assert_not_awaited()
+    finally:
+        release_check_now_slot(holding.id)
+    assert checked == 0
 
 
 async def test_run_first_pulse_respects_kill_switch(db, test_user):

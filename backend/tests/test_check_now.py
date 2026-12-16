@@ -3,7 +3,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import select
 
+from app.models.coverage_pass import CoveragePass
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.monitoring_gap import MonitoringGap
@@ -254,6 +256,30 @@ async def test_run_check_now_returns_created_event_ids(db, test_user):
     assert result.events_created == len(result.created_event_ids)
     assert result.created_event_ids
     assert all(event_id is not None for event_id in result.created_event_ids)
+
+
+async def test_missing_market_data_records_a_finished_failed_check(db, test_user):
+    holding = Holding(
+        user_id=test_user.id, ticker="NOW", name="ServiceNow",
+        quantity=1, average_cost_basis=100,
+    )
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        user_id=test_user.id, holding_id=holding.id, status="active",
+        why_own_it="Subscription revenue grows.", source="user",
+    )
+    db.add(thesis)
+    await db.commit()
+    thesis_id = thesis.id
+
+    with patch("app.services.check_now.fetch_company_data", new_callable=AsyncMock, return_value=None):
+        result = await run_check_now(holding, thesis, db, send_alerts=False)
+
+    assert result.status == "no_data"
+    coverage = (await db.execute(select(CoveragePass).where(CoveragePass.thesis_id == thesis_id))).scalar_one()
+    assert coverage.finished_at is not None
+    assert coverage.payload["error"] == "Market data unavailable"
 
 
 @pytest.mark.parametrize(

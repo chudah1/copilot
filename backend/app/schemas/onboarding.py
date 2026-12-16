@@ -62,6 +62,7 @@ class SynthesisRequest(BaseModel):
     answer1: str
     question2: str
     answer2: str
+    complete_wizard: bool = False
 
 
 class SynthesisResponse(BaseModel):

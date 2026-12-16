@@ -227,7 +227,7 @@ async def _persist_historical_audit_state(
 
 
 async def _persist_partial_coverage(
-    coverage: CoveragePassBuilder, error: str
+    session_factory: async_sessionmaker[AsyncSession], coverage: CoveragePassBuilder, error: str
 ) -> None:
     """Write whatever the coverage funnel captured before the pipeline crashed.
 
@@ -236,7 +236,7 @@ async def _persist_partial_coverage(
     to write this row is never allowed to propagate — the whole point of this
     helper is to be a safety net, not a new failure mode."""
     try:
-        async with async_session() as fresh:
+        async with session_factory() as fresh:
             await coverage.persist(fresh, error=error)
             await fresh.commit()
     except Exception:
@@ -329,6 +329,14 @@ async def run_check_now(
         alert_email = alert_user.email if alert_user else None
         alert_preferences = dict(alert_user.preferences or {}) if alert_user else {}
 
+    check_run_id = f"check_now:{uuid.uuid4()}"
+    coverage = CoveragePassBuilder(
+        thesis_id=thesis_snapshot.id,
+        holding_id=holding_snapshot.id,
+        run_id=check_run_id,
+        triggered_by="check_now",
+    )
+
     # Fetch market data
     company_data = None
     try:
@@ -338,6 +346,7 @@ async def run_check_now(
 
     if company_data is None:
         logger.warning("No market data available for %s — skipping check", holding_snapshot.ticker)
+        await _persist_partial_coverage(session_factory, coverage, "Market data unavailable")
         return CheckNowResult(status="no_data")
 
     # Generate monitoring candidates
@@ -351,22 +360,6 @@ async def run_check_now(
         signal_labels_by_id=signal_labels_by_id,
     )
 
-    # check-now is a single user-initiated pass; tag retrieval-source failures
-    # with a per-call run_id so the gap rows are grouped the same way as the
-    # batch job's daily-run rows. Without this, a Gemini outage or EDGAR
-    # error during an on-demand check disappears into the logs and the user
-    # silently gets thinner evidence with no visibility into why.
-    check_run_id = f"check_now:{uuid.uuid4()}"
-
-    # Coverage funnel: per-source query results and per-stage candidate counts.
-    # Persisted at the end of the pass so the diagnostics endpoint can answer
-    # "where did our 10 candidates go?" instead of just "we created 4 events."
-    coverage = CoveragePassBuilder(
-        thesis_id=thesis_snapshot.id,
-        holding_id=holding_snapshot.id,
-        run_id=check_run_id,
-        triggered_by="check_now",
-    )
     # From here on, anything that raises would normally leave zero trace of
     # what the funnel looked like at the moment of failure — the same
     # transaction was going to write both events and the coverage row, so a
@@ -630,7 +623,7 @@ async def run_check_now(
     except Exception as exc:
         logger.exception("check-now pipeline failed for %s", holding_snapshot.ticker)
         if not coverage_committed:
-            await _persist_partial_coverage(coverage, f"{type(exc).__name__}: {exc}")
+            await _persist_partial_coverage(session_factory, coverage, f"{type(exc).__name__}: {exc}")
         raise
 
 
@@ -703,6 +696,8 @@ async def _run_first_pulse_with_session(
     pair_ids = [(holding.id, thesis.id) for holding, thesis in pairs]
     checked = 0
     for holding_id, thesis_id in pair_ids:
+        if not claim_check_now_slot(holding_id):
+            continue
         try:
             holding = (
                 await db.execute(select(Holding).where(Holding.id == holding_id))
@@ -719,6 +714,8 @@ async def _run_first_pulse_with_session(
             # the rest — the first pulse is best-effort.
             await db.rollback()
             logger.exception("First pulse: check failed for holding %s", holding_id)
+        finally:
+            release_check_now_slot(holding_id)
     return checked
 
 

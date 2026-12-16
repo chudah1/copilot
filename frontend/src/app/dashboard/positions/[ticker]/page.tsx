@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
+import { pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
 import { ageInDays, getCaseReviewPressure } from "@/lib/decision-state";
 import {
   clearPreActionCheckpointDraft,
@@ -23,6 +24,7 @@ import { ThesisCard } from "@/components/thesis/thesis-card";
 import { ConvictionLog } from "@/components/thesis/conviction-log";
 import { ThesisDecompositionReview } from "@/components/thesis/thesis-decomposition-review";
 import { HistoricalAuditCard } from "@/components/thesis/historical-audit-card";
+import { FirstEvidenceCheck } from "@/components/thesis/first-evidence-check";
 import { ThesisEditor } from "@/components/thesis/thesis-editor";
 import { GuidedThesisSetup } from "@/components/thesis/guided-thesis-setup";
 import { InvalidateDialog } from "./invalidate-dialog";
@@ -133,6 +135,12 @@ function PositionDetailInner() {
   const [allGaps, setAllGaps] = useState<MonitoringGap[]>([]);
   const [historicalAudit, setHistoricalAudit] = useState<HistoricalAuditResponse | null>(null);
   const [historicalAuditThesisId, setHistoricalAuditThesisId] = useState<string | null>(null);
+  const [firstCheck, setFirstCheck] = useState<{
+    thesisId: string;
+    pass: EvidenceCheckPass | null;
+    stoppedWaiting: boolean;
+  } | null>(null);
+  const [firstCheckRefresh, setFirstCheckRefresh] = useState(0);
   const [guidedSetupActive, setGuidedSetupActive] = useState(false);
   const [guidedPreviousMapId, setGuidedPreviousMapId] = useState<string | null>(null);
   const [guidedReuseExistingMap, setGuidedReuseExistingMap] = useState(false);
@@ -142,6 +150,11 @@ function PositionDetailInner() {
   const currentHistoricalAudit =
     historicalAuditThesisId === activeThesis?.id ? historicalAudit : null;
   const fromOnboarding = searchParams.get("source") === "onboarding";
+  const firstCheckThesisId = fromOnboarding && searchParams.get("first_check") === activeThesis?.id
+    ? activeThesis?.id
+    : undefined;
+  const firstCheckHoldingId = firstCheckThesisId ? holding?.id : undefined;
+  const currentFirstCheck = firstCheck?.thesisId === firstCheckThesisId ? firstCheck : null;
   const fromBlindSpot = searchParams.get("source") === "dashboard_blind_spot";
   const fromSimulateCheckpoint = searchParams.get("source") === "simulate_checkpoint";
   const arrivedOnDecisionTrail = requestedTab === "decisions";
@@ -195,6 +208,14 @@ function PositionDetailInner() {
     setActiveTab("thesis");
     setThesisSubTab("thesis");
     syncRouteTab("thesis", "thesis");
+  };
+
+  const openPositionChanges = () => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("source");
+    params.delete("first_check");
+    params.set("tab", "monitoring");
+    router.replace(`${pathname}?${params}`, { scroll: false });
   };
 
   // Keep browser back/forward navigation aligned with the selected section.
@@ -365,42 +386,53 @@ function PositionDetailInner() {
     return () => window.clearTimeout(timeoutId);
   }, [activeThesis, checkpointDraft, editing, fromSimulateCheckpoint, loading]);
 
-  // Arriving from onboarding, the backend kicks off a first monitoring pass in
-  // the background. Poll briefly so its results land live on this page instead of
-  // forcing a manual refresh — turning "we'll watch this" into "we already checked".
+  // The coverage record is committed together with the findings, including when
+  // the pass finishes without an event. A quiet check should finish polling too.
   useEffect(() => {
-    if (loading || !fromOnboarding) return;
-    const match = holdings.find((h) => h.ticker === ticker);
-    if (!match) return;
+    if (loading || !firstCheckThesisId || !firstCheckHoldingId) return;
 
     let cancelled = false;
     let attempts = 0;
-    const MAX_ATTEMPTS = 6; // ~30s at 5s spacing
+    let timer: number | undefined;
+    const maxAttempts = 37; // Three minutes at five-second intervals.
 
     const poll = async () => {
       attempts += 1;
       try {
-        const fresh = await api.get<MonitoringEvent[]>(`/api/monitoring/holdings/${match.id}/events`);
+        const passes = await api.get<EvidenceCheckPass[]>(`/api/monitoring/theses/${firstCheckThesisId}/coverage/passes?limit=5`);
         if (cancelled) return;
-        setEvents((prev) => (fresh.length > prev.length ? fresh : prev));
-        if (fresh.some((ev) => !ev.review_action)) {
-          setActiveTab("monitoring"); // surface what the first pulse found
-          return; // results are in — stop polling
+        const pass = passes.find((item) => item.triggered_by !== "historical_audit" && item.finished_at);
+        if (pass) {
+          const [fresh, freshPulse, freshSupporting] = await Promise.all([
+            api.get<MonitoringEvent[]>(`/api/monitoring/holdings/${firstCheckHoldingId}/events`),
+            api.get<PortfolioPulse>("/api/portfolio/pulse").catch(() => null),
+            api.get<SupportingItem[]>(`/api/monitoring/holdings/${firstCheckHoldingId}/supporting`).catch(() => null),
+          ]);
+          if (cancelled) return;
+          setEvents(fresh);
+          if (freshSupporting) setSupportingItems(freshSupporting);
+          if (freshPulse) {
+            setPulse(freshPulse.pulses.find((item) => item.holding_id === firstCheckHoldingId) ?? null);
+            void mutateSWR("/api/portfolio/pulse", freshPulse, { revalidate: false });
+          }
+          setFirstCheck({ thesisId: firstCheckThesisId, pass, stoppedWaiting: false });
+          return;
         }
       } catch {
-        // best-effort; the page already has whatever loaded on mount
+        // A dropped request does not mean the evidence check failed.
       }
-      if (!cancelled && attempts < MAX_ATTEMPTS) {
-        timer = window.setTimeout(poll, 5000);
+      if (!cancelled) {
+        if (attempts < maxAttempts) timer = window.setTimeout(poll, 5000);
+        else setFirstCheck({ thesisId: firstCheckThesisId, pass: null, stoppedWaiting: true });
       }
     };
 
-    let timer = window.setTimeout(poll, 5000);
+    void poll();
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loading, fromOnboarding, ticker, holdings]);
+  }, [loading, firstCheckHoldingId, firstCheckThesisId, firstCheckRefresh, mutateSWR]);
 
   useEffect(() => {
     if (!activeThesis) return;
@@ -791,6 +823,10 @@ function PositionDetailInner() {
       setSupportingItems(nextSupporting);
     }
     openMainTab("monitoring");
+    if (firstCheckThesisId) {
+      setFirstCheckRefresh((current) => current + 1);
+      return;
+    }
     setNextStepNotice(buildCheckNowNotice({
       result,
       investorProfile: onboardingState?.investor_profile ?? null,
@@ -936,11 +972,6 @@ function PositionDetailInner() {
       : onboardingState?.investor_profile === "hearsay_driven"
         ? "reason"
         : "reason";
-  const onboardingMonitoringMessage = decompositionLoading
-    ? `Preparing checks from the ${thesisLabel} you wrote.`
-    : decompositionEnvelope?.decomposition
-      ? `Your ${thesisLabel} is saved. Review the suggested checks once so future alerts reflect what you meant.`
-      : `Your ${thesisLabel} is saved. The first evidence check is running in the background.`;
 
   const lastReviewedEvent = events.filter((e) => e.review_action).sort((a, b) =>
     new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -1058,11 +1089,9 @@ function PositionDetailInner() {
   const showBlindSpotBanner = Boolean(
     fromBlindSpot && !activeThesis && !editing && !nextStepNotice && !showDecisionBanner,
   );
-  const showOnboardingBanner = Boolean(
-    !editing && fromOnboarding && activeThesis && !nextStepNotice && !showDecisionBanner && !showBlindSpotBanner,
-  );
+  const showFirstCheck = Boolean(!editing && firstCheckThesisId && activeTab === "monitoring");
   const showRecentEarningsBanner = Boolean(
-    !editing && showEarningsBanner && !nextStepNotice && !showDecisionBanner && !showBlindSpotBanner && !showOnboardingBanner,
+    !editing && showEarningsBanner && !nextStepNotice && !showDecisionBanner && !showBlindSpotBanner && !showFirstCheck,
   );
   const showUpcomingEarningsBanner = Boolean(
     !editing &&
@@ -1072,7 +1101,7 @@ function PositionDetailInner() {
       !nextStepNotice &&
       !showDecisionBanner &&
       !showBlindSpotBanner &&
-      !showOnboardingBanner &&
+      !showFirstCheck &&
       !showRecentEarningsBanner,
   );
 
@@ -1137,57 +1166,6 @@ function PositionDetailInner() {
 
       {/* ── Contextual banners ───────────────────────────────────────────── */}
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10">
-
-        {showOnboardingBanner && (
-          <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mt-5 border border-emerald-500/25 bg-emerald-500/8 px-5 py-4 space-y-4"
-          >
-            <div className="space-y-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-emerald-700">
-                ● {onboardingState?.investor_profile === "thesis_driven" ? "Written thesis saved" : "Written reason saved"}
-              </p>
-              <p className="font-sans text-sm text-foreground/80 leading-relaxed">
-                {onboardingMonitoringMessage}
-              </p>
-            </div>
-
-            {monitoringPreviewItems.length > 0 && (
-              <div className="space-y-2">
-                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-foreground/60">
-                  What we&apos;re starting to watch
-                </p>
-                <div className="grid gap-2">
-                  {monitoringPreviewItems.map((item) => (
-                    <div key={item.key} className="border border-emerald-600/10 bg-background/70 px-3 py-2.5">
-                      <p className="font-sans text-sm text-foreground">{item.label}</p>
-                      <p className="font-sans text-xs text-muted-foreground mt-1 leading-relaxed">{item.detail}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                openThesisSubTab("signals");
-                if (!decompositionEnvelope?.decomposition && !decompositionLoading) {
-                  void handleGenerateDecomposition();
-                }
-              }}
-              disabled={decompositionLoading}
-              className="font-mono text-[10px] uppercase tracking-[0.15em] text-primary transition-colors hover:text-primary/80 disabled:opacity-50"
-            >
-              {decompositionLoading
-                ? "Building checks…"
-                : decompositionEnvelope?.decomposition
-                  ? "Review checks →"
-                  : "Set up checks →"}
-            </button>
-          </motion.div>
-        )}
 
         {showBlindSpotBanner && (
           <motion.div
@@ -1760,7 +1738,26 @@ function PositionDetailInner() {
             )}
 
             {/* ─── MONITORING TAB ──────────────────────────────────────── */}
-            {activeTab === "monitoring" && (
+            {showFirstCheck && activeThesis ? (
+              <FirstEvidenceCheck
+                thesis={activeThesis}
+                previewItems={monitoringPreviewItems}
+                pass={currentFirstCheck?.pass ?? null}
+                stoppedWaiting={currentFirstCheck?.stoppedWaiting ?? false}
+                finding={pickFirstEvidence(events, activeThesis.id)}
+                audit={currentHistoricalAudit}
+                checksConfirmed={decompositionEnvelope?.status === "confirmed" || decompositionEnvelope?.status === "partially_confirmed"}
+                preparingChecks={decompositionLoading}
+                decisionPending={pendingDecisionCount > 0}
+                onSetUpChecks={() => {
+                  openThesisSubTab("signals");
+                  if (!decompositionEnvelope?.decomposition) {
+                    void generateDecompositionForThesis(activeThesis.id, { navigate: false });
+                  }
+                }}
+                onViewChanges={openPositionChanges}
+              />
+            ) : activeTab === "monitoring" && (
               <div>
                 <MonitoringTab
                   hasThesis={Boolean(activeThesis)}

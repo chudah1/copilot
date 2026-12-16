@@ -138,6 +138,50 @@ async def test_onboarding_synthesize_creates_active_wizard_thesis(client, auth_h
     assert after.json()[0]["status"] == "active"
 
 
+async def test_saving_first_reason_completes_wizard_and_queues_one_check(client, auth_headers, test_user):
+    holding = await client.post("/api/portfolio/holdings", json={
+        "ticker": "NOW", "name": "ServiceNow", "quantity": 1, "average_cost_basis": 150,
+    }, headers=auth_headers)
+    assert holding.status_code == 201
+    holding_id = holding.json()["id"]
+    order = []
+
+    async def pulse(user_id, target_holding_id):
+        order.append("check")
+        assert user_id == test_user.id
+        assert str(target_holding_id) == holding_id
+
+    async def digest(user_id):
+        order.append("digest")
+        assert user_id == test_user.id
+
+    output = SynthesisOutput(
+        why_own_it="Existing customers keep expanding.",
+        must_remain_true="Subscription revenue grows.",
+        what_would_change_my_mind="Subscription revenue stops growing.",
+        ai_summary="Customer expansion is the core reason.",
+        interpretation={},
+    )
+    with (
+        patch("app.routes.onboarding.synthesize_thesis_from_qa", new_callable=AsyncMock, return_value=output),
+        patch("app.services.check_now.run_first_pulse", side_effect=pulse),
+        patch("app.jobs.digest_builder.build_first_digest_for_user", side_effect=digest),
+    ):
+        saved = await client.post("/api/onboarding/synthesize", headers=auth_headers, json={
+            "holding_id": holding_id,
+            "question1": "Why own it?",
+            "answer1": output.why_own_it,
+            "question2": "What would change your mind?",
+            "answer2": output.what_would_change_my_mind,
+            "complete_wizard": True,
+        })
+
+    assert saved.status_code == 201
+    assert order == ["check", "digest"]
+    state = await client.get("/api/onboarding/state", headers=auth_headers)
+    assert state.json()["wizard_completed_at"] is not None
+
+
 async def test_synthesize_uses_investor_profile_from_request(client, auth_headers):
     holding = await client.post("/api/portfolio/holdings", json={
         "ticker": "NVDA", "name": "NVIDIA", "quantity": 2, "average_cost_basis": 900,

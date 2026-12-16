@@ -21,13 +21,7 @@ import {
 } from "@/lib/onboarding-wizard";
 import type { Holding, HoldingContext, Thesis } from "@/types";
 
-type Step = "QUESTION_1" | "QUESTION_2" | "ON_RECORD";
-type SynthesisResult = {
-  thesis_id: string;
-  why_own_it: string;
-  must_remain_true: string;
-  what_would_change_my_mind: string;
-};
+type Step = "QUESTION_1" | "QUESTION_2";
 
 const PROFILE_CONTENT: Record<
   InvestorProfile,
@@ -115,12 +109,10 @@ function WizardInner() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [drafting, setDrafting] = useState(false);
-  const [displayName, setDisplayName] = useState("");
-  const [leaving, setLeaving] = useState(false);
-  const [savePhase, setSavePhase] = useState<"idle" | "saving" | "opening">("idle");
+  const [openingCheck, setOpeningCheck] = useState(false);
 
   const profileContent = PROFILE_CONTENT[wizardState.investorProfile];
-  const currentStepIndex = step === "ON_RECORD" ? STEPS.length - 1 : STEPS.indexOf(step);
+  const currentStepIndex = STEPS.indexOf(step);
 
   useEffect(() => {
     saveState(wizardState);
@@ -217,27 +209,28 @@ function WizardInner() {
   };
 
   const handleSave = async () => {
-    if (!wizardState.holdingId || !holding) return;
+    if (saving || openingCheck || !wizardState.holdingId || !holding) return;
     if (wizardState.answer1.trim().length < 5 || wizardState.answer2.trim().length < 5) return;
 
     setSaving(true);
-    setSavePhase("saving");
     setError("");
     try {
-      await api.post<SynthesisResult>("/api/onboarding/synthesize", {
+      const { thesis_id } = await api.post<{ thesis_id: string }>("/api/onboarding/synthesize", {
         holding_id: wizardState.holdingId,
         investor_profile: wizardState.investorProfile,
         question1: profileContent.q1,
         answer1: wizardState.answer1.trim(),
         question2: profileContent.q2,
         answer2: wizardState.answer2.trim(),
+        complete_wizard: true,
       });
-      await api.post("/api/onboarding/complete").catch(() => null);
       clearState();
-      setSavePhase("opening");
-      setStep("ON_RECORD");
+      if (stressTestTicker) clearPendingStressTest(stressTestTicker);
+      setOpeningCheck(true);
+      const params = new URLSearchParams({ source: "onboarding", tab: "monitoring", first_check: thesis_id });
+      router.replace(`/dashboard/positions/${encodeURIComponent(holding.ticker)}?${params}`);
     } catch (cause) {
-      setSavePhase("idle");
+      setOpeningCheck(false);
       if (cause instanceof Error && cause.message === "Holding not found") {
         await recoverFromMissingHolding();
         return;
@@ -246,18 +239,6 @@ function WizardInner() {
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleEnterProduct = async () => {
-    if (!holding) return;
-    setLeaving(true);
-    const name = displayName.trim();
-    if (name) {
-      // Best-effort — the greeting is a nicety, never a blocker.
-      await api.put("/api/settings", { display_name: name }).catch(() => null);
-    }
-    if (stressTestTicker) clearPendingStressTest(stressTestTicker);
-    router.push(`/dashboard/positions/${holding.ticker}?source=onboarding`);
   };
 
   const handleDraftForMe = async () => {
@@ -311,13 +292,13 @@ function WizardInner() {
           placeholder={placeholder}
           rows={6}
           autoFocus
-          disabled={saving || leaving}
+          disabled={saving || openingCheck}
           className="w-full resize-none bg-transparent text-base leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/50 font-sans"
         />
         <div className="mt-3 flex items-center justify-between gap-4 border-t border-border/50 pt-3">
           <span className="font-sans text-xs text-muted-foreground">
             {key === "answer2" && saving
-              ? "Structuring your case and setting up the first monitored version."
+              ? "Saving your reason for this position."
               : "Write the version you would want to defend later."}
           </span>
           <span className="font-mono text-[10px] text-muted-foreground/40">
@@ -328,15 +309,10 @@ function WizardInner() {
 
       {error && <p className="font-mono text-sm text-red-600">{error}</p>}
 
-      {key === "answer2" && (saving || savePhase === "opening") && !error && (
-        <div className="border border-border/70 bg-background/55 px-4 py-3">
+      {key === "answer2" && (saving || openingCheck) && !error && (
+        <div role="status" className="border border-border/70 bg-background/55 px-4 py-3">
           <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-            {savePhase === "opening" ? "Opening your position" : "Saving your case"}
-          </p>
-          <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/72">
-            {savePhase === "opening"
-              ? "Your case is saved. Opening the live position page next."
-              : "This usually takes a few seconds while PenKeep turns your answers into a structured case."}
+            {openingCheck ? "Opening your first evidence check" : "Saving your reason"}
           </p>
         </div>
       )}
@@ -345,21 +321,21 @@ function WizardInner() {
         <div className="flex items-center gap-4">
           <Button
             type="submit"
-            disabled={!holding || wizardState[key].trim().length < 5}
+            disabled={openingCheck || !holding || wizardState[key].trim().length < 5}
             loading={key === "answer2" && saving}
           >
             {key === "answer2"
-              ? savePhase === "opening"
-                ? "Opening your position"
+              ? openingCheck
+                ? "Opening evidence check"
                 : saving
-                  ? "Saving your case"
-                  : "Save case"
+                  ? "Saving your reason"
+                  : "Save reason"
               : "Continue"}
           </Button>
           <button
             type="button"
             onClick={handleSkip}
-            disabled={saving || leaving}
+            disabled={saving || openingCheck}
             className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40"
           >
             Skip for now
@@ -380,102 +356,10 @@ function WizardInner() {
     </form>
   );
 
-  const onRecordNextSteps =
-    wizardState.investorProfile === "thesis_driven"
-      ? [
-          { label: "Reads the evidence", body: `Filings, news, and earnings for ${holding?.ticker ?? "your position"} get checked against the thesis you just wrote.` },
-          { label: "Stays quiet", body: "No pings on ordinary price noise. You hear from us when an assumption is actually tested." },
-          { label: "Keeps the trail", body: "Every review and decision stays next to the original thesis, so hindsight can't rewrite it." },
-        ]
-      : [
-          { label: "Reads the evidence", body: `Filings, news, and earnings for ${holding?.ticker ?? "your position"} get checked against the reason you just wrote.` },
-          { label: "Stays quiet", body: "No pings on ordinary price noise. You hear from us when the story is actually tested." },
-          { label: "Keeps the trail", body: "Every review and decision stays next to the original reason, so hindsight can't rewrite it." },
-        ];
-
-  const renderOnRecord = () => (
-    <div className="space-y-8">
-      <div className="space-y-3">
-        <span className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.3em] text-emerald-700">
-          <span className="relative flex h-1.5 w-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-600" />
-          </span>
-          Saved
-        </span>
-        <h1 className="font-display italic text-[1.9rem] leading-[1.2] text-foreground tracking-tight">
-          {holding ? `Your reason for ${holding.ticker} is saved.` : "Your first reason is saved."}
-        </h1>
-        <p className="max-w-xl font-sans text-sm leading-relaxed text-foreground/75">
-          Your full case is saved. The first evidence check runs in the background. From here, three things happen:
-        </p>
-      </div>
-
-      <div className="space-y-0 border-y border-border/50">
-        {onRecordNextSteps.map((item, index) => (
-          <div key={item.label} className="flex items-start gap-4 border-b border-border/40 py-4 last:border-b-0">
-            <span className="font-mono text-[10px] text-muted-foreground/50 tabular-nums mt-0.5">
-              0{index + 1}
-            </span>
-            <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                {item.label}
-              </p>
-              <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/85">{item.body}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="border border-border/70 bg-background/55 p-4 sm:p-5">
-        <label htmlFor="display-name" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
-          What should we call you? <span className="text-muted-foreground/50 normal-case tracking-normal">— optional</span>
-        </label>
-        <input
-          id="display-name"
-          type="text"
-          value={displayName}
-          onChange={(event) => setDisplayName(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") void handleEnterProduct();
-          }}
-          placeholder="First name or nickname"
-          maxLength={40}
-          autoFocus
-          disabled={leaving}
-          className="mt-3 w-full bg-transparent font-sans text-base text-foreground outline-none placeholder:text-muted-foreground/50"
-        />
-      </div>
-
-      {leaving && (
-        <div className="border border-border/70 bg-background/55 px-4 py-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-            Opening live position
-          </p>
-          <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/72">
-            Your first case is saved. Bringing {holding?.ticker ?? "the position"} into the live workspace now.
-          </p>
-        </div>
-      )}
-
-      <Button onClick={() => void handleEnterProduct()} loading={leaving} disabled={!holding}>
-        {holding ? `See ${holding.ticker} live` : "Open your dashboard"} →
-      </Button>
-    </div>
-  );
-
   const holdingValueLabel = holding?.current_value
     ? formatCurrency(holding.current_value, holding.portfolio_currency ?? "GBP")
     : "Value unavailable";
-  const sidebarCards = step === "ON_RECORD"
-    ? [
-        {
-          eyebrow: "Why this matters later",
-          title: "Six months from now, this page is the antidote to hindsight.",
-          body: "Whatever the stock does, you'll know what you believed, what changed, and what you decided.",
-        },
-      ]
-    : step === "QUESTION_1"
+  const sidebarCards = step === "QUESTION_1"
     ? [
         {
           eyebrow: holding ? `${holding.ticker} · ${holdingValueLabel}` : "Your position",
@@ -520,9 +404,7 @@ function WizardInner() {
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
             <section className="min-w-0">
               <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-6 sm:p-8">
-                {step === "ON_RECORD"
-                  ? renderOnRecord()
-                  : step === "QUESTION_1"
+                {step === "QUESTION_1"
                     ? renderQuestion(
                         "answer1",
                         profileContent.q1,
