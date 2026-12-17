@@ -293,6 +293,28 @@ async def get_company_facts(ticker: str) -> tuple[str, dict[str, Any]] | None:
     return cik, await asyncio.shield(task)
 
 
+async def get_company_profile(ticker: str) -> dict[str, Any] | None:
+    """Current issuer identity and industry, from SEC submissions metadata."""
+    mapping = await _load_ticker_cik_map()
+    symbol = ticker.upper().removesuffix("_US_EQ")
+    cik_value = mapping.get(symbol) or mapping.get(symbol.replace(".", "-"))
+    if not cik_value:
+        return None
+    cik = str(int(cik_value))
+    data = await _get_submissions(cik)
+    tickers = data.get("tickers") or []
+    exchanges = data.get("exchanges") or []
+    exchange = next((exchanges[i] for i, item in enumerate(tickers)
+                     if item == symbol.replace(".", "-") and i < len(exchanges)), None)
+    return {
+        "name": data.get("name") or symbol,
+        "industry": data.get("sicDescription") or None,
+        "exchange": exchange,
+        "fiscal_year_end": data.get("fiscalYearEnd") or None,
+        "filings_url": f"https://www.sec.gov/edgar/browse/?CIK={cik}",
+    }
+
+
 def _filing_url(cik: str, accession: str, primary_doc: str) -> str:
     accession_clean = accession.replace("-", "")
     if primary_doc:

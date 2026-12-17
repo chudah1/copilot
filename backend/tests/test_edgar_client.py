@@ -139,3 +139,13 @@ async def test_company_facts_failed_fetch_can_retry():
             await edgar.get_company_facts("NVDA")
         assert await edgar.get_company_facts("NVDA") == ("1045810", {"facts": {}})
     assert request.await_count == 2
+
+
+async def test_profile_uses_submissions_metadata_for_exact_symbol():
+    payload = {"name": "Example Bank", "sicDescription": "National Commercial Banks", "tickers": ["TEST", "TEST-P"], "exchanges": ["NYSE", "Nasdaq"], "fiscalYearEnd": "1231"}
+    with patch.object(edgar, "_load_ticker_cik_map", AsyncMock(return_value={"TEST": "1"})), patch.object(edgar, "_get_submissions", AsyncMock(return_value=payload)) as load:
+        result = await edgar.get_company_profile("TEST")
+        assert result["industry"] == "National Commercial Banks"
+        assert result["exchange"] == "NYSE"
+        assert await edgar.get_company_profile("TEST.L") is None
+        load.assert_awaited_once_with("1")

@@ -62,7 +62,7 @@ export default function ResearchLandingPage() {
                   Start anywhere
                 </p>
                 <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                  Explore a company you own or one you are curious about. Annual financial coverage starts with US filings.
+                  Explore a company you own or one you are curious about. Financial coverage starts with US filings.
                 </p>
               </div>
             </aside>

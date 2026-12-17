@@ -55,6 +55,24 @@ The existing valuation module handles position values and FX, not business valua
   unavailable. The report is independent of AI availability.
 - The existing optional stress-test and signup workflow still works.
 
+## Phase 2 financial coverage
+
+- Quarterly results use directly reported three-month figures when possible.
+  Cumulative figures are differenced within the same fiscal year; Q4 may be
+  derived from the full year less the first nine months.
+- Trailing twelve months uses four contiguous quarters of one accounting
+  concept, or equivalent full-year plus current YTD less comparable prior YTD
+  figures. Unreconcilable periods (including changed historical revenue tags)
+  are unavailable, not silently replaced with annual or stale results.
+- Balance sheet metrics are point-in-time values, never added across quarters.
+- The report includes up to eight annual revenue observations, with profit and
+  cash flow where reported together. Each period has an original filing link.
+- Current SEC profile metadata supplies industry and exchange. It is hidden
+  when examining a historical date. Bank net revenue, net interest income,
+  deposits, insurance premiums and R&D are shown when supported by filings.
+- US GAAP/USD coverage remains the initial universe. Non-US reporting, custom
+  industry tags and a licensed historical security universe are separate work.
+
 ## Boundaries and validation
 
 Do not imply that historical returns predict future returns or that a company
