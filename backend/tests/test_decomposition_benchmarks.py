@@ -9,12 +9,11 @@ class MockGateway:
 
 
 async def _create_holding(client, auth_headers, *, ticker: str, name: str):
-    with patch("app.services.ai_thesis.generate_draft_theses_for_user", new_callable=AsyncMock):
-        response = await client.post(
-            "/api/portfolio/holdings",
-            json={"ticker": ticker, "name": name, "quantity": 10, "average_cost_basis": 100.0},
-            headers=auth_headers,
-        )
+    response = await client.post(
+        "/api/portfolio/holdings",
+        json={"ticker": ticker, "name": name, "quantity": 10, "average_cost_basis": 100.0},
+        headers=auth_headers,
+    )
     assert response.status_code == 201
     return response.json()
 

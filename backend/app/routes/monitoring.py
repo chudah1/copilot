@@ -17,7 +17,7 @@ from app.models.monitoring_gap import MonitoringGap
 from app.models.thesis import Thesis
 from app.models.thesis_signal import ThesisSignal
 from app.models.user import User
-from app.schemas.holding import CheckNowResponse, MarketSnapshotResponse
+from app.schemas.holding import CheckNowResponse
 from app.schemas.monitoring_event import (
     MonitoringEventResponse,
     MonitoringEventReviewResponse,
@@ -47,7 +47,6 @@ from app.services.adjacency import (
 from app.services.check_now import (
     RATE_LIMIT_HOURS,
     claim_check_now_slot,
-    run_check_now,
     run_check_now_background,
 )
 from app.services.conviction_log import REASON_CREATED

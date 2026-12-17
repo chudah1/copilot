@@ -608,39 +608,3 @@ export function isRecentEvent(dateString: string, days: number) {
   const ageMs = Date.now() - new Date(dateString).getTime();
   return ageMs >= 0 && ageMs <= days * 24 * 60 * 60 * 1000;
 }
-
-export function getEventAssumptionLabel(
-  event: MonitoringEvent,
-  investorProfile: "thesis_driven" | "hearsay_driven" | null,
-) {
-  if (event.signal_label && event.signal_label.trim()) {
-    return event.signal_label.trim();
-  }
-
-  if (event.title && event.title.trim()) {
-    return event.title.trim();
-  }
-
-  const prefix = investorProfile === "hearsay_driven" ? "this reason" : "this thesis";
-  return `${prefix} signal`;
-}
-
-// ── Health chip colours ───────────────────────────────────────────────────────
-
-export const HEALTH_CHIP: Record<string, string> = {
-  Healthy: "text-emerald-700 bg-emerald-500/10",
-  "At Risk": "text-amber-700 bg-amber-500/10",
-  Broken: "text-red-600 bg-red-500/10",
-};
-
-// ── Status dot colour ────────────────────────────────────────────────────────
-
-export const STATUS_DOT: Record<string, string> = {
-  intact: "bg-emerald-500",
-  needs_review: "bg-orange-500",
-  stale: "bg-amber-400",
-  no_thesis: "bg-red-500",
-  low_signal: "bg-border",
-};
-
-// ── Page ─────────────────────────────────────────────────────────────────────

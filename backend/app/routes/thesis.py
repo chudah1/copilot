@@ -36,7 +36,6 @@ from app.schemas.thesis import (
     HistoricalAuditResponse,
     InvalidateThesisRequest,
     ThesisDecompositionEnvelopeResponse,
-    ThesisDecompositionResponse,
     ThesisResponse,
     UpdateThesisRequest,
 )

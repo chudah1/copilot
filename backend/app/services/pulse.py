@@ -478,92 +478,47 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
         )
         stale_status, stale_reason = _stale_pressure(thesis, days_since_update=days_since_update)
 
-        # Determine pulse
-        has_pending_evidence = bool(pending_states)
-        if has_pending_evidence or thesis.status == "needs_review":
+        if pending_states or thesis.status == "needs_review":
             pulse_status = "review"
-            pulses.append(HoldingPulse(
-                holding_id=holding.id,
-                ticker=holding.ticker,
-                name=holding.name,
-                pulse_status=pulse_status,
-                pulse_basis="evidence",
-                reason=latest_summary or (
-                    f"{latest_assumption} needs a decision."
-                    if latest_assumption
-                    else "Thesis needs review — something changed that matters."
-                ),
-                assumption_label=latest_assumption,
-                latest_event_summary=latest_summary,
-                days_since_thesis_update=days_since_update,
-                has_thesis=True,
-                latest_event_at=latest_event_at,
-                urgency_score=_urgency_score(
-                    pulse_status=pulse_status,
-                    recent_event_count=recent_event_count,
-                    latest_event_at=latest_event_at,
-                    days_since_update=days_since_update,
-                ),
-                pnl_pct=pnl_pct,
-                last_checked_at=last_checked,
-                recent_event_count=recent_event_count,
-                unresolved_event_count=pending_decision_count,
-                sources_count=sources_count_by_thesis.get(thesis.id),
-            ))
+            pulse_basis = "evidence"
+            reason = latest_summary or (
+                f"{latest_assumption} needs a decision."
+                if latest_assumption
+                else "Thesis needs review — something changed that matters."
+            )
         elif pressure_events or stale_status in {"watch", "review"}:
-            has_changed_evidence = bool(pressure_events)
-            pulse_status = "watch" if has_changed_evidence else stale_status or "watch"
-            reason = latest_summary if has_changed_evidence else stale_reason
+            pulse_status = "watch" if pressure_events else stale_status or "watch"
+            pulse_basis = "evidence" if pressure_events else "case_review"
+            reason = latest_summary if pressure_events else stale_reason
             reason = reason or f"Thesis is {days_since_update} days old — consider reviewing."
-            pulses.append(HoldingPulse(
-                holding_id=holding.id,
-                ticker=holding.ticker,
-                name=holding.name,
-                pulse_status=pulse_status,
-                pulse_basis="evidence" if has_changed_evidence else "case_review",
-                reason=reason,
-                assumption_label=latest_assumption,
-                latest_event_summary=latest_summary,
-                days_since_thesis_update=days_since_update,
-                has_thesis=True,
-                latest_event_at=latest_event_at,
-                urgency_score=_urgency_score(
-                    pulse_status=pulse_status,
-                    recent_event_count=recent_event_count,
-                    latest_event_at=latest_event_at,
-                    days_since_update=days_since_update,
-                ),
-                pnl_pct=pnl_pct,
-                last_checked_at=last_checked,
-                recent_event_count=recent_event_count,
-                unresolved_event_count=0,
-                sources_count=sources_count_by_thesis.get(thesis.id),
-            ))
         else:
             pulse_status = "intact"
-            pulses.append(HoldingPulse(
-                holding_id=holding.id,
-                ticker=holding.ticker,
-                name=holding.name,
+            pulse_basis = "none"
+            reason = "Nothing meaningful changed — your assumptions still hold."
+
+        pulses.append(HoldingPulse(
+            holding_id=holding.id,
+            ticker=holding.ticker,
+            name=holding.name,
+            pulse_status=pulse_status,
+            pulse_basis=pulse_basis,
+            reason=reason,
+            assumption_label=latest_assumption,
+            latest_event_summary=latest_summary,
+            days_since_thesis_update=days_since_update,
+            has_thesis=True,
+            latest_event_at=latest_event_at,
+            urgency_score=_urgency_score(
                 pulse_status=pulse_status,
-                pulse_basis="none",
-                reason="Nothing meaningful changed — your assumptions still hold.",
-                assumption_label=latest_assumption,
-                latest_event_summary=latest_summary,
-                days_since_thesis_update=days_since_update,
-                has_thesis=True,
-                latest_event_at=latest_event_at,
-                urgency_score=_urgency_score(
-                    pulse_status=pulse_status,
-                    recent_event_count=recent_event_count,
-                    latest_event_at=latest_event_at,
-                    days_since_update=days_since_update,
-                ),
-                pnl_pct=pnl_pct,
-                last_checked_at=last_checked,
                 recent_event_count=recent_event_count,
-                unresolved_event_count=0,
-                sources_count=sources_count_by_thesis.get(thesis.id),
-            ))
+                latest_event_at=latest_event_at,
+                days_since_update=days_since_update,
+            ),
+            pnl_pct=pnl_pct,
+            last_checked_at=last_checked,
+            recent_event_count=recent_event_count,
+            unresolved_event_count=pending_decision_count,
+            sources_count=sources_count_by_thesis.get(thesis.id),
+        ))
 
     return pulses, _next_sunday_8am()

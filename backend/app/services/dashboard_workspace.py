@@ -32,13 +32,7 @@ from app.services.conviction_log import (
     REASON_INVALIDATED,
     REASON_UPDATED,
 )
-from app.services.case_state import (
-    age_in_days,
-    classify_case_quality,
-    get_case_review_pressure,
-    read_ambiguity_note,
-    read_monitorability,
-)
+from app.services.case_state import CaseQuality, classify_case_quality
 from app.services.decision_mirror import get_decision_patterns
 from app.services.display_currency import get_display_currency_context, serialize_holdings
 from app.services.pulse import HoldingPulse, compute_portfolio_pulse
@@ -51,24 +45,12 @@ class _DecisionState:
 
 
 @dataclass
-class _CaseQuality:
-    kind: str
-    rank: int
-    days_old: int | None
-    cadence_days: int | None
-
-
-@dataclass
 class _WorkspaceEntry:
     holding: HoldingResponse
     thesis: Thesis | None
     pulse: HoldingPulse | None
     decision_state: _DecisionState
-    case_quality: _CaseQuality
-
-
-def _age_in_days(date_value: datetime | None, *, now: datetime) -> int | None:
-    return age_in_days(date_value, now=now)
+    case_quality: CaseQuality
 
 
 def _decision_state(*, thesis: Thesis | None, pulse: HoldingPulse | None) -> _DecisionState:
@@ -79,29 +61,6 @@ def _decision_state(*, thesis: Thesis | None, pulse: HoldingPulse | None) -> _De
     if pulse and pulse.pulse_basis != "case_review" and pulse.pulse_status == "watch":
         return _DecisionState(kind="changed", priority=1)
     return _DecisionState(kind="calm", priority=3)
-
-
-def _monitorability(thesis: Thesis | None) -> str | None:
-    return read_monitorability(thesis)
-
-
-def _ambiguity_note(thesis: Thesis | None) -> str:
-    return read_ambiguity_note(thesis)
-
-
-def _review_pressure(thesis: Thesis | None, *, now: datetime) -> str | None:
-    pressure = get_case_review_pressure(thesis, now=now)
-    return pressure.level if pressure is not None else None
-
-
-def _classify_case_quality(thesis: Thesis | None, *, now: datetime) -> _CaseQuality:
-    quality = classify_case_quality(thesis, now=now)
-    return _CaseQuality(
-        kind=quality.kind,
-        rank=quality.rank,
-        days_old=quality.days_old,
-        cadence_days=quality.cadence_days,
-    )
 
 
 def _holding_value(holding: HoldingResponse) -> float:
@@ -277,7 +236,7 @@ async def build_dashboard_workspace(db: AsyncSession, *, user: User) -> Dashboar
                 thesis=theses_by_holding.get(holding.id),
                 pulse=pulses_by_holding.get(holding.id),
             ),
-            case_quality=_classify_case_quality(
+            case_quality=classify_case_quality(
                 theses_by_holding.get(holding.id),
                 now=now,
             ),

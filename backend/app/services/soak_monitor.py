@@ -23,8 +23,6 @@ from app.services.coverage import (
     STAGE_EVENTS_PERSISTED,
 )
 
-DEFAULT_SOAK_CONFIG_PATH = Path(__file__).resolve().parents[2] / "docs" / "monitoring_soak.json"
-
 
 @dataclass(frozen=True)
 class SoakBasketEntry:
@@ -110,10 +108,6 @@ def load_soak_basket_config(path: str | Path) -> list[SoakBasketEntry]:
         holding_id = uuid.UUID(holding_id_raw) if holding_id_raw else None
         entries.append(SoakBasketEntry(label=label, ticker=ticker_raw, holding_id=holding_id))
     return entries
-
-
-def load_default_soak_basket() -> list[SoakBasketEntry]:
-    return load_soak_basket_config(DEFAULT_SOAK_CONFIG_PATH)
 
 
 LIVE_THESIS_STATUSES: tuple[str, ...] = ("active", "ready", "needs_review")

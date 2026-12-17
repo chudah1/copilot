@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.orm.exc import DetachedInstanceError
@@ -26,6 +26,18 @@ def test_build_transcript_windows_keeps_question_with_answer():
     assert windows[1][0] == "CEO: It is accelerating rapidly and margins are crushing it."
     assert "How is the new healthcare hardware line performing?" in windows[1][1]
     assert "It is accelerating rapidly and margins are crushing it." in windows[1][1]
+
+
+@pytest.mark.parametrize("key", ["", "test-key"])
+async def test_keyword_highlights_match_after_embedding_failure(monkeypatch, key):
+    monkeypatch.setattr("app.services.monitoring_pipeline.settings.openai_api_key", key)
+    windows = [("First", "sales"), ("First", "sales"), ("Second", "sales"), ("Other", "debt")]
+    with (
+        patch("app.services.monitoring_pipeline._build_transcript_windows", return_value=windows),
+        patch("app.services.monitoring_pipeline.embed_texts", AsyncMock(return_value=[None])) as embed,
+    ):
+        assert await _relevant_transcript_highlights("transcript", ["sales"]) == ["First", "Second"]
+        assert embed.await_count == int(bool(key))
 
 
 @pytest.mark.asyncio

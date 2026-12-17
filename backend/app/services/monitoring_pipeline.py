@@ -125,19 +125,6 @@ def _event_title(ticker: str, candidate: dict[str, Any], claim_obj: Any | None) 
     return f"{clean}: {event_type.replace('_', ' ')}"
 
 
-def signal_labels_from_claims(claims: list[Any] | None) -> list[str]:
-    """Extract all active signal labels from a decomposition's claim list."""
-    if not claims:
-        return []
-    return [
-        signal.signal_label
-        for claim in claims
-        for entity in (claim.entities or [])
-        for signal in (entity.signals or [])
-        if signal.signal_label
-    ]
-
-
 def signal_search_descriptors_from_claims(claims: list[Any] | None) -> list[dict[str, str]]:
     """Extract reusable search descriptors for signal-aware news retrieval."""
     if not claims:
@@ -229,81 +216,42 @@ async def _relevant_transcript_highlights(
     - thesis-aware transcript summarisation before generic classification
     - signal-aware transcript enrichment before qualitative watch matching
     """
-    try:
-        focus_texts = [t for t in focus_texts if t and t.strip()]
-        if not focus_texts:
-            return None
+    focus_texts = [t for t in focus_texts if t and t.strip()]
+    if not focus_texts:
+        return None
+    windows = _build_transcript_windows(full_text)
+    if not windows:
+        return None
 
-        windows = _build_transcript_windows(full_text)
-        if not windows:
-            return None
+    scored: list[tuple[float, str]] = []
+    if settings.openai_api_key:
+        try:
+            vecs = await embed_texts(focus_texts + [window for _, window in windows])
+            if any(vec is None for vec in vecs):
+                raise RuntimeError("missing transcript embeddings")
+            claim_vecs = vecs[:len(focus_texts)]
+            for vector, (sentence, _) in zip(vecs[len(focus_texts):], windows):
+                score = max(sum(a * b for a, b in zip(vector, cv)) for cv in claim_vecs)
+                if score >= _SCORE_THRESHOLD:
+                    scored.append((score, sentence))
+        except Exception as exc:
+            logger.warning("Transcript embedding extraction failed, falling back to keywords: %s", exc)
+            scored = _keyword_highlights(windows, focus_texts)
+    else:
+        scored = _keyword_highlights(windows, focus_texts)
 
-        if not settings.openai_api_key:
-            scored: list[tuple[float, str, int]] = []
-            for idx, (sentence, window_text) in enumerate(windows):
-                score = max(_word_overlap_score(window_text, focus) for focus in focus_texts)
-                if score > 0:
-                    scored.append((score, sentence, idx))
-            if not scored:
-                return None
-            scored.sort(key=lambda x: (x[0], -x[2]), reverse=True)
-            ordered: list[str] = []
-            seen: set[str] = set()
-            for _score, sentence, _idx in scored:
-                if sentence in seen:
-                    continue
-                seen.add(sentence)
-                ordered.append(sentence)
-                if len(ordered) >= _MAX_SENTENCES:
-                    break
-            return ordered or None
+    # Stable sort keeps transcript order on ties. Retain the best match per sentence.
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return list(dict.fromkeys(sentence for _, sentence in scored))[:_MAX_SENTENCES] or None
 
-        vecs = await embed_texts(focus_texts + [window for _, window in windows])
-        if any(vec is None for vec in vecs):
-            raise RuntimeError("missing transcript embeddings")
 
-        claim_vecs = vecs[: len(focus_texts)]
-        window_vecs = vecs[len(focus_texts):]
-
-        scored: list[tuple[float, str, int]] = []
-        for idx, (window_vec, (sentence, _window_text)) in enumerate(zip(window_vecs, windows)):
-            score = max(sum(a * b for a, b in zip(window_vec, cv)) for cv in claim_vecs)
-            if score >= _SCORE_THRESHOLD:
-                scored.append((score, sentence, idx))
-
-        scored.sort(key=lambda x: (x[0], -x[2]), reverse=True)
-        ordered: list[str] = []
-        seen: set[str] = set()
-        for _score, sentence, _idx in scored:
-            if sentence in seen:
-                continue
-            seen.add(sentence)
-            ordered.append(sentence)
-            if len(ordered) >= _MAX_SENTENCES:
-                break
-        return ordered or None
-
-    except Exception as exc:
-        logger.warning("Transcript embedding extraction failed, falling back to keywords: %s", exc)
-        scored: list[tuple[float, str, int]] = []
-        windows = _build_transcript_windows(full_text)
-        for idx, (sentence, window_text) in enumerate(windows):
-            score = max(_word_overlap_score(window_text, focus) for focus in focus_texts)
-            if score > 0:
-                scored.append((score, sentence, idx))
-        if not scored:
-            return None
-        scored.sort(key=lambda x: (x[0], -x[2]), reverse=True)
-        ordered: list[str] = []
-        seen: set[str] = set()
-        for _score, sentence, _idx in scored:
-            if sentence in seen:
-                continue
-            seen.add(sentence)
-            ordered.append(sentence)
-            if len(ordered) >= _MAX_SENTENCES:
-                break
-        return ordered or None
+def _keyword_highlights(windows: list[tuple[str, str]], focus_texts: list[str]) -> list[tuple[float, str]]:
+    scored = []
+    for sentence, window_text in windows:
+        score = max(_word_overlap_score(window_text, focus) for focus in focus_texts)
+        if score > 0:
+            scored.append((score, sentence))
+    return scored
 
 
 def _build_transcript_windows(full_text: str) -> list[tuple[str, str]]:

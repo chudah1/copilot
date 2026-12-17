@@ -33,7 +33,7 @@ from app.services.conviction_log import REASON_CREATED, append_log_entry
 from app.services.decomposition import apply_candidate_signals_to_thesis
 from app.services.stress_test import CandidateSignal
 from app.services.thesis_grounding import build_grounding_payload
-from app.services.onboarding import coverage_pct, get_or_create_state, mark_onboarding_completed, set_investor_profile
+from app.services.onboarding import get_or_create_state, mark_onboarding_completed, set_investor_profile
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 

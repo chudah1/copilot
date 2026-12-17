@@ -13,10 +13,6 @@ function investorNoun(investorProfile: DashboardWorkspace["investor_profile"]) {
   return "reason";
 }
 
-function titleCase(value: string) {
-  return `${value.slice(0, 1).toUpperCase()}${value.slice(1)}`;
-}
-
 function blindSpotTone(kind: DashboardBlindSpot["blind_spot_kind"]) {
   switch (kind) {
     case "missing":

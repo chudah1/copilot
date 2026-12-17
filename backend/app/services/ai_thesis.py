@@ -4,7 +4,6 @@ import json
 import logging
 import math
 import re
-import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -16,7 +15,6 @@ from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.market_data import fetch_company_data
 from app.services.thesis_patterns import (
-    infer_qualitative_watch_hints as infer_pattern_qualitative_watch_hints,
     infer_story_watch_hints as infer_pattern_story_watch_hints,
 )
 
@@ -682,10 +680,6 @@ def _merge_story_watch_hints(
     return _prioritize_watch_hints([*existing_watch_hints, *inferred_watch_hints])
 
 
-def _infer_qualitative_watch_hints(text: str) -> list[dict[str, Any]]:
-    return infer_pattern_qualitative_watch_hints(text)
-
-
 def _infer_story_watch_hints(text: str, *, include_story_growth: bool = False) -> list[dict[str, Any]]:
     return _prioritize_watch_hints(
         infer_pattern_story_watch_hints(text, include_story_growth=include_story_growth)
@@ -801,14 +795,7 @@ def _looks_generic_output(text: str) -> bool:
     return _text_matches_patterns(stripped, GENERIC_OUTPUT_PATTERNS)
 
 
-_CONDITIONS_RE = re.compile(r"\bcondition\b|\bsell\b|\btrigger\b|\bchange your mind\b|\bexit\b", re.IGNORECASE)
 _WHY_OWN_RE = re.compile(r"\bwhy\b|\breason\b|\bown\b|\binvest\b|\bbusiness driver\b", re.IGNORECASE)
-
-
-def _ambiguity_note_is_about_conditions(note: str) -> bool:
-    """Return True if the note is about sell conditions / triggers (safe to clear),
-    False if it is about why_own_it vagueness (must be preserved)."""
-    return bool(_CONDITIONS_RE.search(note)) and not bool(_WHY_OWN_RE.search(note))
 
 
 def _infer_market_driver(ticker: str, market_data: Any | None) -> tuple[str, str, str]:
@@ -2004,124 +1991,6 @@ async def synthesize_thesis_from_qa(
             answer2=answer2,
             investor_profile=investor_profile,
         )
-
-
-# ---------------------------------------------------------------------------
-# Background draft generation — called after portfolio import
-# ---------------------------------------------------------------------------
-
-async def generate_draft_theses_for_user(
-    user_id: uuid.UUID,
-    holding_ids: list[uuid.UUID] | None = None,
-) -> None:
-    """Generate AI draft theses for up to 3 undrafted holdings.
-
-    Designed to run as a FastAPI BackgroundTask — opens its own DB session.
-    Creates OnboardingDraft rows (pending → ready/failed) and saves
-    Thesis(status='draft', source='ai_draft') for each success.
-    """
-    import asyncio
-    from datetime import datetime, timezone
-
-    from sqlalchemy import func, select
-
-    from app.database import async_session
-    from app.models.holding import Holding
-    from app.models.onboarding_draft import OnboardingDraft
-    from app.models.onboarding_state import OnboardingState
-    from app.models.thesis import Thesis
-
-    try:
-        async with async_session() as db:
-            existing_thesis_sq = (
-                select(Thesis.id)
-                .where(Thesis.holding_id == Holding.id)
-                .where(Thesis.status != "invalidated")
-                .correlate(Holding)
-                .limit(1)
-            )
-            q = (
-                select(Holding)
-                .where(Holding.user_id == user_id)
-                .where(~existing_thesis_sq.exists())
-                .order_by(func.coalesce(Holding.current_value, 0).desc())
-                .limit(3)
-            )
-            if holding_ids:
-                q = q.where(Holding.id.in_(holding_ids))
-
-            result = await db.execute(q)
-            holdings = result.scalars().all()
-
-            if not holdings:
-                return
-
-            now = datetime.now(timezone.utc)
-
-            draft_records: list[tuple[Holding, OnboardingDraft]] = []
-            for holding in holdings:
-                draft = OnboardingDraft(user_id=user_id, holding_id=holding.id, status="pending")
-                db.add(draft)
-                await db.flush()
-                draft_records.append((holding, draft))
-
-            async def _generate(holding: Holding) -> tuple[dict[str, str], ThesisAssistOutput | None] | Exception:
-                try:
-                    draft_fields = await generate_initial_draft(holding.ticker)
-                    assist_result = await assist_thesis(
-                        ticker=holding.ticker,
-                        name=holding.name,
-                        quantity=float(holding.quantity),
-                        average_cost=float(holding.average_cost_basis),
-                        draft_text=draft_fields["why_own_it"],
-                    )
-                    return (draft_fields, assist_result)
-                except Exception as exc:
-                    return exc
-
-            ai_results = await asyncio.gather(*[_generate(h) for h, _ in draft_records])
-
-            theses_to_link: list[tuple[OnboardingDraft, Thesis]] = []
-            for (holding, draft), ai_result in zip(draft_records, ai_results):
-                if isinstance(ai_result, Exception):
-                    logger.error("Background draft failed for %s (%s): %s", holding.id, holding.ticker, ai_result)
-                    draft.status = "failed"
-                    draft.error_message = str(ai_result)[:500]
-                    draft.updated_at = now
-                else:
-                    draft_fields, assist_result = ai_result
-                    thesis = Thesis(
-                        holding_id=holding.id,
-                        user_id=user_id,
-                        status="draft",
-                        source="ai_draft",
-                        confidence="medium",
-                        why_own_it=draft_fields["why_own_it"],
-                        must_remain_true=draft_fields["must_remain_true"],
-                        what_would_change_my_mind=draft_fields["what_would_change_my_mind"],
-                        ai_summary=assist_result.ai_summary if assist_result else None,
-                        interpretation=assist_result.interpretation if assist_result else None,
-                    )
-                    db.add(thesis)
-                    theses_to_link.append((draft, thesis))
-
-            if theses_to_link:
-                await db.flush()
-                for draft, thesis in theses_to_link:
-                    draft.status = "ready"
-                    draft.thesis_id = thesis.id
-                    draft.updated_at = now
-
-            state_result = await db.execute(
-                select(OnboardingState).where(OnboardingState.user_id == user_id)
-            )
-            state = state_result.scalar_one_or_none()
-            if state is not None:
-                state.drafts_generated_at = now
-
-            await db.commit()
-    except Exception:
-        logger.exception("Background draft generation crashed for user %s", user_id)
 
 
 _STRESS_TEST_PROMPT = """Today's date: {iso_date}. Do not reference any specific government administration; use neutral wording like "U.S. federal policy".

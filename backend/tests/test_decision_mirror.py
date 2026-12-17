@@ -76,7 +76,7 @@ async def test_open_bets_sorted_soonest_test_first(db, test_user):
 def test_render_includes_mirror_section():
     html = _render_digest_html(
         holdings_with_theses=[], events_data=[], observations={}, headline="Quiet week.",
-        monitoring_receipt="Checked 1 holding.", quiet_nudge=None,
+        monitoring_receipt="Checked 1 holding.", quiet_nudge=None, open_loops=[],
         mirror={
             "reads": [{"ticker": "MSFT", "bucket": "held", "read": "You held MSFT; conditions still hold."}],
             "open_bets": [{"ticker": "NVDA", "bucket": "held", "bet_text": "margins", "days_until": 9}],
@@ -91,7 +91,7 @@ def test_render_includes_mirror_section():
 def test_render_omits_mirror_when_empty():
     html = _render_digest_html(
         holdings_with_theses=[], events_data=[], observations={}, headline="Quiet week.",
-        monitoring_receipt="Checked 1 holding.", quiet_nudge=None,
+        monitoring_receipt="Checked 1 holding.", quiet_nudge=None, open_loops=[],
         mirror={"reads": [], "open_bets": []},
     )
     assert "How your calls are playing out" not in html

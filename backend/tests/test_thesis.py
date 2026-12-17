@@ -8,12 +8,11 @@ from app.services.reasoning.types import ReasoningResult
 
 @pytest.fixture
 async def holding(client, auth_headers):
-    with patch("app.services.ai_thesis.generate_draft_theses_for_user", new_callable=AsyncMock):
-        response = await client.post(
-            "/api/portfolio/holdings",
-            json={"ticker": "AAPL", "name": "Apple Inc", "quantity": 10, "average_cost_basis": 150.50},
-            headers=auth_headers,
-        )
+    response = await client.post(
+        "/api/portfolio/holdings",
+        json={"ticker": "AAPL", "name": "Apple Inc", "quantity": 10, "average_cost_basis": 150.50},
+        headers=auth_headers,
+    )
     return response.json()
 
 
@@ -1620,8 +1619,8 @@ async def test_decompose_adds_active_integration_companion_watches(client, auth_
     signals = response.json()["decomposition"]["claims"][0]["entities"][0]["signals"]
     active_news_topics = [s for s in signals if s["signal_type"] == "news_topic" and s["active"]]
     assert {s["signal_label"] for s in active_news_topics} == {
-        "TargetCo integration revenue traction",
-        "TargetCo integration overhead drag",
+        "TGCO TargetCo integration revenue traction",
+        "TGCO TargetCo integration overhead drag",
     }
 
 

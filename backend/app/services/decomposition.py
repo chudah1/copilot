@@ -33,6 +33,7 @@ from app.services.reasoning.providers import (
 from app.services.reasoning.types import ReasoningRequest, ReasoningResult, ReasoningTaskType
 from app.services.reasoning.validators import validate_decomposition_output
 from app.services.signal_quality import cap_claim_signals, filter_signal_payloads
+from app.services.thesis_patterns import infer_qualitative_watch_hints
 
 logger = logging.getLogger(__name__)
 
@@ -1153,8 +1154,6 @@ async def _persist_successful_decomposition(
                     signal_claim_map[str(signal.id)] = str(claim.id)
 
     if primary_claim is not None and primary_entity is not None:
-        from app.services.ai_thesis import _infer_qualitative_watch_hints
-
         combined_text = " ".join(
             part.strip()
             for part in (
@@ -1164,7 +1163,7 @@ async def _persist_successful_decomposition(
             )
             if part and part.strip()
         )
-        inferred_watch_hints = _infer_qualitative_watch_hints(combined_text)
+        inferred_watch_hints = infer_qualitative_watch_hints(combined_text)
         for hint in inferred_watch_hints:
             if hint.get("kind") != "news_watch":
                 continue

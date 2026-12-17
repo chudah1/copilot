@@ -41,12 +41,3 @@ async def embed_texts(
         by_text.get(text.strip()) if text and text.strip() else None
         for text in texts
     ]
-
-
-async def embed_text(
-    text: str,
-    *,
-    model: str = DEFAULT_EMBED_MODEL,
-) -> list[float] | None:
-    values = await embed_texts([text], model=model)
-    return values[0] if values else None

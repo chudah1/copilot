@@ -229,17 +229,6 @@ export interface HistoricalAuditResponse {
   results: HistoricalAuditResultItem[] | null;
 }
 
-export interface MonitoringEventReviewResponse {
-  id: string;
-  monitoring_event_id: string;
-  thesis_id: string;
-  action: "reaffirmed" | "ignored" | "lowered_confidence" | "invalidated" | "not_relevant";
-  notes: string | null;
-  created_at: string;
-  thesis: Thesis;
-  reason_age_days: number | null;
-}
-
 export interface ConvictionLogEntry {
   id: string;
   thesis_id: string;
@@ -703,12 +692,6 @@ export interface CheckNowResponse {
   snapshot: MarketSnapshot | null;
 }
 
-export interface SimulateTradeRequest {
-  ticker: string;
-  quantity: number;
-  price_per_share: number;
-}
-
 export interface PortfolioSnapshot {
   total_value: number;
   total_cost: number;
@@ -735,19 +718,6 @@ export interface SimulateTradeResponse {
   before: PortfolioSnapshot;
   after: PortfolioSnapshot;
   warnings: SimulationWarning[];
-}
-
-export interface OnboardingBannerResponse {
-  show: boolean;
-  banner_type: "start_first_reason" | "first_reason_monitoring" | "add_more_reasons" | null;
-  message: string | null;
-  holdings_count: number;
-  reasons_count: number;
-  suggested_holding: {
-    id: string;
-    ticker: string;
-    name: string;
-  } | null;
 }
 
 export interface CounterThesisResponse {
@@ -814,28 +784,6 @@ export interface HoldingContext {
   fx_unavailable?: boolean;
 }
 
-export interface SynthesisRequest {
-  holding_id: string;
-  investor_profile: "thesis_driven" | "hearsay_driven" | null;
-  question1: string;
-  answer1: string;
-  question2: string;
-  answer2: string;
-}
-
-export interface SynthesisResponse {
-  thesis_id: string;
-  why_own_it: string;
-  must_remain_true: string;
-  what_would_change_my_mind: string;
-  ai_summary: string;
-  // Hype-buyer climb: present when the user's raw answers read as too vague to
-  // monitor, so the UI can ground them before relying on the thesis.
-  needs_grounding?: boolean;
-  grounding_reasons?: string[];
-  suggested_questions?: string[];
-}
-
 export interface CandidateSignal {
   signal_type: "price_move" | "revenue_growth" | "earnings_growth" | "news_watch";
   label: string;
@@ -845,16 +793,6 @@ export interface CandidateSignal {
   // news_watch (qualitative) only:
   watch_for?: string | null;
   direction?: "threatens" | "supports" | null;
-}
-
-export interface GroundingResponse {
-  needs_grounding: boolean;
-  reasons: string[];
-  suggested_questions: string[];
-  bear_case: string | null;
-  key_risks: string[];
-  what_to_watch: string[];
-  candidate_signals: CandidateSignal[];
 }
 
 export interface ClaimVerdict {

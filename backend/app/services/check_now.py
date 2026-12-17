@@ -734,9 +734,8 @@ async def run_first_pulse(
     snapshot plus any price/news/earnings/filing signal that already contradicts
     the thesis.
 
-    Designed as a FastAPI BackgroundTask: opens its own DB session (like
-    generate_draft_theses_for_user), is idempotent (skips any holding that already
-    has a real monitoring event), and never raises.
+    This background task opens its own DB session, skips holdings that
+    already have a real monitoring event, and never raises.
     """
     if not settings.enable_first_pulse:
         return

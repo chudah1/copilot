@@ -1,10 +1,10 @@
 import uuid as _uuid
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 from urllib.parse import urlparse, urlencode, parse_qs, urlunparse
 
 from sqlalchemy.exc import InterfaceError
-from sqlalchemy import String, event, types
+from sqlalchemy import event, types
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 

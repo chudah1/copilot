@@ -340,10 +340,50 @@ def test_merge_company_data_preserves_transcript_enrichment():
     assert merged.provider_payload["enrichment_provider"] == "alpha_vantage"
 
 
+@pytest.fixture
+def transcript_providers(monkeypatch):
+    # Keep the May call inside the production freshness window as the calendar advances.
+    class FixtureDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 7, 10, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr("app.services.market_data.datetime", FixtureDateTime)
+    monkeypatch.setattr("app.services.market_data.settings.market_data_provider", "alpha_vantage")
+    monkeypatch.setattr("app.services.market_data.settings.alpha_vantage_api_key", "test-key")
+
+
+def _yfinance_baseline(quarter="2026Q1"):
+    return CompanyData(
+        ticker="AAPL",
+        name="Apple Inc",
+        sector="Technology",
+        industry="Consumer Electronics",
+        current_price=210.15,
+        market_cap=4500000000000.0,
+        pe_ratio=37.2,
+        revenue_growth_yoy=None,
+        earnings_growth_yoy=None,
+        dividend_yield=None,
+        description="Makes devices",
+        recent_news=[],
+        upcoming_earnings_date=None,
+        recent_earnings_surprise_pct=None,
+        news_items=[],
+        provider_payload={"provider": "yfinance"},
+        recent_fiscal_quarter=quarter,
+        recent_fiscal_quarters=[quarter] if quarter else [],
+        earnings_call=None,
+        earnings_calls=[],
+        insider_transactions=[],
+        country="United States",
+        currency="USD",
+    )
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("transcript_providers")
 async def test_fetch_company_data_merges_partial_alpha_vantage_with_yfinance(monkeypatch):
-    monkeypatch.setattr("app.services.market_data.settings.market_data_provider", "alpha_vantage", raising=False)
-    monkeypatch.setattr("app.services.market_data.settings.alpha_vantage_api_key", "test-key", raising=False)
 
     transcript = {
         "quarter": "2026Q1",
@@ -367,31 +407,7 @@ async def test_fetch_company_data_merges_partial_alpha_vantage_with_yfinance(mon
         "earnings_call_transcripts": [transcript],
         "insider_transactions": {"data": []},
     }
-    yfinance_data = CompanyData(
-        ticker="AAPL",
-        name="Apple Inc",
-        sector="Technology",
-        industry="Consumer Electronics",
-        current_price=210.15,
-        market_cap=4500000000000.0,
-        pe_ratio=37.2,
-        revenue_growth_yoy=None,
-        earnings_growth_yoy=None,
-        dividend_yield=None,
-        description="Makes devices",
-        recent_news=[],
-        upcoming_earnings_date=None,
-        recent_earnings_surprise_pct=None,
-        news_items=[],
-        provider_payload={"provider": "yfinance"},
-        recent_fiscal_quarter="2026Q1",
-        recent_fiscal_quarters=["2026Q1"],
-        earnings_call=None,
-        earnings_calls=[],
-        insider_transactions=[],
-        country="United States",
-        currency="USD",
-    )
+    yfinance_data = _yfinance_baseline()
 
     async def fake_payloads(_ticker: str):
         return partial_payload
@@ -495,9 +511,8 @@ def test_fallback_transcript_quarters_wraps_year_boundary():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("transcript_providers")
 async def test_fetch_company_data_uses_yfinance_quarter_for_transcript_retry(monkeypatch):
-    monkeypatch.setattr("app.services.market_data.settings.market_data_provider", "alpha_vantage", raising=False)
-    monkeypatch.setattr("app.services.market_data.settings.alpha_vantage_api_key", "test-key", raising=False)
 
     partial_payload = {
         "quote": {},
@@ -508,31 +523,7 @@ async def test_fetch_company_data_uses_yfinance_quarter_for_transcript_retry(mon
         "earnings_call_transcripts": [],
         "insider_transactions": {"data": []},
     }
-    yfinance_data = CompanyData(
-        ticker="AAPL",
-        name="Apple Inc",
-        sector="Technology",
-        industry="Consumer Electronics",
-        current_price=210.15,
-        market_cap=4500000000000.0,
-        pe_ratio=37.2,
-        revenue_growth_yoy=None,
-        earnings_growth_yoy=None,
-        dividend_yield=None,
-        description="Makes devices",
-        recent_news=[],
-        upcoming_earnings_date=None,
-        recent_earnings_surprise_pct=None,
-        news_items=[],
-        provider_payload={"provider": "yfinance"},
-        recent_fiscal_quarter="2026Q1",
-        recent_fiscal_quarters=["2026Q1"],
-        earnings_call=None,
-        earnings_calls=[],
-        insider_transactions=[],
-        country="United States",
-        currency="USD",
-    )
+    yfinance_data = _yfinance_baseline()
 
     async def fake_payloads(_ticker: str):
         return partial_payload
@@ -584,9 +575,8 @@ async def test_fetch_alpha_vantage_transcript_payloads_marks_rate_limit_as_error
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("transcript_providers")
 async def test_fetch_company_data_uses_calendar_fallback_for_transcript_retry(monkeypatch):
-    monkeypatch.setattr("app.services.market_data.settings.market_data_provider", "alpha_vantage", raising=False)
-    monkeypatch.setattr("app.services.market_data.settings.alpha_vantage_api_key", "test-key", raising=False)
     monkeypatch.setattr(
         "app.services.market_data._fallback_transcript_quarters",
         lambda **_kwargs: ["2026Q2", "2026Q1"],
@@ -601,31 +591,7 @@ async def test_fetch_company_data_uses_calendar_fallback_for_transcript_retry(mo
         "earnings_call_transcripts": [],
         "insider_transactions": {"data": []},
     }
-    yfinance_data = CompanyData(
-        ticker="AAPL",
-        name="Apple Inc",
-        sector="Technology",
-        industry="Consumer Electronics",
-        current_price=210.15,
-        market_cap=4500000000000.0,
-        pe_ratio=37.2,
-        revenue_growth_yoy=None,
-        earnings_growth_yoy=None,
-        dividend_yield=None,
-        description="Makes devices",
-        recent_news=[],
-        upcoming_earnings_date=None,
-        recent_earnings_surprise_pct=None,
-        news_items=[],
-        provider_payload={"provider": "yfinance"},
-        recent_fiscal_quarter=None,
-        recent_fiscal_quarters=[],
-        earnings_call=None,
-        earnings_calls=[],
-        insider_transactions=[],
-        country="United States",
-        currency="USD",
-    )
+    yfinance_data = _yfinance_baseline(None)
 
     async def fake_payloads(_ticker: str):
         return partial_payload
