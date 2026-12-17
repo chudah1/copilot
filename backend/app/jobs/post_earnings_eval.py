@@ -1,5 +1,6 @@
 """Daily job: run monitoring for tickers that reported earnings yesterday."""
 import logging
+from html import escape
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, and_
@@ -11,7 +12,8 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.services.check_now import run_check_now
-from app.services.email import send_earnings_alert_email
+from app.services.email import send_earnings_alert_email, render_alert_evidence
+from app.services.evidence_alert import EvidenceAlert, evidence_review_path
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -133,7 +135,8 @@ async def run_post_earnings_evaluation() -> None:
                 )
                 if user_email and prefs.get("email_enabled", True) and prefs.get("earnings_alerts", True):
                     subject = f"{ticker} reported — {adverse_count} signal{'s' if adverse_count != 1 else ''} affected your reason"
-                    html = _build_post_earnings_email(ticker, company_name, adverse_count)
+                    strongest = min(adverse_events, key=lambda event: event.severity != "thesis_breaking")
+                    html = _build_post_earnings_email(ticker, company_name, adverse_count, EvidenceAlert.from_event(ticker, strongest))
                     await send_earnings_alert_email(user_email, subject, html)
             evaluated += 1
         except Exception as exc:
@@ -148,15 +151,16 @@ async def run_post_earnings_evaluation() -> None:
     logger.info("Post-earnings evaluation complete: %d holdings evaluated", evaluated)
 
 
-def _build_post_earnings_email(ticker: str, name: str | None, events_created: int) -> str:
+def _build_post_earnings_email(ticker: str, name: str | None, events_created: int, evidence: EvidenceAlert | None = None) -> str:
     company = name or ticker
-    position_url = f"{settings.frontend_url}/dashboard/positions/{ticker}"
+    position_url = escape(f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}")
     signal_word = f"{events_created} signal{'s' if events_created != 1 else ''}"
     return f"""
     <div style="font-family:Georgia,serif;max-width:600px;margin:0 auto;background:#faf8f5;padding:40px 32px;">
       <p style="font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#8b7355;font-family:monospace;margin:0 0 28px;">penKeep &middot; Post-Earnings Review</p>
-      <h1 style="font-size:26px;font-weight:400;color:#2d1f0e;margin:0 0 16px;font-style:italic;line-height:1.3;">{ticker} reported — {signal_word} touched your reason</h1>
-      <p style="color:#5c4a2a;font-size:15px;line-height:1.7;margin:0 0 24px;">{company} has reported earnings. We evaluated the results against your reason and found {signal_word} worth reviewing.</p>
+      <h1 style="font-size:26px;font-weight:400;color:#2d1f0e;margin:0 0 16px;font-style:italic;line-height:1.3;">{escape(ticker)} reported — {signal_word} touched your reason</h1>
+      <p style="color:#5c4a2a;font-size:15px;line-height:1.7;margin:0 0 24px;">{escape(company)} has reported earnings. We evaluated the results against your reason and found {signal_word} worth reviewing.</p>
+      {render_alert_evidence(evidence) if evidence else ""}
       <a href="{position_url}" style="display:inline-block;font-family:monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#8b4513;text-decoration:none;border:1px solid #8b4513;padding:10px 20px;">Review what changed &rarr;</a>
       <p style="margin:40px 0 0;font-size:11px;color:#b8a89a;font-family:monospace;">You're receiving this because earnings alerts are enabled. <a href="{settings.frontend_url}/settings" style="color:#8b7355;">Manage preferences</a></p>
     </div>"""

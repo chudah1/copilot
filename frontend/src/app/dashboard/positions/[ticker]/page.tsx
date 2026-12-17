@@ -1760,6 +1760,8 @@ function PositionDetailInner() {
             ) : activeTab === "monitoring" && (
               <div>
                 <MonitoringTab
+                  holdingId={holding?.id ?? null}
+                  alertEventId={searchParams.get("event")}
                   hasThesis={Boolean(activeThesis)}
                   thesisId={activeThesis?.id ?? null}
                   ticker={holding?.ticker ?? ticker}

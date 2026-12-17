@@ -12,9 +12,9 @@ test("position changes use the guided review without duplicating the old summary
   const checkIn = await source("src/components/thesis/thesis-check-in.tsx");
 
   assert.match(monitoring, /presentation="guided"/);
-  assert.match(monitoring, /key=\{thesisId\}/);
-  assert.match(monitoring, /const noDecisionPending = pendingDecisionCount === 0/);
-  assert.match(monitoring, /pendingDecisionCount > 0 && thesisId/);
+  assert.match(monitoring, /key=\{.*thesisId.*alertEventId/);
+  assert.match(monitoring, /const noDecisionPending = .*pendingDecisionCount === 0/);
+  assert.match(monitoring, /!noDecisionPending && thesisId/);
   assert.match(monitoring, /noDecisionPending && reviewedItems\.length > 0/);
   assert.match(checkIn, /What needs you/);
   assert.match(checkIn, /Review evidence/);

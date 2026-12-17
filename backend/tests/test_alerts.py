@@ -1,5 +1,6 @@
 """Tests for the real-time thesis-break alert gating."""
 from types import SimpleNamespace
+from uuid import uuid4
 from unittest.mock import AsyncMock, patch
 
 from app.services.alerts import (
@@ -7,6 +8,7 @@ from app.services.alerts import (
     prepare_monitoring_alert,
     send_monitoring_alert,
 )
+from app.services.email import send_thesis_warning_email
 
 _EMAIL = "app.services.email.send_thesis_break_email"
 
@@ -128,3 +130,34 @@ async def test_dispatches_warning_template():
         "NOW",
         "Revenue growth weakened.",
     )
+
+
+async def test_alert_email_links_to_exact_saved_event_with_original_claim_and_source():
+    event = _event()
+    event.id = uuid4()
+    event.source_url = "https://example.com/article?a=1&b=2"
+    event.evidence_summary = 'Your thesis: "Revenue keeps growing.\nCustomers keep expanding."\nWhat changed: Reported growth slowed.\nWhy it matters now: Demand may be weaker.'
+    alert = prepare_monitoring_alert(email="u@example.com", preferences={}, ticker="NOW_US_EQ", status_before="active", persisted_events=[event])
+    assert alert.evidence.claim == "Revenue keeps growing.\nCustomers keep expanding."
+    with patch("app.services.email._send_email_via_resend", return_value=True) as sender:
+        assert await send_monitoring_alert(alert)
+    html = sender.call_args.args[3]
+    assert f"/dashboard/positions/NOW_US_EQ?tab=monitoring&amp;event={event.id}" in html
+    assert "Revenue keeps growing.<br>Customers keep expanding." in html
+    assert "Reported growth slowed." in html
+    assert "Revenue growth weakened." in html
+    assert "https://example.com/article?a=1&amp;b=2" in html
+
+
+async def test_email_distinguishes_forecast_from_reported_results():
+    from app.services.evidence_alert import EvidenceAlert
+    event = _event()
+    event.id = uuid4()
+    event.evidence_summary = "What changed: Analysts forecast 21% subscription revenue growth."
+    event.source_url = "javascript:alert(1)"
+    evidence = EvidenceAlert.from_event("NOW", event)
+    with patch("app.services.email._send_email_via_resend", return_value=True) as sender:
+        await send_thesis_warning_email("u@example.com", "NOW", "Model read", evidence=evidence)
+    html = sender.call_args.args[3]
+    assert "Analyst forecast (not reported results)" in html
+    assert "javascript:" not in html

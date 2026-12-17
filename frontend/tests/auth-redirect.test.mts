@@ -10,6 +10,11 @@ test("keeps an internal stress-test continuation URL", () => {
   );
 });
 
+test("keeps the precise monitoring event after sign-in", () => {
+  const path = "/dashboard/positions/NOW_US_EQ?tab=monitoring&event=abc";
+  assert.equal(safeAuthRedirect(path, "/dashboard"), path);
+});
+
 test("falls back for absolute and protocol-relative URLs", () => {
   assert.equal(safeAuthRedirect("https://example.com", "/dashboard"), "/dashboard");
   assert.equal(safeAuthRedirect("//example.com/path", "/dashboard"), "/dashboard");

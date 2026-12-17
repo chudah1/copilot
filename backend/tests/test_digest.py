@@ -7,6 +7,7 @@ from app.jobs.digest_builder import _build_action_queue, run_digest_builder
 from app.models.digest import Digest
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
+from app.models.monitoring_event import MonitoringEvent
 from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.models.user import User
@@ -269,6 +270,8 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
     assert digest.content["subject_line"] == "Evidence noted on 1 reason — no decisions needed"
     assert digest.content["summary_points"][0].startswith("AAPL:")
     assert "Monitoring receipt" in digest.content["html"]
+    event = (await db.execute(select(MonitoringEvent))).scalar_one()
+    assert f"/dashboard/positions/AAPL?tab=monitoring&amp;event={event.id}" in digest.content["html"]
     send_mock.assert_awaited_once()
     assert send_mock.await_args.kwargs["subject"] == "Evidence noted on 1 reason — no decisions needed"
 

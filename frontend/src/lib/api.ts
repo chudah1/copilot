@@ -43,7 +43,7 @@ class ApiClient {
         return retry.json();
       }
       if (typeof window !== "undefined") {
-        window.location.href = "/login";
+        window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
       }
       throw new Error("Session expired");
     }

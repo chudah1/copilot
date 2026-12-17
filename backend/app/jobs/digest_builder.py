@@ -23,6 +23,7 @@ from app.services.adjacency import (
     source_label_for_reader,
 )
 from app.services.email import send_digest_email
+from app.services.evidence_alert import evidence_review_path, safe_source_url
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -311,7 +312,7 @@ def _build_action_queue(
                 "title": f"Review {ticker}'s latest evidence",
                 "detail": _what_happened(event),
                 "cta_label": "Review evidence →",
-                "cta_href": f"/dashboard/positions/{event['ticker']}?tab=monitoring",
+                "cta_href": evidence_review_path(event["ticker"], event.get("id")),
                 "priority": 10,
                 "carried_forward": False,
             }
@@ -721,6 +722,8 @@ async def _load_events_data(
 
         events_data.append(
             {
+                "id": str(event.id),
+                "source_url": event.source_url,
                 "ticker": holding.ticker if holding else "Unknown",
                 "name": holding.name if holding else "Unknown",
                 "severity": event.severity,
@@ -872,7 +875,7 @@ def _render_digest_html(
             f'<p style="margin:0 0 5px;font-family:{_SERIF};font-size:17px;color:{_DZ["ink"]};">'
             f'<strong>{escape(next_action["ticker"])}</strong> &mdash; {escape(next_action["title"])}</p>'
             f'<p style="margin:0;color:{_DZ["muted"]};line-height:1.55;">{escape(next_action["detail"])}</p>'
-            f'<p style="margin:10px 0 0;"><a href="{settings.frontend_url}{next_action["cta_href"]}" '
+            f'<p style="margin:10px 0 0;"><a href="{escape(settings.frontend_url + next_action["cta_href"])}" '
             f'style="color:{_DZ["accent_deep"]};text-decoration:none;font-weight:600;">{escape(next_action["cta_label"])} &rarr;</a></p>'
             '</div>'
         )
@@ -917,6 +920,9 @@ def _render_digest_html(
                 f'color:{_DZ["muted"]};font-style:italic;margin:0 0 12px;">&ldquo;{escape(reason_text)}&rdquo;</div>'
             )
             parts.append(_render_evidence_html(event))
+            source_url = safe_source_url(event.get("source_url"))
+            if source_url:
+                parts.append(f'<p><a href="{escape(source_url)}" style="color:{_DZ["accent"]};">Read the source &rarr;</a></p>')
             if signal_text:
                 parts.append(f'<p style="font-size:12px;color:{_DZ["faint"]};margin:8px 0;">Signals: {escape(signal_text)}</p>')
             if v_label:
@@ -927,7 +933,7 @@ def _render_digest_html(
                 )
             action_label = _event_action_label(is_negative=is_negative, investor_profile=investor_profile)
             parts.append(
-                f'<p style="margin:13px 0 0;"><a href="{settings.frontend_url}/dashboard/positions/{escape(ticker)}" '
+                f'<p style="margin:13px 0 0;"><a href="{escape(settings.frontend_url + evidence_review_path(ticker, event.get("id")))}" '
                 f'style="color:{_DZ["accent"]};text-decoration:none;font-weight:600;">{escape(action_label)} &rarr;</a></p>'
             )
             parts.append('</td></tr></table>')
@@ -1202,7 +1208,7 @@ def _render_open_loops_section(
     parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{intro}</p>')
 
     for item in items[:3]:
-        cta_href = f'{settings.frontend_url}{item["cta_href"]}'
+        cta_href = escape(f'{settings.frontend_url}{item["cta_href"]}')
         parts.append(
             f'<div style="margin:12px 0 14px;padding:12px 14px;border:1px solid {_DZ["line"]};background:{_DZ["card"]};">'
             f'<p style="margin:0 0 4px;font-family:{_SERIF};font-size:15px;color:{_DZ["ink"]};">'

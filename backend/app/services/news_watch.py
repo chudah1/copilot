@@ -224,6 +224,7 @@ Important disqualifiers:
 - If the article says the event was denied, did NOT happen, was only rumoured, was speculative, is merely being considered, is in talks, could happen, may happen, or lacks official confirmation, then matches=false.
 - Pay close attention to negation and inversion. "denies partnership", "rules out acquisition", "no formal agreement", and "rumors of a ban" are NOT matches for the positive event.
 - Related context is not enough. The article must report the watched event itself, not just discuss the same topic.
+- An analyst's forecast of a business result is not the reported result. State who made the forecast and what has not yet been reported.
 
 Output valid JSON: {"matches": true|false, "severity": "info|warning|thesis_breaking", "reason": "one short sentence"}
 - matches=false → severity "info", reason states what the article reports and the exact missing fact. Example: "The companies are in talks; no customer contract has been signed."

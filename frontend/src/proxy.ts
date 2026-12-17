@@ -30,7 +30,9 @@ export function proxy(request: NextRequest) {
 
   const loginUrl = request.nextUrl.clone();
   loginUrl.pathname = "/login";
-  loginUrl.search = `?from=${encodeURIComponent(request.nextUrl.pathname)}`;
+  loginUrl.search = new URLSearchParams({
+    next: request.nextUrl.pathname + request.nextUrl.search,
+  }).toString();
   return NextResponse.redirect(loginUrl);
 }
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import Iterable
+from app.services.evidence_alert import EvidenceAlert
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ class MonitoringAlert:
     ticker: str
     severity: str
     summary: str
+    evidence: EvidenceAlert | None = None
 
 
 def _clean(ticker: str) -> str:
@@ -81,6 +83,7 @@ def prepare_monitoring_alert(
         ticker=_clean(ticker),
         severity=event.severity,
         summary=summary,
+        evidence=EvidenceAlert.from_event(ticker, event) if getattr(event, "id", None) else None,
     )
 
 
@@ -94,6 +97,7 @@ async def send_monitoring_alert(alert: MonitoringAlert) -> bool:
                 alert.to_email,
                 alert.ticker,
                 alert.summary,
+                **({"evidence": alert.evidence} if alert.evidence else {}),
             )
 
         from app.services.email import send_thesis_warning_email
@@ -102,6 +106,7 @@ async def send_monitoring_alert(alert: MonitoringAlert) -> bool:
             alert.to_email,
             alert.ticker,
             alert.summary,
+            **({"evidence": alert.evidence} if alert.evidence else {}),
         )
     except Exception:
         logger.exception("Failed to send monitoring alert for %s", alert.ticker)

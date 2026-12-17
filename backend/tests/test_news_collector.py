@@ -179,6 +179,19 @@ def test_to_candidates_drops_off_ticker_articles_from_model_output():
     assert candidates[0]["evidence"]["headline"] == "AMD says Radeon channel demand keeps improving"
 
 
+def test_sofi_rejects_article_about_an_unrelated_company_even_with_matching_signal():
+    candidates = _to_candidates(
+        [
+            {"headline": "ServiceNow shares drop on AI concerns", "summary": "ServiceNow reported subscription growth.", "url": "https://example.com/now", "relevant_signals": ["SOFI revenue growth"], "relevance": "high"},
+            {"headline": "SoFi reports growth in lending revenue", "summary": "SoFi reported its quarterly results.", "url": "https://example.com/sofi", "relevant_signals": ["SOFI revenue growth"], "relevance": "high"},
+        ],
+        ticker="SOFI",
+        name="SoFi Technologies, Inc.",
+    )
+    assert len(candidates) == 1
+    assert candidates[0]["evidence"]["url"] == "https://example.com/sofi"
+
+
 def test_parse_news_response_tolerant_strict_path():
     """Well-formed JSON is parsed normally — tolerance does not change strict behavior."""
     payload = '{"articles": [{"headline": "X", "url": "u", "date": "2026-06-01", "summary": "s", "relevant_signals": ["sig"], "relevance": "high"}]}'

@@ -61,6 +61,32 @@ async def test_confident_qualitative_verdict_does_fire():
     assert classified[0][1] == "warning"
 
 
+async def test_service_now_forecast_is_not_a_reported_result_or_an_alert():
+    candidate = {
+        "event_type": "gemini_news",
+        "description": "ServiceNow: analysts forecast 21% to 21.5% subscription revenue growth. ServiceNow has not yet reported the quarter.",
+        "evidence": {"news_watch_direction": "threatens"},
+    }
+    classified = await classify_candidates_for_thesis(
+        _thesis(), [candidate], nw_matched={id(candidate): (None, "thesis_breaking", "Growth weakened.")}
+    )
+    assert classified[0][1:] == ("info", "This is an analyst forecast, not reported results.")
+    assert candidate["evidence"]["signal_direction"] == "neutral"
+    assert "news_watch_direction" not in candidate["evidence"]
+
+
+async def test_reported_result_can_still_trigger_even_when_article_includes_forecast():
+    candidate = {
+        "event_type": "gemini_news",
+        "description": "ServiceNow reported 18% subscription growth. Analysts expect 21% next quarter.",
+        "evidence": {},
+    }
+    verdict = SimpleNamespace(severity="warning", analysis="Growth weakened.")
+    with patch(f"{_PIPE}.classify_event", new_callable=AsyncMock, return_value=verdict):
+        classified = await classify_candidates_for_thesis(_thesis(), [candidate])
+    assert classified[0][1] == "warning"
+
+
 async def test_signal_bound_transcript_survives_skip_as_info():
     skip = SimpleNamespace(severity="skip", analysis=None)
     transcript_candidate = {

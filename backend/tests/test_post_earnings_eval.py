@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import select
 
 from app.jobs.post_earnings_eval import (
     event_requires_post_earnings_email,
@@ -113,3 +114,6 @@ async def test_post_earnings_job_sends_one_adverse_only_email(
         await run_post_earnings_evaluation()
 
     assert send_email.await_count == expected_email_count
+    if expected_email_count:
+        event = (await db.execute(select(MonitoringEvent))).scalar_one()
+        assert f"?tab=monitoring&amp;event={event.id}" in send_email.await_args.args[2]

@@ -4,15 +4,21 @@ import { HeldUpThisWeek } from "@/components/monitoring/held-up-this-week";
 import { ReviewedThisWeek } from "@/components/monitoring/reviewed-this-week";
 import { ThesisCheckIn } from "@/components/thesis/thesis-check-in";
 import { InfoTip } from "@/components/ui/info-tip";
+import { AlertEvidence, originalAlertClaim } from "@/components/monitoring/alert-evidence";
+import useSWR from "swr";
+import { fetcher } from "@/lib/api";
 import type {
   MonitoringEvent,
   ReviewedItem,
   SubmitClaimReviewsResponse,
   SupportingItem,
+  ThesisCheckIn as ThesisCheckInData,
 } from "@/types";
 import type { getMonitoringCalmState } from "./position-helpers";
 
 interface MonitoringTabProps {
+  holdingId: string | null;
+  alertEventId: string | null;
   hasThesis: boolean;
   thesisId: string | null;
   ticker: string;
@@ -40,6 +46,8 @@ interface MonitoringTabProps {
 }
 
 export function MonitoringTab({
+  holdingId,
+  alertEventId,
   hasThesis,
   thesisId,
   ticker,
@@ -58,8 +66,28 @@ export function MonitoringTab({
   onAfterCheckIn,
   onWriteThesis,
 }: MonitoringTabProps) {
+  const { data: alertEvent, error: alertError, isLoading: alertLoading, mutate: refreshAlert } = useSWR<MonitoringEvent>(
+    alertEventId && holdingId ? `/api/monitoring/events/${encodeURIComponent(alertEventId)}` : null,
+    fetcher,
+    { shouldRetryOnError: false },
+  );
+  const { data: alertCheckIn, error: checkInError } = useSWR<ThesisCheckInData>(
+    alertEventId && thesisId ? `/api/theses/${thesisId}/check-in` : null,
+    fetcher,
+  );
+  const selectedEvent = alertEvent?.holding_id === holdingId ? alertEvent : null;
+  const waitingForCheckIn = Boolean(alertEventId && thesisId && !alertCheckIn && !checkInError);
+  const targetPending = Boolean(selectedEvent && !selectedEvent.review_action && selectedEvent.thesis_id === thesisId &&
+    alertCheckIn?.claims.some((claim) => claim.needs_review && claim.threatens.some((item) => item.id === selectedEvent.id)));
+  const alertContext = alertEventId ? (
+    alertLoading || waitingForCheckIn ? <p className="text-sm text-muted-foreground">Finding the evidence from your alert…</p>
+      : alertError || !selectedEvent ? <p className="product-panel p-4 text-sm text-muted-foreground">This evidence is no longer available for this position.</p>
+        : targetPending ? null : <AlertEvidence event={selectedEvent} />
+  ) : null;
   if (!hasThesis) {
     return (
+      <div className="space-y-4">
+      {alertContext}
       <section className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6">
         <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
           Set up monitoring
@@ -77,10 +105,11 @@ export function MonitoringTab({
           {emptyCopy.cta}
         </button>
       </section>
+      </div>
     );
   }
 
-  const noDecisionPending = pendingDecisionCount === 0;
+  const noDecisionPending = alertCheckIn ? alertCheckIn.needs_review_count === 0 : pendingDecisionCount === 0;
   const monitoringStatus = decompositionLoading
     ? "Monitoring checks are updating."
     : hasSignals
@@ -93,6 +122,7 @@ export function MonitoringTab({
 
   return (
     <div className="space-y-8">
+      {alertContext}
       {noDecisionPending && <section className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6">
         <div className="flex items-center gap-1.5">
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
@@ -120,15 +150,23 @@ export function MonitoringTab({
         </div>
       </section>}
 
-      {pendingDecisionCount > 0 && thesisId && (
+      {!noDecisionPending && thesisId && !alertLoading && !waitingForCheckIn && (
         <ThesisCheckIn
-          key={thesisId}
+          key={`${thesisId}:${alertEventId ?? ""}`}
           thesisId={thesisId}
           ticker={ticker}
           investorProfile={investorProfile}
           writtenCase={writtenCase}
-          onFlagEvent={onFlagEvent}
-          onAfterSubmit={onAfterCheckIn}
+          focusEventId={targetPending ? alertEventId : null}
+          focusOriginalClaim={targetPending ? originalAlertClaim(selectedEvent?.evidence_summary ?? null) : null}
+          onFlagEvent={async (eventId) => {
+            await onFlagEvent(eventId);
+            if (eventId === alertEventId) await refreshAlert();
+          }}
+          onAfterSubmit={async (result, action) => {
+            await onAfterCheckIn(result, action);
+            if (alertEventId) await refreshAlert();
+          }}
           presentation="guided"
         />
       )}

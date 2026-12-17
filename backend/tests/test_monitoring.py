@@ -1586,6 +1586,17 @@ async def test_get_events_for_holding_includes_latest_review_state(client, auth_
     data = response.json()
     assert data[0]["review_action"] == "ignored"
     assert data[0]["review_notes"] == "Noise for now."
+    exact = await client.get(f"/api/monitoring/events/{event.id}", headers=auth_headers)
+    assert exact.status_code == 200
+    assert exact.json()["id"] == str(event.id)
+    assert exact.json()["review_action"] == "ignored"
+    assert (await client.get(f"/api/monitoring/events/{uuid.uuid4()}", headers=auth_headers)).status_code == 404
+    other_user = User(email="other@example.com", password_hash=hash_password("testpass123"))
+    db.add(other_user)
+    await db.commit()
+    from app.services.auth import create_access_token
+    other_headers = {"Authorization": f"Bearer {create_access_token(str(other_user.id))}"}
+    assert (await client.get(f"/api/monitoring/events/{event.id}", headers=other_headers)).status_code == 404
 
 
 async def test_get_events_for_holding_returns_multi_signal_binding(client, auth_headers, db, test_user):

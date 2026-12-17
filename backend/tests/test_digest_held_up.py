@@ -100,6 +100,7 @@ def test_render_digest_does_not_claim_nothing_touched_the_thesis_when_only_suppo
         investor_profile="thesis_driven",
         mirror=None,
         reviewed_but_dropped=[],
+        open_loops=[],
     )
     assert "Nothing challenged what you&apos;re watching this week. Some evidence reinforced it." in html
     assert "Nothing landed that touched what you&apos;re watching." not in html

@@ -36,7 +36,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!isLoading && !effectivelyAuthenticated) {
       // replace, not push, so the back button doesn't land on the guarded page.
-      router.replace("/login");
+      router.replace(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
     }
   }, [effectivelyAuthenticated, isLoading, router]);
 

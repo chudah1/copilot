@@ -31,6 +31,8 @@ interface Props {
   onFlagEvent: (eventId: string) => Promise<void>;
   onAfterSubmit: (result: SubmitClaimReviewsResponse, thesisAction: ThesisAction | null) => Promise<void> | void;
   presentation?: "standard" | "guided";
+  focusEventId?: string | null;
+  focusOriginalClaim?: string | null;
 }
 
 const STATUS_CHIP: Record<ClaimStatus, string> = {
@@ -124,14 +126,23 @@ function EvidenceRow({
   onFlag,
   flagging,
   removalLabel,
+  focused = false,
+  originalClaim = null,
 }: {
   item: ClaimEvidenceItem;
   onFlag: (eventId: string) => Promise<void>;
   flagging: boolean;
   removalLabel: string;
+  focused?: boolean;
+  originalClaim?: string | null;
 }) {
   return (
-    <div className="border border-border/60 bg-background/70 px-3 py-2.5">
+    <div className={`border bg-background/70 px-3 py-2.5 ${focused ? "border-primary/60 ring-1 ring-primary/20" : "border-border/60"}`}>
+      {focused && <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary">Evidence from your alert</p>}
+      {focused && originalClaim && <div className="mb-3 border-l-2 border-primary/25 pl-3">
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">What you wrote when this was checked</p>
+        <p className="mt-1 whitespace-pre-line text-sm">{cleanRichText(originalClaim)}</p>
+      </div>}
       {/* Stacks on phones so the evidence text keeps full width */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
         <div className="min-w-0">
@@ -186,6 +197,8 @@ export function ThesisCheckIn({
   onFlagEvent,
   onAfterSubmit,
   presentation = "standard",
+  focusEventId = null,
+  focusOriginalClaim = null,
 }: Props) {
   const { data, mutate, isLoading } = useSWR<ThesisCheckInData>(`/api/theses/${thesisId}/check-in`, fetcher);
   const [decisions, setDecisions] = useState<Record<string, ClaimStatus>>({});
@@ -194,7 +207,7 @@ export function ThesisCheckIn({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [flaggingId, setFlaggingId] = useState<string | null>(null);
-  const [guidedStep, setGuidedStep] = useState<"brief" | "evidence" | "decision">("brief");
+  const [guidedStep, setGuidedStep] = useState<"brief" | "evidence" | "decision">(focusEventId ? "evidence" : "brief");
 
   if (isLoading || !data) {
     return (
@@ -213,7 +226,10 @@ export function ThesisCheckIn({
     (claim) =>
       claim.needs_review ||
       claim.supports.length + claim.threatens.length + claim.neutral.length > 0,
-  );
+  ).map((claim) => focusEventId ? {
+    ...claim,
+    threatens: [...claim.threatens].sort((a, b) => Number(b.id === focusEventId) - Number(a.id === focusEventId)),
+  } : claim).sort((a, b) => Number(b.threatens.some((item) => item.id === focusEventId)) - Number(a.threatens.some((item) => item.id === focusEventId)));
   const hasEvidence = claims.some(
     (claim) => claim.supports.length + claim.threatens.length + claim.neutral.length > 0,
   );
@@ -457,7 +473,7 @@ export function ThesisCheckIn({
                         </InfoTip>
                       </div>
                       {claim.threatens.slice(0, 2).map((item) => (
-                        <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} />
+                        <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} focused={item.id === focusEventId} originalClaim={focusOriginalClaim} />
                       ))}
                       {claim.threatens.length > 2 && (
                         <details className="group border border-border/60 bg-background/45 px-3 py-2">

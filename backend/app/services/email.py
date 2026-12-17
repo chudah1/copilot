@@ -3,6 +3,7 @@ from html import escape
 
 import resend
 from app.config import settings
+from app.services.evidence_alert import EvidenceAlert, evidence_review_path
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ def _btn(href: str, label: str) -> str:
     return (
         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0">'
         f'<tr><td style="background:{_M};">'
-        f'<a href="{href}" style="display:inline-block;padding:13px 28px;font-family:{_MONO};'
+        f'<a href="{escape(href)}" style="display:inline-block;padding:13px 28px;font-family:{_MONO};'
         f'font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:{_C};text-decoration:none;">'
         f'{label}</a></td></tr></table>'
     )
@@ -88,8 +89,30 @@ async def send_earnings_alert_email(to_email: str, subject: str, html_content: s
     return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, subject, html_content)
 
 
-async def send_thesis_break_email(to_email: str, ticker: str, summary: str) -> bool:
-    review_url = f"{settings.frontend_url}/dashboard/positions/{ticker}"
+def render_alert_evidence(evidence: EvidenceAlert) -> str:
+    def block(label: str, value: str) -> str:
+        return (
+            f'<p style="margin:0 0 5px;font-family:{_MONO};font-size:10px;text-transform:uppercase;color:{_F};">{label}</p>'
+            f'<p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:{_T};">{escape(value).replace(chr(10), "<br>")}</p>'
+        )
+    return (
+        block("What you wrote", evidence.claim or "The original claim was not recorded with this evidence.")
+        + block("Analyst forecast (not reported results)" if evidence.forecast else "What the source says", evidence.fact)
+        + (block("penKeep’s read", evidence.analysis) if evidence.analysis and evidence.analysis != evidence.fact else "")
+        + (f'<p style="margin:0 0 24px;"><a href="{escape(evidence.source_url)}" style="color:{_M};">Read the source &rarr;</a></p>' if evidence.source_url else "")
+    )
+
+
+async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None) -> bool:
+    review_url = f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}"
+    if evidence:
+        body = (
+            f'<h1 style="font-size:24px;font-weight:normal;color:{_I};">{escape(ticker)}: a reason may be at risk</h1>'
+            + render_alert_evidence(evidence)
+            + '<p>Read the evidence and decide whether your original reason still holds.</p>'
+            + _btn(review_url, "Review this evidence")
+        )
+        return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", _email_shell("Thesis alert", _R, _R, body))
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">Your thesis may be breaking</h1>'
@@ -107,8 +130,16 @@ async def send_thesis_break_email(to_email: str, ticker: str, summary: str) -> b
     )
 
 
-async def send_thesis_warning_email(to_email: str, ticker: str, summary: str) -> bool:
-    review_url = f"{settings.frontend_url}/dashboard/positions/{ticker}"
+async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None) -> bool:
+    review_url = f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}"
+    if evidence:
+        body = (
+            f'<h1 style="font-size:24px;font-weight:normal;color:{_I};">{escape(ticker)}: new evidence to review</h1>'
+            + render_alert_evidence(evidence)
+            + '<p>Does this change your view? Keep your decision on record.</p>'
+            + _btn(review_url, "Review this evidence")
+        )
+        return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body))
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">One of your reasons is under pressure</h1>'

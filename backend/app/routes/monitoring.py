@@ -180,7 +180,7 @@ async def _load_reviewable_event(
             MonitoringEvent.id == event_id,
             Thesis.user_id == user_id,
         )
-        .options(selectinload(MonitoringEvent.thesis))
+        .options(selectinload(MonitoringEvent.thesis), selectinload(MonitoringEvent.reviews))
     )
     return event_result.scalar_one_or_none()
 
@@ -334,6 +334,18 @@ async def get_events_for_holding(holding_id: uuid.UUID, user: User = Depends(get
     events = result.scalars().all()
     signal_labels = await _load_signal_labels(db, events=events)
     return [_to_event_response(event, signal_labels=signal_labels) for event in events]
+
+
+@router.get("/events/{event_id}", response_model=MonitoringEventResponse)
+async def get_monitoring_event(
+    event_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    event = await _load_reviewable_event(db, event_id=event_id, user_id=user.id)
+    if event is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitoring event not found")
+    return _to_event_response(event, signal_labels=await _load_signal_labels(db, events=[event]))
 
 
 @router.post("/events/{event_id}/review", response_model=MonitoringEventReviewResponse)

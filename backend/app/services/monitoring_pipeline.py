@@ -27,6 +27,7 @@ from app.models.thesis import Thesis
 from app.services.ai_monitor import classify_event
 from app.services.conviction_log import EVIDENCE_RECEIVED, append_log_entry
 from app.services.embeddings import embed_texts
+from app.services.evidence_alert import is_analyst_forecast
 from app.services.news_watch import (
     NEWS_LIKE_EVENT_TYPES,
     NewsWatch,
@@ -602,6 +603,16 @@ async def classify_candidates_for_thesis(
 
     classified: list[tuple[dict[str, Any], str, str | None]] = []
     for candidate in candidates:
+        # A third-party forecast alone is not evidence that a business result
+        # has changed. Apply this before either model classification path.
+        if candidate.get("event_type") in (NEWS_LIKE_EVENT_TYPES - {"edgar_8k", "earnings_call_transcript"}) and is_analyst_forecast(
+            str(candidate.get("description") or "")
+        ):
+            evidence = candidate.setdefault("evidence", {})
+            evidence.pop("news_watch_direction", None)
+            evidence["signal_direction"] = "neutral"
+            classified.append((candidate, "info", "This is an analyst forecast, not reported results."))
+            continue
         # Thesis-aware transcript enrichment: replace generic keyword highlights
         # with embedding-selected sentences before classification.
         if candidate.get("event_type") == "earnings_call_transcript":
