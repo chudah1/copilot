@@ -58,6 +58,11 @@ _ticker_cik_lock = asyncio.Lock()
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _submissions_lock = asyncio.Lock()
+_company_facts_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_company_facts_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
+_company_facts_lock = asyncio.Lock()
+_COMPANY_FACTS_TTL_SECONDS = 60 * 60
+_COMPANY_FACTS_MAX_ENTRIES = 24
 _http_client: httpx.AsyncClient | None = None
 _http_client_lock = asyncio.Lock()
 _request_slot_lock = asyncio.Lock()
@@ -248,6 +253,44 @@ async def get_cik_for_ticker(ticker: str) -> str | None:
     except Exception as exc:
         logger.warning("Failed to load EDGAR ticker→CIK map: %s", exc)
         return None
+
+
+async def _fetch_and_cache_company_facts(cik: str) -> dict[str, Any]:
+    try:
+        data = await _request_json(f"{EDGAR_BASE}/api/xbrl/companyfacts/CIK{cik.zfill(10)}.json")
+        async with _company_facts_lock:
+            _company_facts_cache[cik] = (time.monotonic(), data)
+            if len(_company_facts_cache) > _COMPANY_FACTS_MAX_ENTRIES:
+                oldest = min(_company_facts_cache, key=lambda key: _company_facts_cache[key][0])
+                _company_facts_cache.pop(oldest, None)
+        return data
+    finally:
+        async with _company_facts_lock:
+            _company_facts_inflight.pop(cik, None)
+
+
+async def get_company_facts(ticker: str) -> tuple[str, dict[str, Any]] | None:
+    """Annual financial research uses the same SEC limiter as monitoring.
+
+    Resolve exactly, never silently fall back to a different company. Unlike
+    monitoring's optional CIK lookups, a provider failure propagates here so
+    the public research page can distinguish unavailable from unsupported.
+    """
+    mapping = await _load_ticker_cik_map()
+    symbol = ticker.upper().replace("_US_EQ", "")
+    cik_value = mapping.get(symbol) or mapping.get(symbol.replace(".", "-"))
+    if not cik_value:
+        return None
+    cik = str(int(cik_value))
+    async with _company_facts_lock:
+        cached = _company_facts_cache.get(cik)
+        if cached and time.monotonic() - cached[0] < _COMPANY_FACTS_TTL_SECONDS:
+            return cik, cached[1]
+        task = _company_facts_inflight.get(cik)
+        if task is None:
+            task = asyncio.create_task(_fetch_and_cache_company_facts(cik))
+            _company_facts_inflight[cik] = task
+    return cik, await asyncio.shield(task)
 
 
 def _filing_url(cik: str, accession: str, primary_doc: str) -> str:

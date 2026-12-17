@@ -30,7 +30,7 @@ export function StressTestSearch() {
           color: mk.accent,
         }}
       >
-        Free stress test — before you buy
+        Free company research
       </p>
       <p
         style={{
@@ -41,12 +41,12 @@ export function StressTestSearch() {
           color: mk.inkSoft,
         }}
       >
-        Search a company and see the strongest case against owning it. One test is free.
+        Search a company to understand its financial results and explore what could go wrong.
       </p>
       <TickerSearch
         value={query}
         onChange={setQuery}
-        onSelect={(ticker) => router.push(`/research/${ticker}`)}
+        onSelect={(ticker) => router.push(`/research/${encodeURIComponent(ticker)}`)}
         placeholder="Search NVDA, Tesla or Rolls-Royce"
       />
     </div>

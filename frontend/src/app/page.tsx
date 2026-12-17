@@ -396,7 +396,7 @@ export default function LandingPage() {
                 color: mk.ink,
               }}
             >
-              Be sure of what you&apos;re buying.
+              Understand what you&apos;re buying.
             </h2>
             <p
               style={{
@@ -407,8 +407,8 @@ export default function LandingPage() {
                 margin: "0 0 18px",
               }}
             >
-              Run one free stress test. See the strongest case against owning the stock, the
-              numbers behind it, and what would have to stay true for the purchase to make sense.
+              Explore a company&apos;s reported revenue, profits and cash flow. See the original
+              filings, look back at earlier financial results, and investigate the risks.
             </p>
             <Link
               href="/research"
@@ -421,7 +421,7 @@ export default function LandingPage() {
                 textDecoration: "none",
               }}
             >
-              Run a free stress test →
+              Explore company research →
             </Link>
           </div>
 

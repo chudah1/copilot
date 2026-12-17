@@ -60,15 +60,15 @@ test("long evidence and history lists are collapsed by default", async () => {
   assert.match(audit, /results\.slice\(0, 3\)/);
 });
 
-test("homepage offers the stock risk check directly", async () => {
+test("homepage offers company research directly", async () => {
   const landing = await source("src/app/page.tsx");
   const search = await source("src/app/_mkt/stress-test-search.tsx");
   const research = await source("src/app/research/page.tsx");
 
   assert.match(landing, /<StressTestSearch/);
-  assert.match(search, /Free stress test — before you buy/);
-  assert.match(search, /router\.push\(`\/research\/\$\{ticker\}`\)/);
-  assert.match(research, /Check the case before you buy/);
+  assert.match(search, /Free company research/);
+  assert.match(search, /router\.push\(`\/research\/\$\{encodeURIComponent\(ticker\)\}`\)/);
+  assert.match(research, /Understand the business before you invest/);
 });
 
 test("portfolio surfaces use the same live total shown at a glance", async () => {

@@ -6,10 +6,10 @@ import { motion } from "framer-motion";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
 
 const BULLETS = [
-  "The strongest case against buying",
-  "The business risks that matter",
-  "What your reasoning may have missed",
-  "The facts to check next",
+  "Understand revenue, profit and cash flow",
+  "See the financial statements behind the numbers",
+  "Explore what was known at an earlier date",
+  "Investigate business risks and what to check next",
 ];
 
 export default function ResearchLandingPage() {
@@ -29,13 +29,13 @@ export default function ResearchLandingPage() {
             <div className="space-y-4">
               <div className="space-y-2">
                 <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                  Stress Test
+                  Company research
                 </p>
                 <h1 className="font-display italic text-[2.5rem] leading-tight text-foreground sm:text-[3rem]">
-                  Check the case before you buy
+                  Understand the business before you invest.
                 </h1>
                 <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
-                  Search a company. PenKeep will explain what could go wrong, the evidence behind it, and what to check next.
+                  Search a company to see its financial results explained in plain English. Explore the numbers and the risks without having to write an investment thesis first.
                 </p>
               </div>
 
@@ -43,7 +43,7 @@ export default function ResearchLandingPage() {
                 <TickerSearch
                   value={query}
                   onChange={setQuery}
-                  onSelect={(ticker) => router.push(`/research/${ticker}`)}
+                  onSelect={(ticker) => router.push(`/research/${encodeURIComponent(ticker)}`)}
                 />
               </div>
             </div>
@@ -54,15 +54,15 @@ export default function ResearchLandingPage() {
                   You get
                 </p>
                 <p className="mt-2 font-display text-[1.4rem] italic leading-tight text-foreground">
-                  A plain-English risk check.
+                  Financial facts, explained simply.
                 </p>
               </div>
               <div className="border border-border/60 bg-background/70 p-4">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Use for
+                  Start anywhere
                 </p>
                 <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                  Before buying or adding more.
+                  Explore a company you own or one you are curious about. Annual financial coverage starts with US filings.
                 </p>
               </div>
             </aside>

@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { CompanyFundamentals } from "@/components/research/company-fundamentals";
 import {
   readPendingStressTest,
   savePendingStressTest,
@@ -125,16 +126,6 @@ export default function ResearchPage() {
     }
   }
 
-  if (showGate && !isAuthenticated) {
-    return (
-      <GatePage
-        ticker={ticker}
-        onLogin={() => continueThroughAuth("/login")}
-        onRegister={() => continueThroughAuth("/register")}
-      />
-    );
-  }
-
   return (
     <div className="min-h-[calc(100vh-84px)] px-4 py-10 sm:px-8">
       <div className="mx-auto max-w-4xl space-y-5">
@@ -144,13 +135,13 @@ export default function ResearchPage() {
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)]">
               <div className="space-y-2">
                 <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                  Stress Test
+                  Research
                 </p>
                 <h1 className="font-display italic text-[2.8rem] leading-none text-foreground">
                   {ticker}
                 </h1>
                 <p className="font-sans text-sm text-muted-foreground">
-                  See what could go wrong before you buy.
+                  Understand the business, its financial results and risks.
                 </p>
               </div>
 
@@ -160,12 +151,12 @@ export default function ResearchPage() {
                     You get
                   </p>
                   <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                    A direct risk summary, the evidence behind it, and what to check next.
+                  Reported financial figures, their sources and an optional deeper risk check.
                   </p>
                 </div>
                 <div className="border border-border/60 bg-background/70 p-4">
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    Use before
+                    Explore before
                   </p>
                   <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
                     Buying or adding more.
@@ -176,9 +167,16 @@ export default function ResearchPage() {
           </div>
         </motion.div>
 
+      <CompanyFundamentals key={ticker} ticker={ticker} />
+
+      {showGate && !isAuthenticated && <GatePage
+        onLogin={() => continueThroughAuth("/login")}
+        onRegister={() => continueThroughAuth("/register")}
+      />}
+
       {/* Input form */}
       <AnimatePresence mode="wait">
-        {!result && !loading && (
+        {!result && !loading && !showGate && (
           <motion.div
             key="form"
             initial={{ opacity: 0, y: 8 }}
@@ -189,6 +187,11 @@ export default function ResearchPage() {
           >
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_17rem]">
               <div className="space-y-4">
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Dig deeper · Risk check</p>
+                  <h2 className="mt-2 font-display text-[1.7rem] italic leading-tight">What could go wrong?</h2>
+                  <p className="mt-2 text-sm text-muted-foreground">Explore business risks and questions to investigate before making your own decision. This check uses current information, even if you selected an earlier financial snapshot above.</p>
+                </div>
                 <div>
                   <label className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground block mb-2">
                     Why you are considering it{" "}
@@ -204,7 +207,7 @@ export default function ResearchPage() {
 
                 <div className="flex flex-wrap items-center gap-3">
                   <Button onClick={runStressTest} loading={loading}>
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Run Stress Test</span>
+                      <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Run risk check</span>
                   </Button>
                   <p className="font-sans text-xs leading-relaxed text-muted-foreground">
                     Leave this blank for a general risk check.
@@ -294,6 +297,7 @@ export default function ResearchPage() {
             transition={{ duration: 0.3 }}
             className="space-y-4"
           >
+            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Risk check · Uses current information</p>
             {/* Price line */}
             {result.current_price && (
               <p className="font-mono text-[11px] text-muted-foreground/70 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -515,16 +519,14 @@ export default function ResearchPage() {
 }
 
 function GatePage({
-  ticker,
   onLogin,
   onRegister,
 }: {
-  ticker: string;
   onLogin: () => void;
   onRegister: () => void;
 }) {
   return (
-    <div className="min-h-[calc(100vh-84px)] flex items-center justify-center px-4">
+    <div className="flex items-center justify-center">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
@@ -535,11 +537,11 @@ function GatePage({
             Free limit reached
           </p>
           <h2 className="font-display italic text-[1.8rem] leading-tight text-foreground">
-            Monitor {ticker} instead
+            Continue your risk research
           </h2>
         </div>
         <p className="font-sans text-sm text-muted-foreground leading-relaxed">
-          You&apos;ve used your free stress test. Create an account to run unlimited tests and get alerted when your thesis is challenged.
+          You&apos;ve used your free risk check for this session. Sign in to run another check. Financial research above is still available.
         </p>
         <div className="space-y-2 pt-1">
           <Button onClick={onRegister} className="w-full">

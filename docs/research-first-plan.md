@@ -1,0 +1,71 @@
+# Research-first PenKeep
+
+## Goal
+
+Make the first useful action researching a company, without requiring a position,
+investment thesis, or account. The existing written-case and monitoring loop
+becomes the follow-through for people who choose to invest.
+
+## Existing foundations
+
+- Public research routes, ticker search and an optional written-reason stress test:
+  `frontend/src/app/research` and `backend/app/routes/research.py`.
+- Market data abstraction, quote/price-history utilities and SEC filing client:
+  `backend/app/services/market_data.py` and `edgar.py`.
+- A 90-day evidence lookback, claim matching, reviews and decision snapshots:
+  `check_now.py`, `monitoring_pipeline.py`, `decision_snapshots.py`.
+- Stress-test continuation across signup into holding setup and the first evidence check.
+
+The existing 90-day lookback tests a written case against recent evidence. It is
+not a historical financial model or evidence of investment performance.
+The existing valuation module handles position values and FX, not business valuation.
+
+## Implementation order
+
+1. **Company fundamentals and historical snapshots.** Public company research from
+   SEC company facts. Start with US GAAP annual USD filings, show financial periods,
+   filing dates, sources, missing values and plain-English definitions. Allow a
+   past date, with every observation filtered by when it was actually filed.
+   Preserve the existing stress test as deeper research. No recommendation score.
+2. **Expand financial coverage.** Add quarterly and trailing-twelve-month data
+   (including quarter/YTD reconciliation), industry-specific metrics, business
+   profiles, and a longer financial history. Add licensed coverage beyond US
+   filings as resources allow.
+3. **Valuation and comparisons.** Add reproducible price/earnings and other
+   sector-appropriate comparisons with prices dated consistently. Introduce
+   editable valuation assumptions and ranges, clearly distinguish reported facts
+   from scenarios. Explain assumptions, risks and missing inputs.
+4. **Research to written case.** Let users select findings to save as questions,
+   create their own reason, and carry the sources into monitoring. Reuse signup
+   continuation, the first evidence check and the existing decision trail.
+5. **Validate any quantitative strategy before publishing results.** Freeze
+   methodology before testing, use time-correct constituents and filing dates,
+   include delisted securities, correct for splits/dividends, compare to benchmarks
+   and account for trading assumptions. Hold out periods and record live forward
+   results. Individual company snapshots are not a backtest.
+
+## First release acceptance criteria
+
+- Search and open a company's report without an account or a written reason.
+- Show annual revenue, year-over-year growth, operating profit/margin, net income,
+  operating cash flow, and liquidity where comparable filing data exists.
+- The past-date selector must not show filings published after the selected date,
+  including later restatements. Do not silently substitute a current snapshot.
+- Values are calculated in code, with filing links. Unavailable data stays visibly
+  unavailable. The report is independent of AI availability.
+- The existing optional stress-test and signup workflow still works.
+
+## Boundaries and validation
+
+Do not imply that historical returns predict future returns or that a company
+snapshot represents an investment recommendation. No personalized buy/sell
+signals or rankings before a qualified regulatory review. Verify data
+redistribution/licensing before adding paid commercial providers.
+
+Test with ten investors: ask them to research a stock they were actually
+considering, explain two findings and identify a risk without founder assistance.
+Measure whether they return to research a second company and whether they save
+their own reason and monitoring checks.
+
+References: [SEC EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces),
+[FCA advice/information guidance](https://handbook.fca.org.uk/handbook/perg8/perg8s29).

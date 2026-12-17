@@ -26,9 +26,13 @@ def _empty_submissions() -> dict:
 def clear_edgar_caches():
     edgar._submissions_cache.clear()
     edgar._submissions_inflight.clear()
+    edgar._company_facts_cache.clear()
+    edgar._company_facts_inflight.clear()
     yield
     edgar._submissions_cache.clear()
     edgar._submissions_inflight.clear()
+    edgar._company_facts_cache.clear()
+    edgar._company_facts_inflight.clear()
 
 
 @pytest.mark.asyncio
@@ -113,3 +117,25 @@ async def test_request_does_not_retry_non_transient_4xx():
             await edgar._request_json("https://data.sec.gov/missing.json")
 
     client.get.assert_awaited_once()
+
+
+async def test_company_facts_coalesce_same_issuer_and_cache_by_cik():
+    data = {"entityName": "Alphabet Inc.", "facts": {}}
+    lookup = AsyncMock(return_value={"GOOG": "1652044", "GOOGL": "1652044"})
+    request = AsyncMock(return_value=data)
+    with patch.object(edgar, "_load_ticker_cik_map", lookup), patch.object(edgar, "_request_json", request):
+        first, second = await asyncio.gather(edgar.get_company_facts("GOOG"), edgar.get_company_facts("GOOGL"))
+        assert first == second == ("1652044", data)
+        assert await edgar.get_company_facts("GOOG") == first
+        assert await edgar.get_company_facts("GOOGL.L") is None
+    request.assert_awaited_once_with("https://data.sec.gov/api/xbrl/companyfacts/CIK0001652044.json")
+
+
+async def test_company_facts_failed_fetch_can_retry():
+    lookup = AsyncMock(return_value={"NVDA": "1045810"})
+    request = AsyncMock(side_effect=[RuntimeError("offline"), {"facts": {}}])
+    with patch.object(edgar, "_load_ticker_cik_map", lookup), patch.object(edgar, "_request_json", request):
+        with pytest.raises(RuntimeError):
+            await edgar.get_company_facts("NVDA")
+        assert await edgar.get_company_facts("NVDA") == ("1045810", {"facts": {}})
+    assert request.await_count == 2

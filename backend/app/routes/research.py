@@ -1,10 +1,39 @@
-from fastapi import APIRouter, Request
+from datetime import date, datetime, timezone
+import logging
+import re
+
+from fastapi import APIRouter, HTTPException, Request
+from app.schemas.research import CompanyResearchResponse
+from app.services.company_research import build_company_research
+from app.services.edgar import get_company_facts
 from app.limiter import limiter
 from app.schemas.thesis import StressTestRequest, StressTestResponse
 from app.services.stress_test import run_stress_test
 from app.services.market_data import fetch_company_data, detect_native_currency
 
 router = APIRouter(prefix="/api/research", tags=["research"])
+logger = logging.getLogger(__name__)
+
+
+@router.get("/companies/{ticker}", response_model=CompanyResearchResponse)
+@limiter.limit("20/minute")
+async def company_research(request: Request, ticker: str, as_of: date | None = None):
+    symbol = ticker.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,19}", symbol):
+        raise HTTPException(400, "Invalid ticker")
+    today = datetime.now(timezone.utc).date()
+    cutoff = as_of or today
+    if cutoff > today:
+        raise HTTPException(400, "Choose today's date or an earlier date.")
+    try:
+        company = await get_company_facts(symbol)
+    except Exception:
+        logger.exception("Company financial research unavailable for %s", symbol)
+        raise HTTPException(503, "Financial filings are temporarily unavailable. Please try again.") from None
+    if company is None:
+        return CompanyResearchResponse(ticker=symbol, company_name=symbol, as_of=cutoff, status="unsupported")
+    cik, data = company
+    return build_company_research(symbol, cik, data, cutoff)
 
 
 @router.post("/stress-test", response_model=StressTestResponse)
