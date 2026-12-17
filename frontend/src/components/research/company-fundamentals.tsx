@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowUpRight, CalendarDays } from "lucide-react";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
+import { CompanyValuation } from "@/components/research/research-valuation";
 
 interface FinancialSource {
   filed_at: string;
@@ -110,10 +112,34 @@ function MetricCard({ metric, period }: { metric: FinancialMetric; period: Resea
 }
 
 export function CompanyFundamentals({ ticker }: { ticker: string }) {
-  const [period, setPeriod] = useState<ResearchPeriod>("ttm");
-  const [selectedDate, setSelectedDate] = useState("");
-  const [appliedDate, setAppliedDate] = useState("");
+  return <Suspense fallback={<p role="status">Loading financial research…</p>}>
+    <DatedFundamentals ticker={ticker} />
+  </Suspense>;
+}
+
+function applyDate(date: string) {
+  const url = new URL(window.location.href);
+  if (date) url.searchParams.set("as_of", date);
+  else url.searchParams.delete("as_of");
+  window.history.replaceState(null, "", url);
+}
+
+function DatedFundamentals({ ticker }: { ticker: string }) {
+  const appliedDate = useSearchParams().get("as_of") ?? "";
   const today = new Date().toISOString().slice(0, 10);
+  if (appliedDate && (!/^\d{4}-\d{2}-\d{2}$/.test(appliedDate) || appliedDate > today ||
+    !Number.isFinite(Date.parse(appliedDate)) || new Date(appliedDate).toISOString().slice(0, 10) !== appliedDate)) {
+    return <div className="product-panel space-y-3 p-5">
+      <p>This research date is invalid or in the future.</p>
+      <Button variant="outline" onClick={() => applyDate("")}>View latest filings</Button>
+    </div>;
+  }
+  return <FinancialReport ticker={ticker} appliedDate={appliedDate} today={today} />;
+}
+
+function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appliedDate: string; today: string }) {
+  const [period, setPeriod] = useState<ResearchPeriod>("ttm");
+  const [selectedDate, setSelectedDate] = useState(appliedDate);
   const key = `/api/research/companies/${encodeURIComponent(ticker)}?period=${period}${appliedDate ? `&as_of=${appliedDate}` : ""}`;
   const { data, error, isLoading, mutate } = useSWR<ResearchSnapshot>(key, fetcher, {
     revalidateOnFocus: false,
@@ -147,7 +173,7 @@ export function CompanyFundamentals({ ticker }: { ticker: string }) {
               Understand the business through its reported financial results.
             </p>
           </div>
-          <form className="space-y-2 sm:min-w-52" onSubmit={(event) => { event.preventDefault(); setAppliedDate(selectedDate); }}>
+          <form className="space-y-2 sm:min-w-52" onSubmit={(event) => { event.preventDefault(); applyDate(selectedDate); }}>
             <label htmlFor="research-date" className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
               <CalendarDays className="size-3.5" /> Research as of
               <InfoTip label="Research as of">Choose a past date to see only financial statements filed by the end of that day. This is historical information, not a prediction or backtest.</InfoTip>
@@ -156,7 +182,7 @@ export function CompanyFundamentals({ ticker }: { ticker: string }) {
               <input id="research-date" aria-label="Research date" type="date" max={today} value={selectedDate || today} onChange={(event) => setSelectedDate(event.target.value)} className="min-w-0 flex-1 border border-border bg-background px-2.5 py-2 font-sans text-sm text-foreground" />
               <Button type="submit" variant="outline" disabled={!selectedDate || selectedDate === appliedDate || selectedDate > today}>View</Button>
             </div>
-            {appliedDate && <button type="button" onClick={() => { setSelectedDate(""); setAppliedDate(""); }} className="text-xs text-primary underline underline-offset-2">Back to latest filings</button>}
+            {appliedDate && <button type="button" onClick={() => { setSelectedDate(""); applyDate(""); }} className="text-xs text-primary underline underline-offset-2">Back to latest filings</button>}
           </form>
         </div>
         <div className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="Financial period">
@@ -204,6 +230,7 @@ export function CompanyFundamentals({ ticker }: { ticker: string }) {
           </div>
         </section>}
       </div>
+      {data?.status !== "unsupported" && <CompanyValuation key={ticker} ticker={ticker} cutoff={appliedDate} />}
     </section>
   );
 }

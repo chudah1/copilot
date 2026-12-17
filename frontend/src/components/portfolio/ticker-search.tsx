@@ -19,7 +19,8 @@ interface TickerSearchProps {
 }
 
 interface MenuPosition {
-  top: number;
+  top?: number;
+  bottom?: number;
   left: number;
   width: number;
   maxHeight: number;
@@ -60,12 +61,16 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
     const inputBounds = containerRef.current?.getBoundingClientRect();
     if (!inputBounds) return;
 
-    const top = inputBounds.bottom + 8;
+    const below = window.innerHeight - inputBounds.bottom - 16;
+    const above = inputBounds.top - 16;
+    const flip = below < 180 && above > below;
     setMenuPosition({
-      top,
+      ...(flip
+        ? { bottom: window.innerHeight - inputBounds.top + 8 }
+        : { top: inputBounds.bottom + 8 }),
       left: inputBounds.left,
       width: inputBounds.width,
-      maxHeight: Math.max(160, window.innerHeight - top - 16),
+      maxHeight: Math.max(96, flip ? above : below),
     });
   }, []);
 
@@ -173,6 +178,7 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
           className="fixed z-[100] overflow-hidden border border-border/70 bg-background shadow-[0_20px_50px_rgba(33,24,17,0.12)]"
           style={{
             top: menuPosition.top,
+            bottom: menuPosition.bottom,
             left: menuPosition.left,
             width: menuPosition.width,
             maxHeight: menuPosition.maxHeight,

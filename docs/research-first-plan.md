@@ -73,6 +73,27 @@ The existing valuation module handles position values and FX, not business valua
 - US GAAP/USD coverage remains the initial universe. Non-US reporting, custom
   industry tags and a licensed historical security universe are separate work.
 
+## Phase 3 valuation and comparisons
+
+- Compare up to three user-selected companies on one research date and TTM
+  basis. Their individual fiscal period endpoints remain visible.
+- Use market capitalization divided by comparable reported net income, revenue,
+  shareholder equity and free cash flow. Non-positive denominators are
+  unavailable. Manual values in USD are explicitly labeled as assumptions.
+- An earnings-multiple scenario lets the user supply profit growth, terminal
+  P/E, discount rate and time horizon. It calculates the discounted future
+  equity value and a transparent lower/higher sensitivity. It is not a DCF,
+  price target, forecast, recommendation, or expected return.
+- Automated quotes require an Alpha Vantage entitlement that permits public
+  redistribution; set `RESEARCH_QUOTES_ENABLED=true` only after confirming it.
+  The endpoint is off by default. Yahoo's personal-use data is not used for
+  this public valuation feature. The current automated path is limited to
+  verified US single-listed issuers, raw closing prices, available SEC share
+  counts, and split-event coverage. The estimate is withheld when the share
+  basis, filing date or price date cannot be verified. Historical automatic
+  market capitalizations remain disabled until time-correct share-class
+  identity and a corporate-action-aware security universe are available.
+
 ## Boundaries and validation
 
 Do not imply that historical returns predict future returns or that a company

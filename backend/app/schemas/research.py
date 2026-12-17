@@ -37,6 +37,45 @@ class CompanyProfile(BaseModel):
     filings_url: str
 
 
+class ResearchQuote(BaseModel):
+    price: float
+    date: date
+    source: str
+    split_basis_verified: bool
+
+
+class ResearchMultiples(BaseModel):
+    market_cap: float
+    price_earnings: float | None = None
+    price_sales: float | None = None
+    price_book: float | None = None
+    price_free_cash_flow: float | None = None
+
+
+class ResearchValuationResponse(BaseModel):
+    ticker: str
+    company_name: str
+    as_of: date
+    status: Literal["available", "unavailable", "unsupported"]
+    period_end: date | None = None
+    revenue: float | None = None
+    revenue_label: str = "Revenue"
+    net_income: float | None = None
+    free_cash_flow: float | None = None
+    operating_margin: float | None = None
+    revenue_growth: float | None = None
+    net_interest_income: float | None = None
+    book_equity: float | None = None
+    shares: float | None = None
+    shares_date: date | None = None
+    shares_source: FinancialSource | None = None
+    equity_source: FinancialSource | None = None
+    financial_sources: dict[str, list[FinancialSource]] = Field(default_factory=dict)
+    quote: ResearchQuote | None = None
+    multiples: ResearchMultiples | None = None
+    quote_mode: Literal["manual", "provider"] = "manual"
+
+
 class CompanyResearchResponse(BaseModel):
     ticker: str
     company_name: str

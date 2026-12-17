@@ -33,11 +33,11 @@ class Fact:
     tag: str
 
 
-def _facts(data: dict[str, Any], tags: tuple[str, ...], as_of: date, *, annual: bool, quarterly: bool = False) -> list[Fact]:
-    gaap = data.get("facts", {}).get("us-gaap", {})
+def _facts(data: dict[str, Any], tags: tuple[str, ...], as_of: date, *, annual: bool, quarterly: bool = False, taxonomy: str = "us-gaap", unit: str = "USD") -> list[Fact]:
+    gaap = data.get("facts", {}).get(taxonomy, {})
     result = []
     for tag in tags:
-        records = gaap.get(tag, {}).get("units", {}).get("USD", [])
+        records = gaap.get(tag, {}).get("units", {}).get(unit, [])
         for row in records:
             try:
                 if row.get("form") not in (PERIODIC_FORMS if quarterly else ANNUAL_FORMS):

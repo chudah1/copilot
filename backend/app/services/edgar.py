@@ -312,6 +312,7 @@ async def get_company_profile(ticker: str) -> dict[str, Any] | None:
         "exchange": exchange,
         "fiscal_year_end": data.get("fiscalYearEnd") or None,
         "filings_url": f"https://www.sec.gov/edgar/browse/?CIK={cik}",
+        "listed_symbols": tickers,
     }
 
 
