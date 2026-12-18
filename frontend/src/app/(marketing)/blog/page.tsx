@@ -69,7 +69,7 @@ export default function BlogPage() {
           <br />
           the app we
           <br />
-          <span style={{ fontStyle: "italic", color: mk.accent }}>
+          <span style={{ color: mk.accent }}>
             wished we&apos;d had
           </span>
           <br />
@@ -99,7 +99,7 @@ export default function BlogPage() {
         >
           The market keeps a perfect record of the price. It keeps no record of what you knew,
           what you assumed, or why a decision{" "}
-          <em style={{ fontStyle: "italic", color: mk.accent }}>made sense at the time</em>.
+          <strong style={{ fontWeight: 600 }}>made sense at the time</strong>.
         </p>
 
         <div
@@ -195,9 +195,9 @@ export default function BlogPage() {
           }}
         >
           The tools we had recorded the{" "}
-          <em style={{ fontStyle: "italic", color: mk.accent }}>transaction</em>. We wanted one
+          <strong style={{ fontWeight: 600 }}>transaction</strong>. We wanted one
           that remembered the{" "}
-          <em style={{ fontStyle: "italic", color: mk.accent }}>decision</em>.
+          <strong style={{ fontWeight: 600 }}>decision</strong>.
         </div>
 
         <div
@@ -342,7 +342,7 @@ export default function BlogPage() {
             noise, penKeep is for you. If you&apos;d rather check your app once a month than ten
             times a day, we built this for you.
           </p>
-          <p style={{ margin: 0, fontStyle: "italic", color: mk.ink }}>
+          <p style={{ margin: 0, color: mk.ink }}>
             Write down why you bought. See those notes again when something changes. Keep the
             decision you made next. That&apos;s the whole thing.
           </p>
@@ -418,7 +418,7 @@ export default function BlogPage() {
         >
           Try the app.
           <br />
-          <span style={{ fontStyle: "italic", color: mk.accent }}>Start with one real position.</span>
+          <span style={{ color: mk.accent }}>Start with one real position.</span>
         </h2>
         <p
           style={{

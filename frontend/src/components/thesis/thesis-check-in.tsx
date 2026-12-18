@@ -352,7 +352,7 @@ export function ThesisCheckIn({
       {guidedReviewActive && guidedStep === "brief" && (
         <section className="border border-amber-500/30 bg-[linear-gradient(145deg,rgba(217,119,6,0.08),rgba(255,255,255,0.9))] p-6 sm:p-9">
           <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-amber-800">Decision needed</p>
-          <h2 className="mt-4 max-w-2xl font-display text-3xl italic leading-tight text-foreground sm:text-4xl">
+          <h2 className="mt-4 max-w-2xl type-title text-3xl leading-tight text-foreground sm:text-4xl">
             Does {possessiveSubject} for {ticker} still hold?
           </h2>
           <p className="mt-4 max-w-2xl font-sans text-base leading-relaxed text-foreground/75">
@@ -378,7 +378,7 @@ export function ThesisCheckIn({
               <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
                 {pendingClaims.length > 0 ? "Decision needed" : "Evidence reviewed"}
               </p>
-              <p className="font-display italic text-[1.6rem] leading-tight text-foreground">
+              <p className="type-title text-[1.6rem] leading-tight text-foreground">
                 {pendingClaims.length > 0
                   ? `Does this change ${possessiveSubject} for ${ticker}?`
                   : hasEvidence
@@ -612,7 +612,7 @@ export function ThesisCheckIn({
         {guidedReviewActive && (
           <div className="border-b border-border/60 pb-4">
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Your decision</p>
-            <p className="mt-2 font-display text-2xl italic leading-tight text-foreground">
+            <p className="mt-2 type-title text-2xl leading-tight text-foreground">
               Record what the evidence changed.
             </p>
             <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/70">

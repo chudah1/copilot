@@ -356,7 +356,7 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
           </>
         )}
         {questions.length > 0 && <section id="research-questions" className="scroll-mt-24 space-y-4 border border-primary/30 bg-primary/5 p-4 sm:p-5">
-          <h3 className="font-display text-2xl italic">Questions to revisit · {questions.length}/3</h3>
+          <h3 className="type-title text-2xl">Questions to revisit · {questions.length}/3</h3>
           <p className="text-sm text-muted-foreground">Follow these figures before buying, or save them with a position you own.</p>
           {questions.map((item, index) => <div key={questionId(item)} className="space-y-2 border-t border-border/60 pt-3">
             <Finding item={item} />

@@ -422,7 +422,7 @@ function DashboardInner() {
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
               Dashboard unavailable
             </p>
-            <h1 className="font-display text-[2rem] italic leading-tight text-foreground">
+            <h1 className="type-title text-[2rem] leading-tight text-foreground">
               The portfolio did not load cleanly.
             </h1>
             <p className="mx-auto max-w-md font-sans text-sm leading-relaxed text-foreground/78">
@@ -458,7 +458,7 @@ function DashboardInner() {
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
                 Portfolio
               </p>
-              <p className="font-display italic text-3xl leading-tight text-foreground">
+              <p className="type-title text-3xl leading-tight text-foreground">
                 Research first or add what you own.
               </p>
             </div>
@@ -512,7 +512,7 @@ function DashboardInner() {
                       One prioritized queue for your weekly review, decisions, and follow-through.
                     </InfoTip>
                   </div>
-                  <h1 className="mt-2 font-display text-[2rem] italic leading-tight text-foreground sm:text-[2.5rem]">
+                  <h1 className="mt-2 type-title text-[2rem] leading-tight text-foreground sm:text-[2.5rem]">
                     {displayName ? `${greeting}, ${displayName}.` : `${greeting}.`}
                     <span className="block text-foreground/60 text-[0.72em] mt-1">
                       Here&apos;s where the portfolio needs you.
@@ -754,7 +754,7 @@ function DashboardInner() {
               <AnimatedCurrency
                 value={displayTotalValue}
                 currency={summary?.portfolio_currency ?? "GBP"}
-                className="font-display text-[1.9rem] italic leading-none tracking-tight text-foreground tabular-nums"
+                className="type-figure text-[1.75rem] leading-none text-foreground"
               />
               {(livePnlPct != null ? livePnlPct : summary?.total_pnl_pct) != null && (
                 <span className={`font-mono text-[10px] tabular-nums ${

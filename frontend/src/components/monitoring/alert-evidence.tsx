@@ -25,7 +25,7 @@ export function AlertEvidence({ event }: { event: MonitoringEvent }) {
     <section className="product-panel space-y-4 border border-primary/25 p-5 sm:p-6" aria-label="Evidence from your alert">
       <div>
         <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Evidence from your alert · {formatDate(event.created_at)}</p>
-        <h2 className="mt-2 font-display text-[1.6rem] italic leading-tight">{cleanRichText(event.title)}</h2>
+        <h2 className="mt-2 type-title text-[1.6rem] leading-tight">{cleanRichText(event.title)}</h2>
         <p className="mt-2 text-sm text-muted-foreground">
           {event.review_action === "not_relevant" || event.review_action === "ignored"
             ? "You marked this evidence as not relevant."

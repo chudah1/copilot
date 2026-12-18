@@ -145,7 +145,6 @@ export default function ReviewDraftsPage() {
   return (
     <AuthGuard>
       <div className="product-shell">
-        <div className="product-shell-glow" />
         <div className="product-main min-h-screen px-4 py-6 sm:px-8">
           <div className="mx-auto max-w-5xl space-y-5">
             <div className="product-panel flex items-center justify-between gap-4 border border-border/60 bg-background/82 px-4 py-3 sm:px-5">
@@ -168,7 +167,7 @@ export default function ReviewDraftsPage() {
                       <span className="font-mono text-[10px] uppercase tracking-[0.24em] text-primary block">
                         Draft review
                       </span>
-                      <h1 className="font-display italic text-[2.3rem] leading-tight text-foreground tracking-tight">
+                      <h1 className="type-title text-[2.3rem] leading-tight text-foreground">
                         {copy.titleLine1}<br />{copy.titleLine2}
                       </h1>
                       <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
@@ -181,7 +180,7 @@ export default function ReviewDraftsPage() {
                         <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                           Ready now
                         </p>
-                        <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
+                        <p className="mt-2 type-figure text-2xl leading-none text-foreground">
                           {activeDrafts.length}
                         </p>
                       </div>
@@ -189,7 +188,7 @@ export default function ReviewDraftsPage() {
                         <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                           {pendingDraftCount > 0 ? "Generating" : "Reviewed"}
                         </p>
-                        <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
+                        <p className="mt-2 type-figure text-2xl leading-none text-foreground">
                           {pendingDraftCount > 0 ? pendingDraftCount : reviewedCount}
                         </p>
                       </div>
@@ -207,7 +206,7 @@ export default function ReviewDraftsPage() {
 
                 {!pageLoading && drafts.length === 0 && (
                   <div className="product-panel border border-border/60 bg-background/82 p-8 text-center space-y-4">
-                    <p className="font-display italic text-[1.5rem] leading-tight text-foreground">
+                    <p className="type-title text-[1.5rem] leading-tight text-foreground">
                       {emptyStateVariant === "pending"
                         ? copy.pendingTitle
                         : emptyStateVariant === "failed"
@@ -279,7 +278,7 @@ export default function ReviewDraftsPage() {
                       <span className="font-mono text-[10px] uppercase tracking-[0.24em] text-primary">
                         Done
                       </span>
-                      <p className="font-display italic text-[1.6rem] leading-tight text-foreground">
+                      <p className="type-title text-[1.6rem] leading-tight text-foreground">
                         {reviewedCount === 1
                           ? "1 position now has a working case."
                           : `${reviewedCount} positions now have working cases.`}

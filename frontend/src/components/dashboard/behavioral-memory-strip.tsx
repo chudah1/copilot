@@ -154,7 +154,7 @@ export function BehavioralMemoryStrip({
                 {memory.has_pattern ? patternMeta.chip : "Learning"}
               </span>
             </div>
-            <h2 className="max-w-2xl font-display text-[1.6rem] italic leading-tight text-foreground sm:text-[1.9rem]">
+            <h2 className="max-w-2xl type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.9rem]">
               {memory.has_pattern && memory.primary_pattern
                 ? memory.primary_pattern.headline
                 : "PenKeep is starting to recognize your decision style."}
@@ -209,7 +209,7 @@ export function BehavioralMemoryStrip({
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
               Outcome memory
             </p>
-            <h3 className="font-display text-[1.4rem] italic leading-tight text-foreground">
+            <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
               What happens after you act
             </h3>
             <p className="font-sans text-sm leading-relaxed text-foreground/82">
@@ -223,7 +223,7 @@ export function BehavioralMemoryStrip({
                 <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                   Resolved later
                 </p>
-                <p className="mt-2 font-display text-[1.55rem] italic leading-none text-foreground">
+                <p className="mt-2 type-figure text-2xl leading-none text-foreground">
                   {coachOutcome?.summary.resolved ?? 0}
                 </p>
               </div>
@@ -231,7 +231,7 @@ export function BehavioralMemoryStrip({
                 <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                   Acted on prompt
                 </p>
-                <p className="mt-2 font-display text-[1.55rem] italic leading-none text-foreground">
+                <p className="mt-2 type-figure text-2xl leading-none text-foreground">
                   {coachOutcome?.summary.acted ?? coachMemory?.acted_count ?? 0}
                 </p>
               </div>
@@ -239,7 +239,7 @@ export function BehavioralMemoryStrip({
                 <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-emerald-800">
                   Held up
                 </p>
-                <p className="mt-2 font-display text-[1.55rem] italic leading-none text-emerald-900">
+                <p className="mt-2 type-figure text-2xl leading-none text-emerald-900">
                   {coachOutcome?.summary.helpful ?? 0}
                 </p>
               </div>
@@ -247,7 +247,7 @@ export function BehavioralMemoryStrip({
                 <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-amber-800">
                   Kept worsening
                 </p>
-                <p className="mt-2 font-display text-[1.55rem] italic leading-none text-amber-900">
+                <p className="mt-2 type-figure text-2xl leading-none text-amber-900">
                   {coachOutcome?.summary.hurt ?? 0}
                 </p>
               </div>
@@ -268,7 +268,7 @@ export function BehavioralMemoryStrip({
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
               Decision trail
             </p>
-            <h3 className="font-display text-[1.4rem] italic leading-tight text-foreground">
+            <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
               Recent decisions
             </h3>
           </div>

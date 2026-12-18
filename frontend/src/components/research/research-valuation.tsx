@@ -49,7 +49,7 @@ function ScenarioCalculator({ data }: { data: ResearchValuation }) {
   const upper = result !== null ? earningsScenarioValue(data.net_income, { growthPct: Math.min(100, Number(growth) + 5), multiple: Math.min(200, Number(multiple) + 5), discountPct: Number(discount), years: Number(years) }) : null;
   if (data.net_income == null || data.net_income <= 0) return <div className="border border-border p-4 text-sm text-muted-foreground">The earnings-based calculator needs positive, comparable trailing profit. It does not assign a valuation to loss-making companies.</div>;
   return <section className="space-y-4 border-t border-border/70 pt-5" aria-label="Illustrative valuation calculator">
-    <div><h3 className="font-display text-xl italic">Explore a valuation scenario</h3>
+    <div><h3 className="type-title text-xl">Explore a valuation scenario</h3>
       <p className="mt-1 text-sm text-muted-foreground">Starting with reported twelve-month profit of {dollars(data.net_income)}, change the assumptions to see how they affect the implied business equity value.</p>
       <SourceLinks sources={data.financial_sources.net_income} />
     </div>
@@ -99,7 +99,7 @@ function CompareCompanies({ ticker, cutoff, sharedCap }: { ticker: string; cutof
   const [query, setQuery] = useState("");
   const [peers, setPeers] = useState<string[]>([]);
   return <section className="space-y-3 border-t border-border/70 pt-5" aria-label="Compare companies">
-    <div><h3 className="font-display text-xl italic">Compare companies</h3>
+    <div><h3 className="type-title text-xl">Compare companies</h3>
       <p className="mt-1 text-sm text-muted-foreground">Choose up to two other companies. Figures use the same research date and the latest comparable twelve-month period for each business.</p></div>
     {peers.length < 2 && <div className="max-w-sm"><TickerSearch value={query} onChange={setQuery} onSelect={symbol => {
       const next = symbol.toUpperCase();
@@ -122,7 +122,7 @@ export function CompanyValuation({ ticker, cutoff }: { ticker: string; cutoff: s
   const manualCap = capInput.cutoff === cutoff ? capInput.value : "";
   const setManualCap = (value: string) => setCapInput({ cutoff, value });
   return <section className="space-y-5 border-t border-border/70 p-5 sm:p-6" aria-label="Valuation and comparisons">
-    <div><p className="font-mono text-[10px] tracking-[0.18em] uppercase text-primary">Valuation</p><h2 className="mt-2 font-display text-[1.8rem] italic">What does the market value imply?</h2>
+    <div><p className="font-mono text-[10px] tracking-[0.18em] uppercase text-primary">Valuation</p><h2 className="mt-2 type-title text-[1.8rem]">What does the market value imply?</h2>
       <p className="mt-2 text-sm text-muted-foreground">Compare the value of all the company’s shares with its profit, revenue and cash flow over the last 12 months.</p></div>
     {isLoading && <p role="status" className="text-sm text-muted-foreground">Loading valuation inputs…</p>}
     {error && <div className="border border-border p-3 text-sm">Valuation inputs couldn&apos;t be loaded. <Button className="mt-2" variant="outline" onClick={() => void mutate()}>Try again</Button></div>}

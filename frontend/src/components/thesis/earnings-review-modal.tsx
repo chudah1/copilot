@@ -192,7 +192,7 @@ export function EarningsReviewModal({
               Post-earnings review
             </p>
             <div>
-              <h2 className="font-display text-[1.9rem] italic leading-none text-foreground sm:text-[2.2rem]">
+              <h2 className="type-title text-[1.9rem] leading-none text-foreground sm:text-[2.2rem]">
                 Re-read the case
               </h2>
               <p className="mt-2 max-w-2xl font-sans text-sm leading-relaxed text-muted-foreground">
@@ -286,7 +286,7 @@ export function EarningsReviewModal({
                       {assessmentConfig.eyebrow}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display text-[1.7rem] italic leading-none text-foreground">
+                      <h3 className="type-title text-[1.7rem] leading-none text-foreground">
                         {assessmentConfig.label}
                       </h3>
                       <span className={cn("border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em]", assessmentConfig.chip)}>
@@ -316,7 +316,7 @@ export function EarningsReviewModal({
                     <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                       Holds
                     </p>
-                    <p className="mt-2 font-display text-[1.45rem] italic leading-none text-emerald-700">
+                    <p className="mt-2 type-figure text-xl leading-none text-emerald-700">
                       {verdictCounts.holds}
                     </p>
                   </div>
@@ -324,7 +324,7 @@ export function EarningsReviewModal({
                     <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                       Watch
                     </p>
-                    <p className="mt-2 font-display text-[1.45rem] italic leading-none text-amber-700">
+                    <p className="mt-2 type-figure text-xl leading-none text-amber-700">
                       {verdictCounts.watch}
                     </p>
                   </div>
@@ -332,7 +332,7 @@ export function EarningsReviewModal({
                     <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                       Broken
                     </p>
-                    <p className="mt-2 font-display text-[1.45rem] italic leading-none text-red-600">
+                    <p className="mt-2 type-figure text-xl leading-none text-red-600">
                       {verdictCounts.broken}
                     </p>
                   </div>
@@ -340,7 +340,7 @@ export function EarningsReviewModal({
                     <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
                       Unclear
                     </p>
-                    <p className="mt-2 font-display text-[1.45rem] italic leading-none text-foreground/70">
+                    <p className="mt-2 type-figure text-xl leading-none text-foreground/70">
                       {verdictCounts.unclear}
                     </p>
                   </div>

@@ -113,7 +113,7 @@ export function BlindSpotsSection({
         <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
           Needs attention
         </p>
-        <h3 className="font-display text-[1.4rem] italic leading-tight text-foreground">
+        <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
           {sectionHeadline(blindSpots, investorProfile)}
         </h3>
         <p className="max-w-sm font-sans text-sm leading-relaxed text-foreground/72">

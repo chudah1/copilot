@@ -38,7 +38,7 @@ export default function FoundingSuccessPage() {
         }}
       >
         Your founding price is{" "}
-        <span style={{ fontStyle: "italic", color: mk.accent }}>locked.</span>
+        <span style={{ color: mk.accent }}>locked.</span>
       </h1>
 
       <p

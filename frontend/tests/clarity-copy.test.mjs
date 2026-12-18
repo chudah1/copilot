@@ -51,7 +51,9 @@ test("login only mentions the portfolio after credentials succeed", async () => 
   const login = await source("src/app/login/page.tsx");
 
   assert.match(login, /Checking your email and password/);
-  assert.match(login, /Your session is live\. Bringing your portfolio/);
+  assert.match(login, /handoff \? destination : "Checking your email and password/);
+  assert.match(login, /Opening your portfolio/);
+  assert.match(login, /Opening research/);
   assert.doesNotMatch(login, /pulling your latest portfolio state/);
   assert.match(login, /role="status"/);
   assert.match(login, /loading=\{loading \|\| handoff\}/);

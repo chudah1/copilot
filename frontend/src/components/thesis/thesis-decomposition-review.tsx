@@ -140,7 +140,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
             Signal setup
           </p>
-          <p className="font-display italic text-xl leading-tight text-foreground">
+          <p className="font-sans font-medium text-base leading-snug text-foreground">
             Turn the thesis into signals.
           </p>
         </div>
@@ -246,7 +246,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                 The checks currently selected for monitoring out of all the signals PenKeep suggested.
               </InfoTip>
             </div>
-            <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+            <p className="mt-2 type-figure text-lg leading-none text-foreground">
               {activeCount}/{totalSignals}
             </p>
           </div>
@@ -262,7 +262,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
               </div>
               <div className="mt-2 flex items-center gap-2">
                 <span className={`h-1.5 w-1.5 rounded-full ${MONITORABILITY_DOT[mon] ?? "bg-border"}`} />
-                <p className={`font-display text-[1.15rem] italic leading-none ${MONITORABILITY_TEXT[mon] ?? "text-muted-foreground"}`}>
+                <p className={`font-sans font-medium text-base leading-none ${MONITORABILITY_TEXT[mon] ?? "text-muted-foreground"}`}>
                   {mon}
                 </p>
               </div>
@@ -278,7 +278,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                   How confident PenKeep is that it understood and translated the case correctly. It is not confidence in the stock.
                 </InfoTip>
               </div>
-              <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+              <p className="mt-2 type-figure text-lg leading-none text-foreground">
                 {confPct}%
               </p>
             </div>
@@ -320,7 +320,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                   </span>
                 </div>
                 <blockquote className="product-panel border border-border/60 bg-background/72 px-4 py-3">
-                  <p className="font-display italic text-[1.05rem] leading-snug text-foreground">
+                  <p className="font-sans text-base leading-relaxed text-foreground">
                     &ldquo;{claim.claim_text}&rdquo;
                   </p>
                 </blockquote>

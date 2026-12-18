@@ -14,10 +14,10 @@ interface MarketingNavProps {
 }
 
 const links = [
-  { href: "/#how-it-works", label: "How it works" },
   { href: "/research", label: "Research" },
-  { href: "/pricing", label: "Pricing" },
   { href: "/stories", label: "Stories" },
+  { href: "/time-machine", label: "Time Machine" },
+  { href: "/pricing", label: "Pricing" },
   { href: "/faq", label: "FAQ" },
   { href: "/security", label: "Security" },
 ];
@@ -42,7 +42,7 @@ export function MarketingNav({ active }: MarketingNavProps) {
       <div className="mx-auto flex h-16 max-w-[1540px] items-center justify-between gap-3 px-4 text-sm sm:h-[76px] sm:px-[4.5%]">
         <Link href="/" className="flex items-center gap-2" onClick={() => setMobileOpen(false)}>
           <PenKeepMark size={24} color={mk.accentDeep} />
-          <span className="font-display text-[29px] font-semibold italic leading-none tracking-[-0.045em] sm:text-[32px]">penKeep</span>
+          <span className="wordmark sm:text-[32px]">penKeep</span>
         </Link>
         <div className="hidden items-center gap-[2.2vw] lg:flex">{navLinks}</div>
         <div className="flex items-center gap-3 sm:gap-6">

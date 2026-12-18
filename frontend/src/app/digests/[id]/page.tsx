@@ -153,7 +153,7 @@ export default function DigestDetailPage() {
     return <AppShell>
       <main className="mx-auto max-w-3xl space-y-5 py-6">
         <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
-        <h1 className="font-display text-4xl italic">Companies you follow</h1>
+        <h1 className="type-title text-4xl">Companies you follow</h1>
         <p className="text-sm text-muted-foreground">
           {formatDate(digest.period_end)} · {digest.content.following_count} followed · {digest.sent_at ? "Emailed" : "Saved in your archive"}
         </p>
@@ -200,7 +200,7 @@ export default function DigestDetailPage() {
                 </span>
               </div>
 
-              <h1 className="font-display italic text-[2.25rem] leading-tight text-foreground">
+              <h1 className="type-title text-[2.25rem] leading-tight text-foreground">
                 {normalizeDigestText(
                   digest.content.headline || `${copy.fallbackHeadlinePrefix}: ${formatDate(digest.period_start)} — ${formatDate(digest.period_end)}`,
                   digest.content.investor_profile ?? null,
@@ -218,7 +218,7 @@ export default function DigestDetailPage() {
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                     Coverage
                   </p>
-                  <p className="mt-2 font-display text-[1.35rem] italic leading-tight text-foreground">
+                  <p className="mt-2 type-figure text-xl leading-tight text-foreground">
                     {digest.content.holdings_count || 0} holdings tracked
                   </p>
                 </div>
@@ -226,7 +226,7 @@ export default function DigestDetailPage() {
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                     Activity
                   </p>
-                  <p className="mt-2 font-display text-[1.35rem] italic leading-tight text-foreground">
+                  <p className="mt-2 type-figure text-xl leading-tight text-foreground">
                     {digest.content.events_count || 0} events covered
                   </p>
                 </div>
@@ -241,7 +241,7 @@ export default function DigestDetailPage() {
                 <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-primary">
                   Your next move
                 </p>
-                <h2 className="mt-2 font-display text-[1.7rem] italic leading-tight text-foreground">
+                <h2 className="mt-2 type-title text-[1.7rem] leading-tight text-foreground">
                   Start here, then close the rest if they still need you.
                 </h2>
               </div>
@@ -316,7 +316,7 @@ export default function DigestDetailPage() {
                       </p>
                     )}
                     {digest.content.quiet_nudge && (
-                      <p className="whitespace-pre-line font-sans italic text-sm text-muted-foreground leading-relaxed">
+                      <p className="whitespace-pre-line font-sans text-sm text-muted-foreground leading-relaxed">
                         {normalizeDigestText(digest.content.quiet_nudge, digest.content.investor_profile ?? null)}
                       </p>
                     )}
@@ -381,11 +381,11 @@ export default function DigestDetailPage() {
             <div className="product-panel p-6 sm:p-7">
               {digest.content.html ? (
                 <div
-                  className="prose prose-sm max-w-none prose-headings:font-display prose-headings:italic prose-headings:font-normal prose-a:text-primary prose-p:text-foreground/80 prose-li:text-foreground/80 prose-strong:text-foreground/90"
+                  className="prose prose-sm max-w-none prose-headings:font-display digest-body prose-headings:font-medium prose-a:text-primary prose-p:text-foreground/80 prose-li:text-foreground/80 prose-strong:text-foreground/90"
                   dangerouslySetInnerHTML={{ __html: normalizeDigestHtml(digest.content.html, digest.content.investor_profile ?? null) }}
                 />
               ) : (
-                <p className="font-sans italic text-muted-foreground">{copy.unavailable}</p>
+                <p className="font-sans text-muted-foreground">{copy.unavailable}</p>
               )}
             </div>
           </div>
@@ -395,7 +395,7 @@ export default function DigestDetailPage() {
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                 Review window
               </p>
-              <p className="mt-2 font-display text-[1.35rem] italic leading-tight text-foreground">
+              <p className="mt-2 type-figure text-xl leading-tight text-foreground">
                 {formatDate(digest.period_start)} to {formatDate(digest.period_end)}
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">
@@ -406,7 +406,7 @@ export default function DigestDetailPage() {
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                 Read this as
               </p>
-              <p className="mt-2 font-display text-[1.35rem] italic leading-tight text-foreground">
+              <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">
                 A portfolio decision memo.
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">

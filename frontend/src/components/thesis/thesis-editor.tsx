@@ -241,7 +241,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
                 {workflowEyebrow}
               </p>
               <div className="space-y-2">
-                <h2 className="font-display text-[1.8rem] italic leading-tight text-foreground sm:text-[2.1rem]">
+                <h2 className="type-title text-[1.8rem] leading-tight text-foreground sm:text-[2.1rem]">
                   {copy.title}
                 </h2>
                 <p className="max-w-2xl font-sans text-sm leading-relaxed text-foreground/80">
@@ -435,7 +435,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
                 Readiness
               </p>
-              <p className="font-display text-[1.45rem] italic leading-tight text-foreground">
+              <p className="font-sans font-medium text-[1.45rem] leading-snug text-foreground">
                 {completedChecklistCount === completionChecklist.length
                   ? "Ready to watch."
                   : "A little more specificity will make this much sharper."}

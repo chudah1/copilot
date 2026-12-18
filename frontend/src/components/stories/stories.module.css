@@ -98,6 +98,15 @@ div > .shelf { width: 100%; }
 .follow .primary:hover { background: #103d2b; }
 .follow button:disabled { opacity: .7; cursor: wait; }
 .follow [role=alert] { margin-top: 10px; color: #853018; }
+.invite { display: grid; grid-template-columns: 124px 1fr auto; gap: 28px; align-items: center; margin-top: 40px; padding: 18px 30px 18px 16px; border-block: 1px solid var(--line); color: var(--pine); }
+.invite > svg { width: 100%; }
+.invite .title { margin-top: 6px; color: var(--ink); font-size: clamp(25px, 2.5vw, 34px); }
+.invite > span:last-child { display: flex; gap: 9px; align-items: center; font-size: 15px; font-weight: 500; }
+.invite:hover > span:last-child { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 720px) {
+  .invite { grid-template-columns: 26% 1fr; gap: 10px 12px; padding: 22px 0; }
+  .invite > span:last-child { grid-column: 2; }
+}
 .more { margin-top: 60px; padding-top: 40px; border-top: 1px solid var(--line); }
 @media (max-width: 800px) {
   .grid { gap: 30px 18px; grid-template-columns: repeat(2,minmax(0,1fr)); }

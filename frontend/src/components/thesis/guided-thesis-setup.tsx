@@ -102,7 +102,7 @@ function SetupProgress({ step }: { step: number }) {
           </p>
           <p className="mt-1 font-sans text-sm font-medium text-foreground">{STEPS[step].label}</p>
         </div>
-        <span className="font-display text-2xl italic text-primary">
+        <span className="type-figure text-2xl text-primary">
           {Math.round(((step + 1) / STEPS.length) * 100)}%
         </span>
       </div>
@@ -317,7 +317,7 @@ export function GuidedThesisSetup({
       <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-7">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Guided setup</p>
-          <h2 className="mt-2 font-display text-3xl italic leading-tight text-foreground">
+          <h2 className="mt-2 type-title text-3xl leading-tight text-foreground">
             Set up how PenKeep watches {ticker}.
           </h2>
         </div>
@@ -338,7 +338,7 @@ export function GuidedThesisSetup({
         {step === 0 && (
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Your words first</p>
-            <h3 className="mt-3 max-w-2xl font-display text-3xl italic leading-tight text-foreground sm:text-4xl">
+            <h3 className="mt-3 max-w-2xl type-title text-3xl leading-tight text-foreground sm:text-4xl">
               Explain the investment as you would to a thoughtful friend.
             </h3>
             <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">
@@ -375,7 +375,7 @@ export function GuidedThesisSetup({
         {step === 1 && suggestion && (
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">AI assist · optional</p>
-            <h3 className="mt-3 font-display text-3xl italic leading-tight text-foreground sm:text-4xl">Sharper, but still recognisably yours.</h3>
+            <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">Sharper, but still recognisably yours.</h3>
             <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">
               AI made the business driver and failure conditions more specific. Nothing changes unless you accept it.
             </p>
@@ -405,7 +405,7 @@ export function GuidedThesisSetup({
           <div className="mx-auto max-w-2xl py-6 text-center sm:py-10">
             <span className="mx-auto grid h-12 w-12 place-items-center rounded-full border border-primary/20 bg-emerald-50 text-primary"><Sparkles className="h-5 w-5" /></span>
             <p className="mt-6 font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Turn the {reasonWord} into checks</p>
-            <h3 className="mt-3 font-display text-3xl italic leading-tight text-foreground sm:text-4xl">PenKeep looks for evidence, not keywords.</h3>
+            <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">PenKeep looks for evidence, not keywords.</h3>
             <p className="mx-auto mt-3 max-w-xl font-sans text-sm leading-relaxed text-foreground/65">
               PenKeep identifies the claims inside your {reasonWord}, then proposes observable checks. You decide which ones represent your thinking.
             </p>
@@ -423,12 +423,12 @@ export function GuidedThesisSetup({
         {step === 3 && envelope?.decomposition && (
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Choose what deserves attention</p>
-            <h3 className="mt-3 font-display text-3xl italic leading-tight text-foreground sm:text-4xl">Keep only checks that could change your mind.</h3>
+            <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">Keep only checks that could change your mind.</h3>
             <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">More checks do not mean better monitoring. Select the few that represent the reason you actually own {ticker}.</p>
             <div className="mt-8 space-y-8">
               {envelope.decomposition.claims.map((claim) => (
                 <div key={claim.id}>
-                  <p className="border-l-2 border-primary/25 pl-4 font-display text-lg italic leading-relaxed text-foreground/80">{claim.claim_text}</p>
+                  <p className="border-l-2 border-primary/25 pl-4 font-sans text-base leading-relaxed text-foreground/80">{claim.claim_text}</p>
                   <div className="mt-4 space-y-3">
                     {claim.entities.flatMap((entity) => entity.signals.map((signal) => {
                       const selected = selectedSignalIds.has(signal.id);
@@ -461,19 +461,19 @@ export function GuidedThesisSetup({
               <div className="mx-auto max-w-2xl py-10 text-center">
                 <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-700 text-white"><Check className="h-5 w-5" /></span>
                 <p className="mt-6 font-mono text-[10px] uppercase tracking-[0.2em] text-emerald-800">Monitoring is live</p>
-                <h3 className="mt-3 font-display text-4xl italic text-foreground">The loop is ready.</h3>
+                <h3 className="mt-3 type-title text-4xl text-foreground">The loop is ready.</h3>
                 <p className="mx-auto mt-3 max-w-lg font-sans text-sm leading-relaxed text-foreground/65">PenKeep is watching {selectedSignalIds.size} check{selectedSignalIds.size === 1 ? "" : "s"}. You will only be asked to decide when evidence meaningfully tests this {reasonWord}.</p>
                 <button type="button" onClick={onComplete} className="mt-8 bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground">Open monitored position →</button>
               </div>
             ) : (
               <>
                 <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Confirm the monitoring contract</p>
-                <h3 className="mt-3 font-display text-3xl italic leading-tight text-foreground sm:text-4xl">This is what PenKeep will watch, and why.</h3>
+                <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">This is what PenKeep will watch, and why.</h3>
                 <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">You will not be asked to react to every headline. PenKeep brings you back only when evidence materially tests one of these checks.</p>
                 <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
                   <div className="divide-y divide-border/60 border-y border-border/60">
                     {selectedSignals.map((signal, index) => (
-                      <div key={signal.id} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-3 py-4"><span className="font-display text-xl italic text-primary/55">{index + 1}</span><div><p className="font-sans text-sm font-medium text-foreground">{signal.signal_label || signal.signal_type.replaceAll("_", " ")}</p>{signal.rationale && <p className="mt-1 font-sans text-xs leading-relaxed text-muted-foreground">{signal.rationale}</p>}</div></div>
+                      <div key={signal.id} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-3 py-4"><span className="type-figure text-base text-primary/70">{index + 1}</span><div><p className="font-sans text-sm font-medium text-foreground">{signal.signal_label || signal.signal_type.replaceAll("_", " ")}</p>{signal.rationale && <p className="mt-1 font-sans text-xs leading-relaxed text-muted-foreground">{signal.rationale}</p>}</div></div>
                     ))}
                   </div>
                   <aside className="border border-emerald-900/15 bg-emerald-50/55 p-5">

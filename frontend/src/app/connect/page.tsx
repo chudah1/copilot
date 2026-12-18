@@ -129,7 +129,7 @@ function ResearchSetup({ ticker, manualForm, next }: {
   }
 
   return <section className="product-panel mx-auto max-w-xl space-y-4 p-5 sm:p-7">
-    <h1 className="font-display text-3xl italic">Your {ticker} research</h1>
+    <h1 className="type-title text-3xl">Your {ticker} research</h1>
     {!research ? <p>This draft expired or was opened in a different tab. Select your questions again.</p>
       : <>
         <ResearchQuestions questions={research.questions} />
@@ -344,7 +344,7 @@ function ConnectPageInner() {
                   <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
                     {isStressTestFlow ? "Saved stress test" : addingMore ? "Add a source" : "Getting started"}
                   </p>
-                  <h1 className="font-display italic text-[2.4rem] leading-tight text-foreground">
+                  <h1 className="type-title text-[2.4rem] leading-tight text-foreground">
                     {isStressTestFlow
                       ? `Add ${stressTestTicker} to your record.`
                       : addingMore ? "Add more holdings." : "Connect your portfolio."}
@@ -479,7 +479,7 @@ function ConnectPageInner() {
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                 {activeTab.eyebrow}
               </p>
-              <p className="mt-2 font-display text-[1.35rem] italic leading-tight text-foreground">
+              <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">
                 {activeTab.title}
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">

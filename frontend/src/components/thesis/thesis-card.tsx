@@ -324,7 +324,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
       {/* ── Bull case — hero ── */}
       <div className="px-5 py-6 space-y-4">
         <div className="product-panel border border-border/60 bg-background/72 px-4 py-4">
-          <p className="font-display italic text-[1.15rem] leading-relaxed text-foreground/90">
+          <p className="font-sans text-base leading-relaxed text-foreground/90">
             {thesis.why_own_it}
           </p>
         </div>
@@ -356,7 +356,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
               </InfoTip>
             </div>
             <div className="space-y-1">
-              <p className={`font-display italic text-[1.35rem] leading-tight ${QUALITY_TONE[qualityState]}`}>
+              <p className={`font-sans font-medium text-base leading-snug ${QUALITY_TONE[qualityState]}`}>
                 {qualityHeadline}
               </p>
               <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -374,7 +374,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                   {`How easily this ${subject} can be checked against public evidence. Specific conditions are easier to monitor than broad opinions.`}
                 </InfoTip>
               </div>
-              <p className={`mt-2 font-display text-[1.2rem] italic ${MONITORABILITY_TEXT[quality.monitorability ?? "medium"] ?? "text-muted-foreground"}`}>
+              <p className={`mt-2 font-sans font-medium text-base ${MONITORABILITY_TEXT[quality.monitorability ?? "medium"] ?? "text-muted-foreground"}`}>
                 {quality.monitorability ?? "medium"}
               </p>
             </div>
@@ -387,7 +387,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                   {`How often PenKeep asks you to revisit this ${subject} even when no evidence triggers an alert.`}
                 </InfoTip>
               </div>
-              <p className="mt-2 font-display text-[1.2rem] italic text-foreground">
+              <p className="mt-2 type-figure text-lg text-foreground">
                 {quality.cadenceDays} days
               </p>
             </div>
@@ -400,7 +400,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                   {`The number of active evidence checks tied to this ${subject}. A check is not a buy or sell instruction.`}
                 </InfoTip>
               </div>
-              <p className="mt-2 font-display text-[1.2rem] italic text-foreground">
+              <p className="mt-2 type-figure text-lg text-foreground">
                 {activeSignals.length}
               </p>
             </div>
@@ -451,7 +451,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
               {thesis.must_remain_true}
             </p>
           ) : (
-            <p className="font-sans text-sm leading-relaxed text-muted-foreground italic">
+            <p className="font-sans text-sm leading-relaxed text-muted-foreground">
               Not defined — write the condition that must remain true.
             </p>
           )}
@@ -472,7 +472,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
               {thesis.what_would_change_my_mind}
             </p>
           ) : (
-            <p className="font-sans text-sm leading-relaxed text-muted-foreground italic">
+            <p className="font-sans text-sm leading-relaxed text-muted-foreground">
               Not defined — write the event that would make you rethink this.
             </p>
           )}
@@ -543,7 +543,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                 {`The model&apos;s short summary of your ${subject}. It restates your view and is not advice.`}
               </InfoTip>
             </div>
-            <p className="mt-2 font-display italic text-[1.05rem] leading-relaxed text-[#ECE7DB]">
+            <p className="mt-2 font-sans text-base leading-relaxed text-[#ECE7DB]">
               {thesis.ai_summary}
             </p>
           </div>

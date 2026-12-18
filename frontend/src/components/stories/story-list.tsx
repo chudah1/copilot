@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { stories, type BusinessStory } from "@/lib/business-stories";
 import { StoryArt } from "./story-art";
+import { ArchiveClock } from "./archive-clock";
 import styles from "./stories.module.css";
 
 export function StoryList({ items = stories }: { items?: BusinessStory[] }) {
@@ -23,5 +24,15 @@ export function StoryShelf() {
       <Link href="/stories">All stories <ArrowRight size={16} /></Link>
     </div>
     <StoryList items={stories.slice(0, 3)} />
+    <TimeMachineLink />
   </section>;
+}
+
+export function TimeMachineLink() {
+  return <Link href="/time-machine" className={styles.invite}>
+    <ArchiveClock />
+    <span><span className={styles.label}>Time Machine</span>
+      <span className={styles.title}>Would you invest if we hid the name?</span></span>
+    <span>Play a case <ArrowRight size={17} /></span>
+  </Link>;
 }

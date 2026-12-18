@@ -19,6 +19,7 @@ export function MarketingFooter() {
         { label: REGISTRATION_OPEN ? "Create account" : "Join waitlist", href: "/register" },
         { label: "Research a company", href: "/research" },
         { label: "Business stories", href: "/stories" },
+        { label: "Time Machine", href: "/time-machine" },
         { label: "Sign in", href: "/login" },
       ],
     },

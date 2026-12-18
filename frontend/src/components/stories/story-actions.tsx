@@ -10,7 +10,7 @@ import { prepareFollow } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { startResearch } from "@/lib/research-timing";
 import { useFollowing } from "@/components/research/following";
-import { storyQuestion, type BusinessStory, type StoryReport } from "@/lib/business-stories";
+import { storyQuestion, type BusinessStory, type StoryReport, type WatchTarget } from "@/lib/business-stories";
 import styles from "./stories.module.css";
 
 export function CopyLink() {
@@ -53,7 +53,7 @@ export function Guess({ story, children }: { story: BusinessStory; children: Rea
   </section>;
 }
 
-export function FollowStory({ story }: { story: BusinessStory }) {
+export function FollowStory({ story }: { story: WatchTarget }) {
   const { isAuthenticated, isLoading } = useAuth();
   const { data } = useFollowing();
   const router = useRouter();

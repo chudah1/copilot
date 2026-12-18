@@ -34,7 +34,7 @@ export function ExampleReport() {
     <div className={styles.example}>
       <div>
         <p className={styles.kicker}>Inside a report</p>
-        <h2>Read the numbers<br /><em>in plain English.</em></h2>
+        <h2>Read the numbers<br />in plain English.</h2>
         <p className={styles.description}>Compare six years of Apple’s results, then check the numbers in its annual reports. Follow Apple to see what changes in the next filing, even if you don’t own shares.</p>
         <Link href="/research/AAPL" onClick={startResearch} className={styles.link}>Explore Apple’s report <ArrowRight size={17} /></Link>
       </div>

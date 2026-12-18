@@ -81,7 +81,7 @@ export function OpenLoopsSection({
         <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
           Follow-ups
         </p>
-        <h3 className="font-display text-[1.4rem] italic leading-tight text-foreground">
+        <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
           {sectionHeadline(loops)}
         </h3>
         <p className="max-w-sm font-sans text-sm leading-relaxed text-foreground/72">
@@ -111,7 +111,7 @@ export function OpenLoopsSection({
                     <span className="font-medium">{cleanTicker(loop.ticker)}</span>
                     <span className="text-foreground/55"> · {loop.name}</span>
                   </p>
-                  <p className="font-display text-[1.1rem] italic leading-tight text-foreground">
+                  <p className="font-sans font-medium text-base leading-snug text-foreground">
                     {loop.title}
                   </p>
                   <p className="font-sans text-xs leading-relaxed text-foreground/78">

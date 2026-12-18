@@ -28,7 +28,7 @@ export default function LandingPage() {
       <main>
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
-            <h1 id="home-title">Understand a stock<br /><em>before you buy it.</em></h1>
+            <h1 id="home-title">Understand a stock<br />before you buy it.</h1>
             <p>See how a company’s sales, profit and cash flow have changed.<br className="hidden sm:block" /> Explore what could go wrong. No account needed.</p>
             <StressTestSearch />
           </div>

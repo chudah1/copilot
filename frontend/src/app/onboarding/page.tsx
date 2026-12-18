@@ -297,7 +297,7 @@ function WizardInner() {
         <span className="font-mono text-[10px] uppercase tracking-[0.3em] text-primary">
           Question {key === "answer1" ? "01" : "02"}{holding ? ` — ${holding.ticker}` : ""}
         </span>
-        <h1 className="font-display italic text-[1.9rem] leading-[1.2] text-foreground tracking-tight">
+        <h1 className="type-title text-[1.9rem] leading-[1.2] text-foreground">
           {question}
         </h1>
       </div>
@@ -418,7 +418,6 @@ function WizardInner() {
 
   return (
     <div className="product-shell">
-      <div className="product-shell-glow" />
       <div className="product-main min-h-screen px-4 py-6 sm:px-8">
         <div className="mx-auto max-w-5xl space-y-5">
           <div className="product-panel flex items-center justify-between gap-4 border border-border/60 bg-background/82 px-4 py-3 sm:px-5">
@@ -472,7 +471,7 @@ function SidebarPanel({ eyebrow, title, body }: { eyebrow: string; title: string
   return (
     <div className="product-panel border border-border/60 bg-background/82 p-5">
       <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">{eyebrow}</p>
-      <p className="mt-2 font-display text-[1.3rem] italic leading-tight text-foreground">{title}</p>
+      <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">{title}</p>
       <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">{body}</p>
     </div>
   );

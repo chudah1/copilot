@@ -319,7 +319,7 @@ export function PositionCard({
 
           {/* Thesis snippet or CTA */}
           {thesis?.why_own_it ? (
-            <p className={`font-sans text-[11px] italic text-foreground/85 leading-relaxed line-clamp-2 ${
+            <p className={`font-sans text-[11px] text-foreground/85 leading-relaxed line-clamp-2 ${
               featured ? "sm:col-start-2 sm:row-start-3 sm:border-l sm:border-border/60 sm:pl-6" : ""
             }`}>
               {thesis.why_own_it}

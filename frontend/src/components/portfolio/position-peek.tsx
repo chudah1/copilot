@@ -164,7 +164,7 @@ function PeekContent({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className={`h-2 w-2 shrink-0 rounded-full ${DECISION_DOT[decisionState.kind]}`} />
-            <p className="font-display italic text-[1.7rem] leading-none text-primary tracking-tight">
+            <p className="font-sans font-medium text-[1.7rem] leading-none text-primary tracking-tight">
               {cleanTicker(holding.ticker)}
             </p>
           </div>
@@ -268,7 +268,7 @@ function PeekContent({
                 {investorProfile === "thesis_driven" ? "Your thesis" : "Your reason"}
               </p>
               <div className="product-panel border border-border/60 bg-background/72 px-4 py-3">
-                <p className="font-display italic text-[1.02rem] leading-relaxed text-foreground/90">
+                <p className="font-sans text-base leading-relaxed text-foreground/90">
                   {thesis.why_own_it}
                 </p>
               </div>
@@ -304,7 +304,7 @@ function PeekContent({
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
               First step
             </p>
-            <p className="mt-2 font-display italic text-[1.05rem] leading-tight text-foreground">
+            <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">
               {investorProfile === "hearsay_driven" ? "Start with the reason." : investorProfile === "thesis_driven" ? "Start with the thesis." : "Start with the reason."}
             </p>
             <p className="mt-2 font-sans text-xs leading-relaxed text-muted-foreground">

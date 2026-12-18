@@ -5,9 +5,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <AuthGuard>
       <div className="product-shell">
-        <div aria-hidden className="product-shell-glow" />
         <Navbar />
-        <main className="product-main">{children}</main>
+        <main className="product-main pb-24 md:pb-0">{children}</main>
       </div>
     </AuthGuard>
   );

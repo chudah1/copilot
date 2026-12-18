@@ -127,21 +127,16 @@ export default function DigestsPage() {
   const copy = digestArchiveCopy(investorProfile);
   const visibleDigests = dedupeDigests(digests);
   const latestDigest = visibleDigests[0] ?? null;
-  const totalEvents = visibleDigests.reduce((sum, digest) => sum + (digest.content.events_count || 0), 0);
-  const hasDigests = visibleDigests.length > 0;
   const followingCount = latestDigest?.content.following_count ?? 0;
 
   return (
     <AppShell>
       <div className="max-w-5xl mx-auto px-4 sm:px-8 py-10 space-y-6">
 
-        <div className="product-panel overflow-hidden border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.07),rgba(255,255,255,0.96))] p-5 sm:p-6">
-          <div className="flex items-end justify-between gap-4">
-            <div className="space-y-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground mb-2">
-              Archive
-            </p>
-            <h1 className="font-display italic text-4xl text-foreground leading-tight">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+            <h1 className="font-display text-5xl font-medium tracking-tight">
               {copy.title}
             </h1>
             <p className="font-sans text-sm text-muted-foreground mt-2 max-w-xl leading-relaxed">
@@ -151,18 +146,12 @@ export default function DigestsPage() {
             <button
               onClick={generateNow}
               disabled={generating}
-              className="shrink-0 font-mono text-[10px] uppercase tracking-[0.15em] text-primary border border-primary/30 px-4 py-2 hover:bg-primary/5 transition-colors disabled:opacity-50"
+              className="rounded-md bg-primary px-5 py-3 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50"
             >
               {generating ? "Building…" : "Generate"}
             </button>
           </div>
 
-          {hasDigests && <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-            <span>{visibleDigests.length} in archive</span>
-            {!!followingCount && <span>{followingCount} followed in latest digest</span>}
-            {!!totalEvents && <span>{totalEvents} portfolio events</span>}
-            {latestDigest && <span>Latest: {formatDate(latestDigest.period_end)}</span>}
-          </div>}
         </div>
 
         {loading ? (
@@ -187,7 +176,7 @@ export default function DigestsPage() {
           </div>
         ) : digests.length === 0 ? (
           <div className="product-panel space-y-4 p-6 sm:p-8">
-            <h2 className="font-display italic text-3xl">Your first digest</h2>
+            <h2 className="type-title text-3xl">Your first digest</h2>
             <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
               Follow a company or add a position, then choose Generate to see your first digest here. Generating a digest won’t send an email.
             </p>
@@ -198,39 +187,29 @@ export default function DigestsPage() {
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="divide-y divide-border border-y border-border">
             {visibleDigests.map((d) => (
               <Link
                 key={d.id}
                 href={`/digests/${d.id}`}
-                className="group product-panel border border-border/60 bg-background/82 p-5 flex items-start justify-between gap-6 transition-colors hover:border-foreground/20"
+                className="group flex flex-col justify-between gap-3 py-6 transition-colors sm:flex-row sm:gap-8"
               >
                 <div className="flex-1 min-w-0 space-y-2">
-                  {/* Date range */}
-                  <div className="flex items-baseline gap-3">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-                      {formatDate(d.period_start)} — {formatDate(d.period_end)}
-                    </span>
-                    {d.content.digest_mode && (
-                      <span className="font-mono text-[9px] uppercase tracking-[0.15em] text-primary/60">
-                        {d.content.digest_mode.replace("_", " ")}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Headline */}
-                  <p className="font-display italic text-[1.1rem] text-foreground leading-snug group-hover:text-primary transition-colors">
+                  <p className="text-sm text-muted-foreground">
+                    {formatDate(d.period_start)} – {formatDate(d.period_end)}
+                  </p>
+                  <p className="font-display text-3xl font-medium leading-tight tracking-tight group-hover:text-primary">
                     {normalizeDigestText(d.content.headline || copy.fallbackHeadline, d.content.investor_profile ?? null)}
                   </p>
 
                   {/* Summary points */}
                   {digestPreview(d, d.content.investor_profile ?? null) && (
-                    <p className="whitespace-pre-line font-sans italic text-sm text-muted-foreground leading-relaxed line-clamp-3">
+                    <p className="line-clamp-3 whitespace-pre-line text-base leading-relaxed text-muted-foreground">
                       {digestPreview(d, d.content.investor_profile ?? null)}
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-4 pt-1 font-mono text-[10px] text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-3 pt-1 text-sm text-muted-foreground">
                     {!!d.content.following_count && <span>{d.content.following_count} followed · {d.content.following_updated_count ?? 0} with updates</span>}
                     {!!d.content.holdings_count && <span>{d.content.events_count || 0} events · {d.content.holdings_count} holdings</span>}
                     {!!d.content.stale_theses_count && (
@@ -252,19 +231,11 @@ export default function DigestsPage() {
                   </div>
                 </div>
 
-                {/* Right: status + date */}
-                <div className="shrink-0 text-right space-y-1">
-                  <p className={`font-mono text-[11px] uppercase tracking-[0.15em] ${digestStatusTone(d)}`}>
-                    ● {digestStatusLabel(d)}
-                  </p>
-                  {d.sent_at && (
-                    <p className="font-mono text-[10px] text-muted-foreground/50">
-                      {formatDate(d.sent_at)}
-                    </p>
-                  )}
-                  <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary/70">
-                    Read digest
-                  </p>
+                <div className="flex shrink-0 items-center justify-between gap-2 text-sm sm:flex-col sm:items-end sm:justify-start">
+                  <span className={digestStatusTone(d)}>
+                    {digestStatusLabel(d)}{d.sent_at && " " + formatDate(d.sent_at)}
+                  </span>
+                  <span className="text-primary underline-offset-4 group-hover:underline">Read digest →</span>
                 </div>
               </Link>
             ))}

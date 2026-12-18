@@ -361,7 +361,7 @@ export default function SimulatePage() {
       <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-6 sm:p-7">
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="space-y-3">
-            <h1 className="font-display italic text-[2.7rem] leading-[1.02] text-foreground">
+            <h1 className="type-title text-[2.7rem] leading-[1.02] text-foreground">
               Simulate an add before you size up.
             </h1>
             <p className="max-w-2xl font-sans text-sm leading-relaxed text-muted-foreground">
@@ -371,7 +371,7 @@ export default function SimulatePage() {
 
           {summary && (
             <div className="border border-border/60 bg-background/70 p-4">
-              <p className="font-display text-[1.35rem] italic leading-tight text-foreground">
+              <p className="type-figure text-xl leading-tight text-foreground">
                 {formatCurrency(summary.total_value, summary.portfolio_currency)}
               </p>
               <p className="mt-1 font-sans text-sm leading-relaxed text-muted-foreground">
@@ -507,7 +507,7 @@ export default function SimulatePage() {
 
             <aside className="space-y-4">
               <div className="product-panel p-5">
-                <p className="font-display text-[1.3rem] italic leading-tight text-foreground">
+                <p className="type-title text-[1.3rem] leading-tight text-foreground">
                   Check the add before the impulse turns into size.
                 </p>
                 <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">
@@ -536,7 +536,7 @@ export default function SimulatePage() {
                       Grade {verdict.grade}
                     </p>
                   </div>
-                  <p className="font-display italic text-xl text-foreground">{verdict.headline}</p>
+                  <p className="font-sans font-medium text-base text-foreground">{verdict.headline}</p>
                   <p className="font-sans text-sm text-muted-foreground leading-relaxed">{verdict.detail}</p>
                 </div>
               </div>
@@ -693,7 +693,7 @@ export default function SimulatePage() {
                     {intervention.eyebrow}
                   </p>
                   <div className="space-y-1.5">
-                    <p className="font-display italic text-xl text-foreground">{intervention.title}</p>
+                    <p className="font-sans font-medium text-base text-foreground">{intervention.title}</p>
                     <p className="font-sans text-sm leading-relaxed text-current/90">{intervention.body}</p>
                   </div>
                   {intervention.ctaHref && (

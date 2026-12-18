@@ -105,7 +105,8 @@ export type StoryReport = {
 };
 
 // The story is historical. Only the live report can supply a baseline for Following.
-export function storyQuestion(story: BusinessStory, report: StoryReport): ResearchQuestion | null {
+export type WatchTarget = { ticker: string; company: string; watch: BusinessStory["watch"] };
+export function storyQuestion(story: WatchTarget, report: StoryReport): ResearchQuestion | null {
   if (report.ticker !== story.ticker || report.status !== "available" || report.period !== "ttm" || !report.period_end) return null;
   const metric = report.metrics.find(item => item.key === story.watch.key);
   if (!metric || metric.value === null || !Number.isFinite(metric.value) || !metric.sources.length) return null;

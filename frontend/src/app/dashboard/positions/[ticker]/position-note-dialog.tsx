@@ -46,7 +46,7 @@ export function PositionNoteDialog({
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
             Position note
           </p>
-          <DialogTitle className="font-display italic text-[1.65rem] leading-tight">
+          <DialogTitle className="type-title text-[1.65rem] leading-tight">
             Capture a note for this position
           </DialogTitle>
           <DialogDescription className="mt-2">

@@ -63,7 +63,7 @@ export function PreActionCheckpointDialog({
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
             Pre-action checkpoint
           </p>
-          <DialogTitle className="mt-2 font-display italic text-[1.85rem] leading-tight">
+          <DialogTitle className="mt-2 type-title text-[1.85rem] leading-tight">
             {title}
           </DialogTitle>
           <DialogDescription className="mt-2 max-w-xl">

@@ -39,7 +39,7 @@ export function InvalidateDialog({
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
             Status change
           </p>
-          <DialogTitle className="font-display italic text-[1.65rem] leading-tight">Close this {noun}</DialogTitle>
+          <DialogTitle className="type-title text-[1.65rem] leading-tight">Close this {noun}</DialogTitle>
           <DialogDescription className="mt-2">
             Use this when the core {noun} no longer holds. PenKeep will stop treating the position as intact.
           </DialogDescription>

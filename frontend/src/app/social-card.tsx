@@ -73,7 +73,6 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               color: "#1E5C3A",
               fontFamily: "Georgia, serif",
               fontSize: 67,
-              fontStyle: "italic",
               lineHeight: 1.03,
               letterSpacing: "-0.045em",
             }}

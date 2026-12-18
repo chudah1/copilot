@@ -298,7 +298,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
             <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground mb-1">
               Your exit condition
             </p>
-            <p className="font-sans text-[13px] text-foreground/80 leading-snug italic">
+            <p className="font-sans text-[13px] text-foreground/80 leading-snug">
               {entry.what_would_change_my_mind}
             </p>
           </div>
@@ -407,7 +407,7 @@ export function ConvictionLog({
                     : "The number of days since this reason was first written."}
               </InfoTip>
             </div>
-            <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+            <p className="mt-2 type-figure text-lg leading-none text-foreground">
               {data?.reason_age_days != null
                 ? `${data.reason_age_days} day${data.reason_age_days === 1 ? "" : "s"}`
                 : "—"}
@@ -426,7 +426,7 @@ export function ConvictionLog({
                     : "The number of times you responded to evidence or formally revisited this reason."}
               </InfoTip>
             </div>
-            <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+            <p className="mt-2 type-figure text-lg leading-none text-foreground">
               {data?.review_count ?? 0}
             </p>
           </div>
@@ -439,7 +439,7 @@ export function ConvictionLog({
                 Decisions that already reached a later read, such as a post-earnings or soft follow-up outcome.
               </InfoTip>
             </div>
-            <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+            <p className="mt-2 type-figure text-lg leading-none text-foreground">
               {resolvedDecisionEntries.length}
             </p>
           </div>
@@ -452,7 +452,7 @@ export function ConvictionLog({
                 Decisions still waiting for the market to test the bet you made.
               </InfoTip>
             </div>
-            <p className="mt-2 font-display text-[1.15rem] italic leading-none text-foreground">
+            <p className="mt-2 type-figure text-lg leading-none text-foreground">
               {openDecisionEntries.length}
             </p>
           </div>

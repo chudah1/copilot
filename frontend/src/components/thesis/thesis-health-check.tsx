@@ -98,11 +98,11 @@ export function ThesisHealthCheck({
       </div>
 
       <div className="space-y-5 p-5 sm:p-6">
-        <div className="grid grid-cols-2 gap-3 text-sm">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-sm">
           {result.current_price != null && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
               <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Price</p>
-              <p className="mt-2 truncate font-display text-[1.15rem] italic leading-none text-foreground">
+              <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                 {formatCurrency(result.current_price, result.currency)}
               </p>
             </div>
@@ -123,7 +123,7 @@ export function ThesisHealthCheck({
                   Share price divided by annual earnings per share. A higher number means investors are paying more for each unit of current earnings.
                 </InfoTip>
               </div>
-              <p className="mt-2 truncate font-display text-[1.15rem] italic leading-none text-foreground">
+              <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                 {result.pe_ratio.toFixed(1)}
               </p>
             </div>
@@ -131,7 +131,7 @@ export function ThesisHealthCheck({
           {result.market_cap != null && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
               <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Market cap</p>
-              <p className="mt-2 truncate font-display text-[1.15rem] italic leading-none text-foreground">
+              <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                 {formatLargeNumber(result.market_cap)}
               </p>
             </div>

@@ -252,7 +252,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
         </Button>
         <div popover="auto" id="following-details" className="fixed inset-0 m-auto max-h-[80dvh] w-[min(32rem,92vw)] overflow-auto border border-border bg-card shadow-xl backdrop:bg-black/25">
           <div className="flex items-center justify-between py-1 pl-4 pr-2">
-            <h2 className="font-display text-2xl italic">Your questions</h2>
+            <h2 className="type-title text-2xl">Your questions</h2>
             <Button variant="ghost" size="icon" aria-label="Close" popoverTarget="following-details" popoverTargetAction="hide"><X /></Button>
           </div>
           <FollowCard row={row} changes={changedFigures(row)} inline />

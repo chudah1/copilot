@@ -138,7 +138,7 @@ export function DecisionPatterns({
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                 {patternLabel(p.kind)}
               </p>
-              <p className="font-display italic text-[1.2rem] leading-tight text-foreground">{p.headline}</p>
+              <p className="font-sans font-medium text-base leading-snug text-foreground">{p.headline}</p>
               <p className="font-sans text-sm text-foreground/80 leading-relaxed">{p.detail}</p>
             </div>
 

@@ -16,7 +16,6 @@
   letter-spacing: -.048em;
   text-wrap: balance;
 }
-.home em { color: var(--forest); }
 .home h2 { font-size: clamp(42px, 4.5vw, 65px); line-height: 1.04; }
 .hero {
   position: relative;
@@ -125,7 +124,7 @@
 .demo > div { padding: clamp(24px, 3.2vw, 46px); }
 .note { background: #143c2d; color: #fffaf0; }
 .note .kicker { color: #c3d8c6; }
-.note blockquote { font: italic 500 clamp(26px, 2.45vw, 36px)/1.2 var(--font-cormorant), Georgia, serif; }
+.note blockquote { font: 500 clamp(24px, 2.25vw, 34px)/1.25 var(--font-cormorant), Georgia, serif; letter-spacing: -.02em; }
 .step h3 { font-size: 21px; letter-spacing: -.02em; font-weight: 550; margin-bottom: 12px; }
 .step p { color: var(--muted); line-height: 1.65; }
 .step .link { margin-top: 18px; }

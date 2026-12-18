@@ -101,7 +101,7 @@ function EmptyState() {
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-foreground/40">
             Quarterly review
           </p>
-          <h2 className="font-display italic text-[2rem] leading-tight text-foreground">
+          <h2 className="type-title text-[2rem] leading-tight text-foreground">
             Nothing needs a quarterly revisit yet.
           </h2>
           <p className="font-sans text-sm text-muted-foreground leading-relaxed">
@@ -132,7 +132,7 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
           <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-foreground/40">
             {review.quarter} · {review.completed_count} reviewed
           </p>
-          <h1 className="font-display italic text-[3rem] leading-[1.1] text-foreground tracking-tight">
+          <h1 className="type-title text-[3rem] leading-[1.1] text-foreground">
             Review complete.
           </h1>
           <p className="font-sans text-sm text-muted-foreground leading-relaxed max-w-md">
@@ -170,7 +170,7 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
                     <span className="font-sans text-xs text-muted-foreground truncate">{h.name}</span>
                   </div>
                   {h.response_notes && (
-                    <p className="font-sans text-[11px] text-foreground/60 mt-1 leading-relaxed line-clamp-2 italic">
+                    <p className="font-sans text-[11px] text-foreground/60 mt-1 leading-relaxed line-clamp-2">
                       &ldquo;{h.response_notes}&rdquo;
                     </p>
                   )}
@@ -308,7 +308,7 @@ export default function QuarterlyReviewPage() {
               >
                 Dashboard
               </Link>
-              <h1 className="font-display italic text-[2.6rem] leading-[1.05] text-foreground tracking-tight">
+              <h1 className="type-title text-[2.6rem] leading-[1.05] text-foreground">
                 Would you buy this today?
               </h1>
               <p className="max-w-xl font-sans text-sm text-muted-foreground leading-relaxed">
@@ -320,7 +320,7 @@ export default function QuarterlyReviewPage() {
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                   Quarter
                 </p>
-                <p className="mt-2 font-display text-[1.3rem] italic leading-tight text-foreground">
+                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                   {review.quarter}
                 </p>
               </div>
@@ -328,7 +328,7 @@ export default function QuarterlyReviewPage() {
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                   Progress
                 </p>
-                <p className="mt-2 font-display text-[1.3rem] italic leading-tight text-foreground">
+                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                   {currentIndex} of {review.total_holdings}
                 </p>
               </div>
@@ -336,7 +336,7 @@ export default function QuarterlyReviewPage() {
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                   Left after this
                 </p>
-                <p className="mt-2 font-display text-[1.3rem] italic leading-tight text-foreground">
+                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                   {remainingCount}
                 </p>
               </div>
@@ -388,7 +388,7 @@ export default function QuarterlyReviewPage() {
                     <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/40 mb-3">
                       Written view
                     </p>
-                    <blockquote className="font-display italic text-[1.2rem] leading-[1.65] text-foreground/90">
+                    <blockquote className="font-sans text-base leading-[1.65] text-foreground/90">
                       {currentHolding.why_own_it}
                     </blockquote>
                   </div>

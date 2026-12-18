@@ -1,4 +1,4 @@
-import { StoryList } from "@/components/stories/story-list";
+import { StoryList, TimeMachineLink } from "@/components/stories/story-list";
 import styles from "@/components/stories/stories.module.css";
 
 const title = "Business stories · penKeep";
@@ -16,5 +16,6 @@ export default function Stories() {
       <p>How familiar companies make money, in their own numbers.</p>
     </header>
     <StoryList />
+    <TimeMachineLink />
   </main>;
 }

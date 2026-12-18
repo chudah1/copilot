@@ -92,7 +92,7 @@ export function MonitoringTab({
         <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
           Set up monitoring
         </p>
-        <h2 className="mt-2 font-display italic text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
+        <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
           {emptyCopy.title}
         </h2>
         <p className="mt-2 max-w-2xl font-sans text-sm leading-relaxed text-foreground/80">
@@ -136,7 +136,7 @@ export function MonitoringTab({
                 : "This page shows evidence that supports or challenges something in your reason. Reviewed items move to the review trail."}
           </InfoTip>
         </div>
-        <h2 className="mt-2 font-display italic text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
+        <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
           Nothing new needs your decision.
         </h2>
         <p className="mt-2 max-w-2xl font-sans text-sm leading-relaxed text-foreground/80">

@@ -50,7 +50,7 @@ function ActionCard({
             </span>
           )}
         </div>
-        <h3 className={cn("font-display italic leading-tight text-foreground", primary ? "text-[1.65rem]" : "text-[1.15rem]")}>
+        <h3 className={cn("type-title leading-tight text-foreground", primary ? "text-[1.65rem]" : "text-[1.15rem]")}>
           {action.title}
         </h3>
         <p className="font-sans text-sm leading-relaxed text-foreground/75">
@@ -132,7 +132,7 @@ export function DashboardActionCenter({
           <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
             What needs you now
           </p>
-          <h2 className="mt-2 font-display text-[1.75rem] italic leading-tight text-foreground sm:text-[2rem]">
+          <h2 className="mt-2 type-title text-[1.75rem] leading-tight text-foreground sm:text-[2rem]">
             One clear next step.
           </h2>
         </div>

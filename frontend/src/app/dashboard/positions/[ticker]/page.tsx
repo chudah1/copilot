@@ -1179,7 +1179,7 @@ function PositionDetailInner() {
               {blindSpotArrivalCopy.eyebrow}
             </p>
             <div className="space-y-1.5">
-              <p className="font-display italic text-[1.35rem] leading-tight text-foreground">
+              <p className="type-title text-[1.35rem] leading-tight text-foreground">
                 {blindSpotArrivalCopy.title}
               </p>
               <p className="font-sans text-sm text-foreground/80 leading-relaxed">
@@ -1207,7 +1207,7 @@ function PositionDetailInner() {
                   {nextStepNotice.eyebrow}
                 </p>
                 <div className="space-y-1">
-                  <p className="font-display italic text-[1.35rem] leading-tight text-foreground">
+                  <p className="type-title text-[1.35rem] leading-tight text-foreground">
                     {nextStepNotice.title}
                   </p>
                   <p className="font-sans text-sm text-foreground/80 leading-relaxed">
@@ -1243,7 +1243,7 @@ function PositionDetailInner() {
               {decisionPrompt.eyebrow}
             </p>
             <div className="space-y-1.5">
-              <p className="font-display italic text-[1.35rem] leading-tight text-foreground">
+              <p className="type-title text-[1.35rem] leading-tight text-foreground">
                 {decisionPrompt.title}
               </p>
               <p className="font-sans text-sm text-foreground/80 leading-relaxed">
@@ -1572,7 +1572,7 @@ function PositionDetailInner() {
                                   </div>
                                 )}
                                 <div className="py-6 text-center space-y-3">
-                                  <p className="font-display italic text-xl text-foreground/50">
+                                  <p className="type-title text-xl text-foreground/50">
                                     {monitoringPreviewItems.length > 0 ? "Checks are not live yet." : "No live checks yet."}
                                   </p>
                                   <p className="font-sans text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
@@ -1655,7 +1655,7 @@ function PositionDetailInner() {
                               <div className="space-y-3">
                                 {invalidatedTheses.map((t) => (
                                   <div key={t.id} className="product-panel border border-border/60 bg-background/72 px-4 py-3 space-y-1.5">
-                                    <p className="font-sans text-sm text-foreground/85 leading-relaxed italic">&ldquo;{t.why_own_it}&rdquo;</p>
+                                    <p className="font-sans text-sm text-foreground/85 leading-relaxed">&ldquo;{t.why_own_it}&rdquo;</p>
                                     {t.invalidation_reason && (
                                       <p className="font-sans text-xs text-muted-foreground">Closed: {t.invalidation_reason}</p>
                                     )}
@@ -1681,7 +1681,7 @@ function PositionDetailInner() {
                             {firstWriteGuide.eyebrow}
                           </p>
                           <div className="space-y-2">
-                            <p className="font-display italic text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
+                            <p className="type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
                               {firstWriteGuide.title}
                             </p>
                             <p className="font-sans text-sm text-foreground/80 leading-relaxed max-w-2xl">

@@ -67,7 +67,7 @@ function AuditResultItem({ item }: { item: HistoricalAuditResultItem }) {
           </p>
         )}
         {item.claim_text && (
-          <p className="mt-2 text-xs italic text-muted-foreground">
+          <p className="mt-2 text-xs text-muted-foreground">
             Part of your case: {item.claim_text}
           </p>
         )}

@@ -136,7 +136,7 @@ export function PositionHeader({
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                 Position
               </p>
-              <h1 className="font-display italic text-[2.9rem] leading-none text-primary tracking-tight sm:text-[3.5rem]">
+              <h1 className="type-title text-[2.9rem] leading-none text-primary sm:text-[3.5rem]">
                 {cleanTicker(holding.ticker)}
               </h1>
               {holding.name && holding.name !== holding.ticker && (

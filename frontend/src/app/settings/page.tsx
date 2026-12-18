@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { AppShell } from "@/components/layout/app-shell";
-import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { PortfolioSummary, UserPreferences } from "@/types";
 
@@ -59,36 +58,25 @@ function Toggle({
 }) {
   const id = label.toLowerCase().replace(/\s+/g, "-");
   return (
-    <div className="flex items-start justify-between gap-6 py-4 border-b border-border/40 last:border-0">
-      <div className="flex-1">
-        <p id={id} className="font-sans text-sm text-foreground">{label}</p>
-        {description && <p className="font-sans text-xs text-muted-foreground mt-1 leading-relaxed">{description}</p>}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-labelledby={id}
-        onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
-          checked ? "bg-primary border-primary" : "bg-transparent border-border"
-        }`}
-      >
-        <span
-          className={`pointer-events-none inline-block h-3 w-3 m-0.5 transition-transform ${
-            checked ? "translate-x-4 bg-primary-foreground" : "translate-x-0 bg-muted-foreground/50"
-          }`}
-        />
-      </button>
-    </div>
+    <button type="button" role="switch" aria-checked={checked} aria-labelledby={id}
+      aria-describedby={description ? id + "-help" : undefined} onClick={() => onChange(!checked)}
+      className="flex w-full cursor-pointer items-center justify-between gap-6 border-b border-border/60 py-4 text-left first:pt-0 last:border-0 last:pb-0">
+      <span className="flex-1">
+        <span id={id} className="block text-base font-medium">{label}</span>
+        {description && <span id={id + "-help"} className="mt-1 block text-sm leading-relaxed text-muted-foreground">{description}</span>}
+      </span>
+      <span className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-1 transition-colors ${checked ? "bg-primary" : "bg-[#919287]"}`}>
+        <span className={`size-4 rounded-full bg-white transition-transform ${checked ? "translate-x-5" : ""}`} />
+      </span>
+    </button>
   );
 }
 
 function Section({ label, children, disabled }: { label: string; children: React.ReactNode; disabled?: boolean }) {
   return (
-    <section inert={disabled} className={`product-panel p-5 sm:p-6 ${disabled ? "opacity-50 pointer-events-none" : ""}`}>
-      <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground mb-5">{label}</p>
-      {children}
+    <section inert={disabled} className={`grid gap-3 border-t border-border py-6 sm:grid-cols-[30%_1fr] sm:gap-8 ${disabled ? "opacity-60" : ""}`}>
+      <h2 className="font-display text-[26px] font-medium leading-tight tracking-tight">{label}</h2>
+      <div className="min-w-0">{children}</div>
     </section>
   );
 }
@@ -141,51 +129,8 @@ export default function SettingsPage() {
 
   return (
     <AppShell>
-      <div className="max-w-4xl mx-auto px-4 sm:px-8 py-10 space-y-6">
-
-        <div className="product-panel product-panel-muted overflow-hidden p-5 sm:p-6">
-          <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground mb-2">
-            Account
-          </p>
-          <h1 className="font-display italic text-4xl text-foreground leading-tight">
-            Settings
-          </h1>
-          <p className="font-sans text-sm text-muted-foreground mt-2">
-            Email, alerts, and feed sensitivity.
-          </p>
-          {summary && (
-            <div className="mt-6 grid gap-3 sm:grid-cols-3">
-              <div className="border border-border/60 bg-background/70 p-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Positions
-                </p>
-                <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
-                  {summary.holdings_count}
-                </p>
-              </div>
-              <div className="border border-border/60 bg-background/70 p-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Written
-                </p>
-                <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
-                  {summary.theses_active}
-                </p>
-              </div>
-              <div className={`border p-4 text-sm font-sans leading-relaxed ${
-                summary.monitoring_ready
-                  ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700/90"
-                  : "border-amber-500/20 bg-amber-500/10 text-amber-700/90"
-              }`}>
-                {summary.monitoring_message}
-                {!summary.monitoring_ready && (
-                  <Link href="/onboarding" className="mt-2 block font-mono text-[10px] uppercase tracking-[0.14em] underline underline-offset-4 opacity-80 hover:opacity-100">
-                    Write your first thesis →
-                  </Link>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+      <div className="mx-auto max-w-4xl px-5 py-8 sm:px-8">
+        <h1 className="mb-7 font-display text-5xl font-medium tracking-tight">Settings</h1>
 
         <Section label="Name">
           <div className="space-y-3">
@@ -193,7 +138,7 @@ export default function SettingsPage() {
               type="text"
               value={prefs.display_name ?? ""}
               onChange={(e) => set("display_name", e.target.value)}
-              placeholder="First name or nickname"
+              aria-label="Name" placeholder="First name or nickname"
               maxLength={40}
               className="flex h-10 w-full sm:w-72 border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
@@ -205,20 +150,13 @@ export default function SettingsPage() {
 
         {/* Portfolio sources */}
         <Section label="Portfolio">
-          <div className="flex items-start justify-between gap-6">
-            <div className="flex-1">
-              <p className="font-sans text-sm text-foreground">
-                {summary ? `${summary.holdings_count} position${summary.holdings_count === 1 ? "" : "s"} tracked` : "Your holdings"}
-              </p>
-              <p className="font-sans text-xs text-muted-foreground mt-1 leading-relaxed">
-                Link another broker.
-              </p>
-            </div>
-            <Link href="/connect?return=settings" className="shrink-0">
-              <Button type="button" variant="outline" size="sm">
-                Add holdings
-              </Button>
-            </Link>
+          <div className="space-y-2 text-sm leading-relaxed">
+            {summary && <>
+              <p>{summary.holdings_count} positions · {summary.theses_active} written reasons</p>
+              {!!summary.holdings_count && <p className="text-muted-foreground">{summary.monitoring_message}</p>}
+              {!!summary.holdings_count && !summary.monitoring_ready && <Link href="/onboarding" className="mr-5 inline-block text-primary underline underline-offset-4">Review your reasons</Link>}
+            </>}
+            <Link href="/connect?return=settings" className="inline-block text-primary underline underline-offset-4">Add holdings</Link>
           </div>
         </Section>
 
@@ -228,8 +166,8 @@ export default function SettingsPage() {
               value={prefs.portfolio_currency}
               onValueChange={(v) => v && set("portfolio_currency", v)}
             >
-              <SelectTrigger className="w-full sm:w-72">
-                <SelectValue />
+              <SelectTrigger aria-label="Display currency" className="w-full sm:w-72">
+                <SelectValue>{PORTFOLIO_CURRENCIES.find(([code]) => code === prefs.portfolio_currency)?.join(" · ") ?? prefs.portfolio_currency}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {PORTFOLIO_CURRENCIES.map(([code, name]) => (
@@ -264,8 +202,8 @@ export default function SettingsPage() {
                 value={prefs.digest_frequency}
                 onValueChange={(v) => v && set("digest_frequency", v)}
               >
-                <SelectTrigger className="w-full sm:w-52">
-                  <SelectValue />
+                <SelectTrigger aria-label="Digest frequency" className="w-full sm:w-52">
+                  <SelectValue>{prefs.digest_frequency === "none" ? "Disabled" : prefs.digest_frequency[0].toUpperCase() + prefs.digest_frequency.slice(1)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="weekly">Weekly</SelectItem>
@@ -317,31 +255,21 @@ export default function SettingsPage() {
               value={prefs.notification_sensitivity}
               onValueChange={(v) => v && set("notification_sensitivity", v)}
             >
-              <SelectTrigger className="w-full sm:w-64">
-                <SelectValue />
+              <SelectTrigger aria-label="Monitoring sensitivity" className="w-full sm:w-64">
+                <SelectValue>{prefs.notification_sensitivity === "all" ? "Warnings and thesis breaks" : "Thesis breaks only"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Warnings and thesis breaks</SelectItem>
-                <SelectItem value="thesis_breaking_only">Thesis-breaking only</SelectItem>
+                <SelectItem value="thesis_breaking_only">Thesis breaks only</SelectItem>
               </SelectContent>
             </Select>
           </div>
         </Section>
 
-        {/* Save */}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <div className="product-panel p-4 sm:p-5 flex justify-end">
-          <button
-            onClick={handleSave}
-            disabled={saving || !loaded}
-            className={`font-mono text-[11px] uppercase tracking-[0.2em] px-6 py-2.5 transition-colors border ${
-              saved
-                ? "border-emerald-500/40 text-emerald-700"
-                : saving
-                  ? "border-border text-muted-foreground cursor-not-allowed"
-                  : "border-primary/40 text-primary hover:border-primary hover:bg-primary/8"
-            }`}
-          >
+        <div className="sticky bottom-20 flex items-center justify-end gap-4 border-t border-border bg-background py-4 md:bottom-0">
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <button onClick={handleSave} disabled={saving || !loaded}
+            className="rounded-md bg-primary px-6 py-3 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50">
             {saving ? "Saving…" : saved ? "Saved" : "Save"}
           </button>
         </div>

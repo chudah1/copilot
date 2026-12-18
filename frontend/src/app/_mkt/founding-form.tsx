@@ -87,7 +87,7 @@ export function FoundingForm({ dark = false }: { dark?: boolean }) {
           }}
         >
           ✓ Your{" "}
-          <span style={{ color: mk.accent, fontStyle: "italic" }}>{selectedTier?.label}</span>{" "}
+          <span style={{ color: mk.accent }}>{selectedTier?.label}</span>{" "}
           seat is reserved.
         </p>
         <p style={{ fontFamily: mk.sans, fontSize: 14.5, color: muted, lineHeight: 1.6, margin: 0 }}>

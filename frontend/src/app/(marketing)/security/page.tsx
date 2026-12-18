@@ -242,7 +242,7 @@ export default function SecurityPage() {
           <div style={{ fontFamily: mk.mono, fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: mk.pencil, marginBottom: 12 }}>
             Incident posture
           </div>
-          <p style={{ fontFamily: mk.sans, fontStyle: "italic", color: mk.pencil, fontSize: "clamp(15px,1.8vw,18px)", lineHeight: 1.6, maxWidth: 720, margin: 0 }}>
+          <p style={{ fontFamily: mk.sans, color: mk.pencil, fontSize: "clamp(15px,1.8vw,18px)", lineHeight: 1.6, maxWidth: 720, margin: 0 }}>
             We are a small team. We will make mistakes. When we do, we will tell you, fix them, and write
             publicly about what we learned. That&apos;s the deal.
           </p>

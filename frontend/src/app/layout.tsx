@@ -9,7 +9,6 @@ const siteDescription =
 
 const cormorant = Cormorant({
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
   style: ["normal", "italic"],
   variable: "--font-cormorant",
   display: "swap",
@@ -17,8 +16,6 @@ const cormorant = Cormorant({
 
 const instrumentSans = Instrument_Sans({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  style: ["normal", "italic"],
   variable: "--font-instrument",
   display: "swap",
 });

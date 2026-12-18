@@ -26,7 +26,8 @@ function LoginPageInner() {
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/dashboard") : null;
   const followTicker = redirectTo?.match(/^\/research\/([A-Z0-9._-]+)\?follow=/)?.[1];
-  const destination = followTicker ? "Returning to research" : "Opening dashboard";
+  const destination = redirectTo?.startsWith("/research") ? "Opening research" :
+    !redirectTo || redirectTo === "/dashboard" ? "Opening your portfolio" : "Opening your page";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,25 +46,11 @@ function LoginPageInner() {
 
   return (
     <AuthShell
-      eyebrow="Sign In"
+      eyebrow="Sign in"
       title={followTicker ? `Follow ${followTicker}` : "Welcome back."}
-      description={followTicker ? "Sign in to save this company. No shares needed." : "Pick up where you left off."}
-      asideHeading="Inside"
-      asideBody="What needs attention shows up first."
-      asideItems={[
-        {
-          eyebrow: "Review",
-          title: "What changed?",
-          body: "Compare the latest filings with the figures you saved.",
-        },
-        {
-          eyebrow: "History",
-          title: "Why did you invest?",
-          body: "Your reasons, reviews and notes stay with each position.",
-        },
-      ]}
+      description={followTicker ? "Sign in to save this company. No shares needed." : undefined}
       footer={(
-        <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
+        <p className="text-sm font-medium text-center">
           No account?{" "}
           <Link
             href={redirectTo ? `/register?next=${encodeURIComponent(redirectTo)}` : "/register"}
@@ -78,7 +65,7 @@ function LoginPageInner() {
         <GoogleSignIn next={redirectTo} />
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="email" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+            <label htmlFor="email" className="text-sm font-medium block">
               Email
             </label>
             <input
@@ -95,12 +82,12 @@ function LoginPageInner() {
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label htmlFor="password" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
+              <label htmlFor="password" className="text-sm font-medium">
                 Password
               </label>
               <Link
                 href="/forgot-password"
-                className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground/60 hover:text-foreground transition-colors"
+                className="text-sm font-medium hover:text-foreground transition-colors"
               >
                 Forgot?
               </Link>
@@ -136,24 +123,13 @@ function LoginPageInner() {
           )}
 
           {(loading || handoff) && !error && (
-            <div
-              className="border border-border/70 bg-background/55 px-3 py-2.5"
-              role="status"
-              aria-live="polite"
-            >
-              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary">
-                {handoff ? destination : "Signing you in"}
-              </p>
-              <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/72">
-                {handoff
-                  ? followTicker ? `Opening your ${followTicker} report.` : "Your session is live. Bringing your portfolio and decision inbox into view now."
-                  : "Checking your email and password. This usually only takes a moment."}
-              </p>
-            </div>
+            <p className="text-sm text-muted-foreground" role="status">
+              {handoff ? destination : "Checking your email and password…"}
+            </p>
           )}
 
           <Button type="submit" className="w-full" loading={loading || handoff}>
-            <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
+            <span className="text-sm font-medium">
               {handoff ? destination : loading ? "Signing in" : "Sign in"}
             </span>
           </Button>

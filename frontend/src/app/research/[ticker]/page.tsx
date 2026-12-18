@@ -148,7 +148,7 @@ export default function ResearchPage() {
               <div className="space-y-4">
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Risk check</p>
-                  <h2 className="mt-2 font-display text-[1.7rem] italic leading-tight">What could go wrong?</h2>
+                  <h2 className="mt-2 type-title text-[1.7rem] leading-tight">What could go wrong?</h2>
                   <p className="mt-2 text-sm text-muted-foreground">Look for business risks using current information. Add your reason to check what might change your mind.</p>
                 </div>
                 <div>
@@ -273,7 +273,7 @@ export default function ResearchPage() {
                   <TrendingDown className="w-3 h-3" />
                   Read this first
                 </p>
-                <p className="font-display italic text-[1.35rem] leading-snug text-foreground">
+                <p className="font-sans text-base leading-relaxed text-foreground">
                   {result.bear_case}
                 </p>
               </div>
@@ -423,7 +423,7 @@ export default function ResearchPage() {
                 <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-primary/70 mb-1">
                   Next step
                 </p>
-                <p className="font-display italic text-[1.3rem] text-foreground leading-snug">
+                <p className="font-sans text-base text-foreground leading-relaxed">
                   If you buy {ticker}, save the reason and keep checking whether it remains true.
                 </p>
               </div>
@@ -494,7 +494,7 @@ function GatePage({
           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground mb-2">
             Free limit reached
           </p>
-          <h2 className="font-display italic text-[1.8rem] leading-tight text-foreground">
+          <h2 className="type-title text-[1.8rem] leading-tight text-foreground">
             Continue your risk research
           </h2>
         </div>
