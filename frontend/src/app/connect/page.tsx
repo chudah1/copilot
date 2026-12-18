@@ -2,6 +2,11 @@
 
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import useSWR from "swr";
+import Link from "next/link";
+import { clearResearch, editQuestionsHref, readResearch } from "@/lib/research-intent";
+import { positionMonitoringHref } from "@/lib/position-links";
+import { ResearchQuestions } from "@/components/research/research-questions";
 import { api } from "@/lib/api";
 import { getApiBaseUrl } from "@/lib/api-base";
 import { AuthGuard } from "@/components/layout/auth-guard";
@@ -9,7 +14,7 @@ import { Navbar } from "@/components/layout/navbar";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/errors";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
-import type { BrokerConnection, Holding } from "@/types";
+import type { BrokerConnection, Holding, Thesis } from "@/types";
 
 type TabId = "csv" | "manual" | "broker";
 
@@ -92,6 +97,59 @@ function Note({ children }: { children: React.ReactNode }) {
 
 const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
 
+function ResearchSetup({ ticker, manualForm, next }: {
+  ticker: string; manualForm: React.ReactNode; next: (id: string) => string;
+}) {
+  const router = useRouter();
+  const [research] = useState(() => readResearch(ticker));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const { data, error, mutate } = useSWR(research ? ["research-position", ticker] : null, async () => {
+    const [holdings, theses] = await Promise.all([
+      api.get<Holding[]>("/api/portfolio/holdings"), api.get<Thesis[]>("/api/theses/current"),
+    ]);
+    const holding = holdings.find(h => h.ticker.toUpperCase() === ticker);
+    return { holding, thesis: theses.find(t => t.holding_id === holding?.id) };
+  }, { revalidateOnFocus: false, shouldRetryOnError: false, dedupingInterval: 0 });
+
+  async function attachQuestions() {
+    if (!research || !data?.holding || !data.thesis || saving) return;
+    setSaving(true);
+    setMessage("");
+    try {
+      await api.post(`/api/portfolio/holdings/${data.holding.id}/conviction-log`, {
+        content: "Questions to revisit at the next review.", research,
+      });
+      clearResearch(ticker);
+      router.replace(positionMonitoringHref(ticker));
+    } catch (cause) {
+      setMessage(getErrorMessage(cause, "We couldn't save your questions. Try again."));
+      setSaving(false);
+    }
+  }
+
+  return <section className="product-panel mx-auto max-w-xl space-y-4 p-5 sm:p-7">
+    <h1 className="font-display text-3xl italic">Your {ticker} research</h1>
+    {!research ? <p>This draft expired or was opened in a different tab. Select your questions again.</p>
+      : <>
+        <ResearchQuestions questions={research.questions} />
+        {error ? <Button variant="outline" onClick={() => void mutate()}>Retry portfolio lookup</Button>
+          : !data ? <p role="status">Checking your portfolio…</p>
+          : data.thesis ? <>
+            <h2 className="text-sm font-medium">Your current reason</h2>
+            <p className="text-sm text-muted-foreground">{data.thesis.why_own_it}</p>
+            <p className="text-sm">Save these questions in Monitoring and History without changing your reason.</p>
+            <Button loading={saving} onClick={attachQuestions}>Save questions</Button>
+            {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+          </> : data.holding ? <Button onClick={() => router.push(next(data.holding!.id))}>Write my reason for owning {ticker}</Button>
+          : manualForm}
+      </>}
+    <Link href={research ? editQuestionsHref(research) : `/research/${encodeURIComponent(ticker)}`} className="block text-sm text-primary underline">
+      {research ? "Edit questions in the report" : "Back to the report"}
+    </Link>
+  </section>;
+}
+
 function ConnectPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -105,9 +163,10 @@ function ConnectPageInner() {
   const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
   const addingMore = returnTo === "dashboard" || returnTo === "settings";
   const isStressTestFlow = entrySource === "stress-test" && Boolean(stressTestTicker);
+  const isResearchFlow = entrySource === "research" && Boolean(stressTestTicker);
   const afterImport = (holdingId?: string) =>
-    isStressTestFlow && holdingId
-      ? `/onboarding?source=stress-test&holding_id=${encodeURIComponent(holdingId)}&ticker=${encodeURIComponent(stressTestTicker!)}`
+    (isStressTestFlow || isResearchFlow) && holdingId
+      ? `/onboarding?source=${entrySource}&holding_id=${encodeURIComponent(holdingId)}&ticker=${encodeURIComponent(stressTestTicker!)}`
       : returnTo === "dashboard" ? "/dashboard"
       : returnTo === "settings" ? "/settings"
         : "/onboarding?source=import";
@@ -165,8 +224,8 @@ function ConnectPageInner() {
     setManualLoading(true);
     try {
       const holding = await api.post<Holding>("/api/portfolio/holdings", {
-        ticker: ticker.toUpperCase(),
-        name,
+        ticker: isResearchFlow ? stressTestTicker : ticker.toUpperCase(),
+        name: isResearchFlow ? stressTestTicker : name,
         quantity: parseFloat(quantity),
         average_cost_basis: parseFloat(avgCost),
       });
@@ -210,11 +269,74 @@ function ConnectPageInner() {
     }
   };
 
+  const manualForm = (
+    <form onSubmit={handleManual} className="space-y-4">
+      {isResearchFlow ? <p className="text-sm">If you own {stressTestTicker}, add your shares and average cost. Next, write why you own it and what would change your mind.</p> : <>
+      <div className="space-y-2">
+        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+          {activeTab.formTitle}
+        </p>
+        <p className="font-sans text-sm leading-relaxed text-muted-foreground">
+          {activeTab.formBody}
+        </p>
+      </div>
+      <Field label="Stock" note="Search the listed company name or ticker, then pick the common-stock match.">
+        <TickerSearch
+          value={ticker}
+          onChange={(nextTicker) => {
+            setTicker(nextTicker);
+            setName("");
+          }}
+          onSelect={(t, n) => { setTicker(t); setName(n); }}
+        />
+        {name && <p className="font-sans text-xs text-muted-foreground mt-1">{name}</p>}
+      </Field>
+      </>}
+      <div className="grid grid-cols-2 gap-4">
+        <Field id="quantity" label="Quantity" note="Use the real share count you hold today.">
+          <input
+            id="quantity"
+            type="number"
+            step="any"
+            min="0.000001"
+            value={quantity}
+            onChange={(e) => setQuantity(e.target.value)}
+            required
+            placeholder="12"
+            className={inputCls}
+          />
+        </Field>
+        <Field id="avgCost" label="Average cost" note="Per-share average cost basis for the holding.">
+          <input
+            id="avgCost"
+            type="number"
+            step="any"
+            min="0.000001"
+            value={avgCost}
+            onChange={(e) => setAvgCost(e.target.value)}
+            required
+            placeholder="187.40"
+            className={inputCls}
+          />
+        </Field>
+      </div>
+      {!isResearchFlow && <Note>One to three positions is enough to start.</Note>}
+      {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
+      <Button type="submit" loading={manualLoading} disabled={!ticker || !quantity || !avgCost}>
+        <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
+          {isStressTestFlow || isResearchFlow ? `Continue with ${stressTestTicker}` : "Add Holding"}
+        </span>
+      </Button>
+    </form>
+  );
+
   return (
     <AuthGuard>
       <Navbar />
       <main className="mx-auto max-w-5xl px-4 py-10 sm:px-8">
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        {isResearchFlow && stressTestTicker
+          ? <ResearchSetup key={stressTestTicker} ticker={stressTestTicker} manualForm={manualForm} next={afterImport} />
+          : <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
           <section className="space-y-5">
             <div className="product-panel product-panel-muted overflow-hidden p-6 sm:p-7">
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)]">
@@ -309,64 +431,7 @@ function ConnectPageInner() {
                 </form>
               )}
 
-              {tab === "manual" && (
-                <form onSubmit={handleManual} className="space-y-4">
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                      {activeTab.formTitle}
-                    </p>
-                    <p className="font-sans text-sm leading-relaxed text-muted-foreground">
-                      {activeTab.formBody}
-                    </p>
-                  </div>
-                  <Field label="Stock" note="Search the listed company name or ticker, then pick the common-stock match.">
-                    <TickerSearch
-                      value={ticker}
-                      onChange={(nextTicker) => {
-                        setTicker(nextTicker);
-                        setName("");
-                      }}
-                      onSelect={(t, n) => { setTicker(t); setName(n); }}
-                    />
-                    {name && <p className="font-sans text-xs text-muted-foreground mt-1">{name}</p>}
-                  </Field>
-                  <div className="grid grid-cols-2 gap-4">
-                    <Field id="quantity" label="Quantity" note="Use the real share count you hold today.">
-                      <input
-                        id="quantity"
-                        type="number"
-                        step="any"
-                        min="0.000001"
-                        value={quantity}
-                        onChange={(e) => setQuantity(e.target.value)}
-                        required
-                        placeholder="12"
-                        className={inputCls}
-                      />
-                    </Field>
-                    <Field id="avgCost" label="Average cost" note="Per-share average cost basis for the holding.">
-                      <input
-                        id="avgCost"
-                        type="number"
-                        step="any"
-                        min="0.000001"
-                        value={avgCost}
-                        onChange={(e) => setAvgCost(e.target.value)}
-                        required
-                        placeholder="187.40"
-                        className={inputCls}
-                      />
-                    </Field>
-                  </div>
-                  <Note>One to three positions is enough to start.</Note>
-                  {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
-                  <Button type="submit" loading={manualLoading} disabled={!ticker || !quantity || !avgCost}>
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
-                      {isStressTestFlow ? `Continue with ${stressTestTicker}` : "Add Holding"}
-                    </span>
-                  </Button>
-                </form>
-              )}
+              {tab === "manual" && manualForm}
 
               {tab === "broker" && (
                 <form onSubmit={handleConnect} className="space-y-4">
@@ -438,7 +503,7 @@ function ConnectPageInner() {
               </p>
             </div>
           </aside>
-        </div>
+        </div>}
       </main>
     </AuthGuard>
   );

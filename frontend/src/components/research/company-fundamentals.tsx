@@ -1,19 +1,17 @@
 "use client";
 
-import { Suspense, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowUpRight, CalendarDays } from "lucide-react";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
 import { CompanyValuation } from "@/components/research/research-valuation";
-
-interface FinancialSource {
-  filed_at: string;
-  period_end: string;
-  url: string;
-}
+import { Finding } from "@/components/research/research-questions";
+import { useAuth } from "@/lib/auth";
+import { REGISTRATION_OPEN } from "@/lib/registration";
+import { metricValue, questionId, readResearch, saveResearch, type FinancialSource, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 
 interface FinancialMetric {
   key: string;
@@ -40,7 +38,6 @@ interface ResearchSnapshot {
   history?: Array<{ period_end: string; revenue: number; revenue_label?: string; source: FinancialSource; net_income: number | null; operating_cash_flow: number | null }>;
 }
 
-type ResearchPeriod = "annual" | "quarterly" | "ttm";
 type CompanyProfile = { name: string; industry: string | null; exchange: string | null; fiscal_year_end: string | null; filings_url: string };
 const PERIODS: { key: ResearchPeriod; label: string }[] = [
   { key: "quarterly", label: "Quarter" },
@@ -50,16 +47,6 @@ const PERIODS: { key: ResearchPeriod; label: string }[] = [
 
 function dateLabel(value: string) {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
-}
-
-function metricValue(metric: FinancialMetric) {
-  if (metric.value === null) return "Not available";
-  if (metric.unit === "percent") {
-    const sign = metric.key === "revenue_growth" && metric.value > 0 ? "+" : "";
-    return `${sign}${metric.value.toFixed(1)}%`;
-  }
-  if (metric.unit === "ratio") return `${metric.value.toFixed(2)}×`;
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(metric.value);
 }
 
 function metricContext(metric: FinancialMetric, period: ResearchPeriod) {
@@ -86,7 +73,9 @@ function metricContext(metric: FinancialMetric, period: ResearchPeriod) {
   return metric.definition;
 }
 
-function MetricCard({ metric, period }: { metric: FinancialMetric; period: ResearchPeriod }) {
+function MetricCard({ metric, period, selected, full, toggle }: {
+  metric: FinancialMetric; period: ResearchPeriod; selected: boolean; full: boolean; toggle: () => void;
+}) {
   return (
     <article className="flex min-w-0 flex-col border border-border/65 bg-background/80 p-4 sm:p-5">
       <p className="text-sm leading-snug text-muted-foreground">{metric.question}</p>
@@ -99,12 +88,20 @@ function MetricCard({ metric, period }: { metric: FinancialMetric; period: Resea
       </div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{metricContext(metric, period)}</p>
       {metric.value !== null && metric.sources.length > 0 && (
-        <div className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-4">
+        <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-4">
           {metric.sources.map((source) => (
             <a key={source.url + source.period_end} href={source.url} target="_blank" rel="noreferrer" title={`Filed ${dateLabel(source.filed_at)}`} className="inline-flex items-center gap-1 text-xs text-primary underline underline-offset-2">
               {metric.sources.length > 1 ? dateLabel(source.period_end) : "Source filing"} <ArrowUpRight className="size-3" />
             </a>
           ))}
+          <div className="mt-2 flex w-full flex-wrap items-center gap-2 border-t border-border/50 pt-2">
+            <button type="button" onClick={toggle} aria-pressed={selected} disabled={!selected && full}
+              aria-label={`Add question: ${metric.label}`}
+              className="py-1 text-xs font-medium text-primary disabled:text-muted-foreground">
+              {selected ? "✓ Selected" : full ? "3 selected" : "+ Add question"}
+            </button>
+            {selected && <a href="#research-questions" className="ml-auto py-1 text-xs text-primary underline underline-offset-2">Review ↓</a>}
+          </div>
         </div>
       )}
     </article>
@@ -138,8 +135,31 @@ function DatedFundamentals({ ticker }: { ticker: string }) {
 }
 
 function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appliedDate: string; today: string }) {
+  const router = useRouter();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const [questions, setQuestions] = useState<ResearchQuestion[]>([]);
+  const [storageError, setStorageError] = useState(false);
+  function continueWithResearch(auth?: "login" | "register") {
+    if (!saveResearch({ ticker, questions })) {
+      setStorageError(true);
+      return;
+    }
+    const next = "/connect?" + new URLSearchParams({ source: "research", ticker });
+    router.push(auth ? `/${auth}?${new URLSearchParams({ next })}` : next);
+  }
   const [period, setPeriod] = useState<ResearchPeriod>("ttm");
   const [selectedDate, setSelectedDate] = useState(appliedDate);
+  const editingQuestions = useSearchParams().get("edit_questions") === "1";
+  useEffect(() => {
+    if (!editingQuestions) return;
+    const draft = readResearch(ticker);
+    if (!draft) return;
+    const restore = window.setTimeout(() => {
+      setQuestions(draft.questions);
+      setPeriod(draft.questions[0].period);
+    }, 0);
+    return () => window.clearTimeout(restore);
+  }, [editingQuestions, ticker]);
   const key = `/api/research/companies/${encodeURIComponent(ticker)}?period=${period}${appliedDate ? `&as_of=${appliedDate}` : ""}`;
   const { data, error, isLoading, mutate } = useSWR<ResearchSnapshot>(key, fetcher, {
     revalidateOnFocus: false,
@@ -211,10 +231,42 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
               {data.source_url && data.filed_at && <a href={data.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs text-primary underline underline-offset-2">Filed {dateLabel(data.filed_at)} <ArrowUpRight className="size-3.5" /></a>}
             </div>
             {historical && <p className="text-xs leading-relaxed text-muted-foreground">Only filings published by the selected date are shown. Later results and stock performance are excluded from this snapshot. The company name and ticker identify the company today.</p>}
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{data.metrics.map((metric) => <MetricCard key={metric.key} metric={metric} period={reportedPeriod} />)}</div>
+            <p className="text-sm text-muted-foreground">Pick up to three questions to revisit with your position. You can edit them below.</p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{data.metrics.map(metric => {
+              const id = questionId({ key: metric.key, period: reportedPeriod, as_of: data.as_of });
+              const selected = questions.some(q => questionId(q) === id);
+              return <MetricCard key={metric.key} metric={metric} period={reportedPeriod} selected={selected} full={questions.length >= 3}
+                toggle={() => {
+                  if (selected) setQuestions(questions.filter(q => questionId(q) !== id));
+                  else if (metric.value !== null && data.period_end) {
+                    setQuestions([...questions, { ...metric, value: metric.value, period: reportedPeriod, period_end: data.period_end, as_of: data.as_of }]);
+                  }
+                }} />;
+            })}</div>
             <p className="text-xs leading-relaxed text-muted-foreground">Source: SEC annual and quarterly filings (US GAAP, USD). {reportedPeriod === "ttm" ? "The latest four fiscal quarters are combined or reconciled from comparable year-to-date and annual figures. " : ""}Missing or incompatible figures are left blank. These facts are for research, not a buy or sell recommendation.</p>
           </>
         )}
+        {questions.length > 0 && <section id="research-questions" className="scroll-mt-24 space-y-4 border border-primary/30 bg-primary/5 p-4 sm:p-5">
+          <h3 className="font-display text-2xl italic">Questions to revisit · {questions.length}/3</h3>
+          <p className="text-sm text-muted-foreground">Keep these figures and filings with your reason for owning {ticker}. They won’t trigger alerts on their own.</p>
+          {questions.map((item, index) => <div key={questionId(item)} className="space-y-2 border-t border-border/60 pt-3">
+            <Finding item={item} />
+            <div className="flex items-center gap-3">
+              <textarea aria-label={`Question about ${item.label}`} autoFocus={editingQuestions && index === 0} rows={2} maxLength={300} value={item.question}
+                onChange={event => setQuestions(questions.map(q => q === item ? { ...q, question: event.target.value } : q))}
+                className="min-w-0 flex-1 resize-y border border-border bg-background p-2 text-base sm:text-sm" />
+              <button type="button" aria-label={`Remove question ${index + 1}`} className="py-2 text-xs underline" onClick={() => setQuestions(questions.filter(q => q !== item))}>Remove</button>
+            </div>
+          </div>)}
+          <div className="flex flex-wrap items-center gap-4">
+            <Button disabled={authLoading || questions.some(q => !q.question.trim())}
+              onClick={() => continueWithResearch(isAuthenticated ? undefined : REGISTRATION_OPEN ? "register" : "login")}>
+              {isAuthenticated ? `Continue with ${ticker}` : REGISTRATION_OPEN ? "Create account to continue" : "Sign in to continue"}
+            </Button>
+            {!isAuthenticated && REGISTRATION_OPEN && <Button variant="link" disabled={authLoading || questions.some(q => !q.question.trim())} onClick={() => continueWithResearch("login")}>Sign in</Button>}
+          </div>
+          {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
+        </section>}
         {!error && history.length > 0 && <section className="border-t border-border/70 pt-5" aria-label="Annual financial history">
           <h3 className="font-display text-[1.5rem] italic">Annual financial history</h3>
           <p className="mt-1 text-xs text-muted-foreground">Revenue over time, with profit and operating cash flow where available. All filings were available by the selected date. Reporting definitions can change across years.</p>

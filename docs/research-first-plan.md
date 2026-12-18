@@ -94,6 +94,20 @@ The existing valuation module handles position values and FX, not business valua
   market capitalizations remain disabled until time-correct share-class
   identity and a corporate-action-aware security universe are available.
 
+## Phase 4 research to written case
+
+- Pick up to three filing-backed figures per save and edit the questions to
+  revisit. Each keeps its own reporting period, research date and SEC links.
+  Unavailable figures, valuation assumptions and scenarios cannot be selected.
+- Keep a pending selection in the same browser tab for up to 24 hours across
+  registration or sign-in. The URL never contains the user's question text.
+- Reuse a matching holding. If it has no case, collect the user's own reason
+  and break condition, then open the first evidence check. For an existing
+  case, append a note without replacing the reason or running another check.
+- Verify the selected period, value and filings on the server before saving.
+  Store the snapshot on the decision trail and show the current case's questions
+  in Monitoring. These are reference points, not alerts or new evidence.
+
 ## Boundaries and validation
 
 Do not imply that historical returns predict future returns or that a company

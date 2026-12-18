@@ -214,7 +214,7 @@ export default function ResearchPage() {
                   </p>
                 </div>
 
-                {!isAuthenticated && (
+                {!authLoading && !isAuthenticated && (
                   <p className="font-mono text-[10px] text-muted-foreground/60">
                     1 free test per session ·{" "}
                     <button

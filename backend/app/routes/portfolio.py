@@ -7,6 +7,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.limiter import limiter
+from app.services.case_research import research_metadata
 from app.database import get_db
 from app.config import settings
 from app.dependencies import get_current_user
@@ -1394,6 +1395,7 @@ async def add_manual_note(
         user_id=current_user.id,
         entry_type=MANUAL_NOTE,
         content=body.content,
+        metadata=await research_metadata(holding.ticker, body.research) if body.research else None,
     )
     await db.commit()
     await db.refresh(entry)

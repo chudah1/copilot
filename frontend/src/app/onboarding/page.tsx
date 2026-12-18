@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { formatCurrency } from "@/lib/utils";
+import { readResearch, clearResearch, editQuestionsHref } from "@/lib/research-intent";
+import { ResearchQuestions } from "@/components/research/research-questions";
+import Link from "next/link";
 import {
   clearPendingStressTest,
   readPendingStressTest,
@@ -90,8 +93,11 @@ function WizardInner() {
   const queryHoldingId = searchParams.get("holding_id");
   const source = searchParams.get("source");
   const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
-  const freshImport = source === "import" || source === "stress-test";
-  const initialState = resolveInitialWizardState(loadState(), {
+  const [research] = useState(() => source === "research" && stressTestTicker ? readResearch(stressTestTicker) : null);
+  const storedState = loadState();
+  const freshImport = source === "import" || source === "stress-test" ||
+    (source === "research" && storedState.holdingId !== queryHoldingId);
+  const initialState = resolveInitialWizardState(storedState, {
     queryHoldingId,
     freshImport,
   });
@@ -115,8 +121,10 @@ function WizardInner() {
   const currentStepIndex = STEPS.indexOf(step);
 
   useEffect(() => {
-    saveState(wizardState);
-  }, [wizardState]);
+    if (source !== "research" || (research && holding?.ticker.toUpperCase() === research.ticker)) {
+      saveState(wizardState);
+    }
+  }, [wizardState, source, research, holding]);
 
   useEffect(() => {
     if (source !== "import") return;
@@ -138,7 +146,7 @@ function WizardInner() {
   }, []);
 
   useEffect(() => {
-    if (wizardState.holdingId) return;
+    if (wizardState.holdingId || source === "research") return;
     Promise.all([
       api.get<Holding[]>("/api/portfolio/holdings"),
       api.get<Thesis[]>("/api/theses/current"),
@@ -153,7 +161,7 @@ function WizardInner() {
         setWizardState((previous) => ({ ...previous, holdingId: nextHolding.id }));
       })
       .catch(() => router.replace("/dashboard"));
-  }, [router, wizardState.holdingId]);
+  }, [router, wizardState.holdingId, source]);
 
   useEffect(() => {
     if (!wizardState.holdingId) return;
@@ -161,6 +169,10 @@ function WizardInner() {
       .get<HoldingContext>(`/api/onboarding/context/${wizardState.holdingId}`)
       .then(setHolding)
       .catch((cause) => {
+        if (source === "research") {
+          setError("We couldn't load this position. Reopen the report and try again.");
+          return;
+        }
         if (cause instanceof Error && cause.message === "Holding not found") {
           setHolding(null);
           setStep("QUESTION_1");
@@ -172,7 +184,7 @@ function WizardInner() {
           }));
         }
       });
-  }, [wizardState.holdingId]);
+  }, [wizardState.holdingId, source]);
 
   const goTo = (nextStep: Step) => {
     setError("");
@@ -223,15 +235,17 @@ function WizardInner() {
         question2: profileContent.q2,
         answer2: wizardState.answer2.trim(),
         complete_wizard: true,
+        research: research ?? undefined,
       });
       clearState();
-      if (stressTestTicker) clearPendingStressTest(stressTestTicker);
+      if (research) clearResearch(research.ticker);
+      else if (stressTestTicker) clearPendingStressTest(stressTestTicker);
       setOpeningCheck(true);
       const params = new URLSearchParams({ source: "onboarding", tab: "monitoring", first_check: thesis_id });
       router.replace(`/dashboard/positions/${encodeURIComponent(holding.ticker)}?${params}`);
     } catch (cause) {
       setOpeningCheck(false);
-      if (cause instanceof Error && cause.message === "Holding not found") {
+      if (!research && cause instanceof Error && cause.message === "Holding not found") {
         await recoverFromMissingHolding();
         return;
       }
@@ -285,6 +299,10 @@ function WizardInner() {
         </h1>
       </div>
 
+      {research && <div>
+        <ResearchQuestions questions={research.questions} />
+        {!saving && !openingCheck && <Link href={editQuestionsHref(research)} className="text-sm text-primary underline">Edit questions in the report</Link>}
+      </div>}
       <div className="border border-border/70 bg-background/55 p-4 sm:p-5">
         <textarea
           value={wizardState[key]}
@@ -318,7 +336,8 @@ function WizardInner() {
       )}
 
       <div className="space-y-3">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
+          {research && key === "answer2" && <Button type="button" variant="outline" disabled={saving || openingCheck} onClick={() => goTo("QUESTION_1")}>Back</Button>}
           <Button
             type="submit"
             disabled={openingCheck || !holding || wizardState[key].trim().length < 5}
@@ -341,7 +360,7 @@ function WizardInner() {
             Skip for now
           </button>
         </div>
-        {wizardState[key].trim().length < 10 && (
+        {!research && wizardState[key].trim().length < 10 && (
           <button
             type="button"
             onClick={handleDraftForMe}
@@ -379,6 +398,13 @@ function WizardInner() {
           body: "This is the part that keeps the case useful once the stock starts moving.",
         },
       ];
+
+  if (source === "research" && (!research || !queryHoldingId || (holding && holding.ticker.toUpperCase() !== research.ticker))) {
+    return <main className="product-panel mx-auto my-10 max-w-xl space-y-3 p-6">
+      <p>We couldn’t match these questions to this position. Reopen the report to select them again.</p>
+      <Link className="text-primary underline" href={`/research/${encodeURIComponent(stressTestTicker ?? "")}`}>Back to research</Link>
+    </main>;
+  }
 
   return (
     <div className="product-shell">

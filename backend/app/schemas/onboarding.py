@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from app.schemas.research import CaseResearch
 
 
 class OnboardingStepStatus(BaseModel):
@@ -57,6 +58,7 @@ class DraftStatusResponse(BaseModel):
 
 class SynthesisRequest(BaseModel):
     holding_id: uuid.UUID
+    research: CaseResearch | None = None
     investor_profile: str | None = None
     question1: str
     answer1: str

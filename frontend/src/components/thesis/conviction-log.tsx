@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { formatDate } from "@/lib/utils";
 import { InfoTip } from "@/components/ui/info-tip";
+import { loggedQuestions } from "@/lib/research-intent";
+import { ResearchQuestions } from "@/components/research/research-questions";
 import type { ConvictionLogEntry, ConvictionLogResponse } from "@/types";
 
 interface ConvictionLogProps {
@@ -188,6 +190,7 @@ function SimpleEntry({ entry }: { entry: ConvictionLogEntry }) {
             {entry.content}
           </p>
         )}
+        <ResearchQuestions questions={loggedQuestions(entry)} />
       </div>
       </div>
     </div>

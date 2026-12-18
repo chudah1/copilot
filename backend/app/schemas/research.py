@@ -1,13 +1,35 @@
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class FinancialSource(BaseModel):
     filed_at: date
     period_end: date
     url: str
+
+
+class ResearchQuestion(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    question: str = Field(min_length=1, max_length=300)
+    period: Literal["annual", "quarterly", "ttm"]
+    as_of: date
+    period_end: date
+    value: float = Field(allow_inf_nan=False)
+    sources: list[FinancialSource] = Field(min_length=1, max_length=24)
+
+    @field_validator("question")
+    @classmethod
+    def require_text(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("Write a question to revisit.")
+        return text.strip()
+
+
+class CaseResearch(BaseModel):
+    ticker: str = Field(pattern=r"^[A-Z0-9][A-Z0-9._-]{0,19}$")
+    questions: list[ResearchQuestion] = Field(min_length=1, max_length=3)
 
 
 class FinancialMetric(BaseModel):

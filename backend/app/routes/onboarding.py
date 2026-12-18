@@ -30,6 +30,7 @@ from app.schemas.onboarding import (
 )
 from app.services.ai_thesis import assess_thesis_vagueness, synthesize_thesis_from_qa
 from app.services.conviction_log import REASON_CREATED, append_log_entry
+from app.services.case_research import research_metadata
 from app.services.decomposition import apply_candidate_signals_to_thesis
 from app.services.stress_test import CandidateSignal
 from app.services.thesis_grounding import build_grounding_payload
@@ -405,6 +406,15 @@ async def synthesize_thesis(
     if holding is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found")
 
+    if body.research:
+        if not body.answer1.strip() or not body.answer2.strip():
+            raise HTTPException(422, "Write your reason and what would change your mind.")
+        existing = await db.scalar(select(Thesis.id).where(
+            Thesis.holding_id == holding.id, Thesis.status.in_(CURRENT_THESIS_STATUSES),
+        ).limit(1))
+        if existing:
+            raise HTTPException(409, "This position already has a reason. Return to the report to add your questions.")
+    research = await research_metadata(holding.ticker, body.research)
     state = await get_or_create_state(db, current_user.id)
     investor_profile = body.investor_profile or state.investor_profile
 
@@ -429,9 +439,9 @@ async def synthesize_thesis(
         status="active",
         source="wizard",
         confidence="medium",
-        why_own_it=output.why_own_it,
+        why_own_it=body.answer1.strip() if research else output.why_own_it,
         must_remain_true=output.must_remain_true,
-        what_would_change_my_mind=exit_cond,
+        what_would_change_my_mind=body.answer2.strip() if research else exit_cond,
         ai_summary=output.ai_summary,
         interpretation=output.interpretation,
     )
@@ -444,7 +454,7 @@ async def synthesize_thesis(
         user_id=current_user.id,
         entry_type=REASON_CREATED,
         content=thesis.why_own_it,
-        metadata={"confidence": thesis.confidence, "source": thesis.source},
+        metadata={"confidence": thesis.confidence, "source": thesis.source, **research},
     )
 
     draft_result = await db.execute(

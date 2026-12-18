@@ -22,6 +22,8 @@ import { formatDate } from "@/lib/utils";
 import { toast } from "sonner";
 import { ThesisCard } from "@/components/thesis/thesis-card";
 import { ConvictionLog } from "@/components/thesis/conviction-log";
+import { ResearchQuestions } from "@/components/research/research-questions";
+import { loggedQuestions } from "@/lib/research-intent";
 import { ThesisDecompositionReview } from "@/components/thesis/thesis-decomposition-review";
 import { HistoricalAuditCard } from "@/components/thesis/historical-audit-card";
 import { FirstEvidenceCheck } from "@/components/thesis/first-evidence-check";
@@ -1738,6 +1740,10 @@ function PositionDetailInner() {
             )}
 
             {/* ─── MONITORING TAB ──────────────────────────────────────── */}
+            {activeTab === "monitoring" && activeThesis && (
+              <ResearchQuestions questions={(convictionLog?.entries ?? [])
+                .filter(entry => entry.thesis_id === activeThesis.id).flatMap(loggedQuestions)} />
+            )}
             {showFirstCheck && activeThesis ? (
               <FirstEvidenceCheck
                 thesis={activeThesis}

@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from pydantic import BaseModel, Field
+from app.schemas.research import CaseResearch
 
 
 class HoldingResponse(BaseModel):
@@ -223,3 +224,4 @@ class PriceHistoryResponse(BaseModel):
 
 class ManualNoteRequest(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
+    research: CaseResearch | None = None
