@@ -4,12 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-
-interface TickerResult {
-  ticker: string;
-  name: string;
-  exchange: string;
-}
+import { rankMatches, type TickerResult } from "@/lib/ticker-matches";
 
 interface TickerSearchProps {
   value: string;
@@ -24,28 +19,6 @@ interface MenuPosition {
   left: number;
   width: number;
   maxHeight: number;
-}
-
-function getSearchPriority(query: string, result: TickerResult) {
-  const normalizedQuery = query.trim().toUpperCase();
-  const ticker = result.ticker.toUpperCase();
-  const name = result.name.toUpperCase();
-  const exchange = result.exchange.toUpperCase();
-
-  let score = 0;
-
-  if (ticker === normalizedQuery) score += 120;
-  else if (ticker.startsWith(normalizedQuery)) score += 55;
-
-  if (name === normalizedQuery) score += 90;
-  else if (name.startsWith(normalizedQuery)) score += 28;
-  else if (name.includes(normalizedQuery)) score += 10;
-
-  if (["NMS", "NYQ", "NGM", "ASE"].includes(exchange)) score += 8;
-  if (ticker.includes(".")) score -= 6;
-  if (/\b(ETF|TRUST|FUND|DAILY|BULL|BEAR|SHORT|LONG|2X|3X)\b/i.test(result.name)) score -= 18;
-
-  return score;
 }
 
 export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or Nvidia" }: TickerSearchProps) {
@@ -84,9 +57,7 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
     debounceRef.current = setTimeout(async () => {
       try {
         const data = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(q)}`);
-        const ranked = [...data]
-          .sort((a, b) => getSearchPriority(q, b) - getSearchPriority(q, a))
-          .slice(0, 6);
+        const ranked = rankMatches(q, data);
         setResults(ranked);
         setOpen(ranked.length > 0);
         setActiveIndex(-1);

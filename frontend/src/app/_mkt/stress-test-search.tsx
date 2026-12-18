@@ -1,55 +1,124 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { TickerSearch } from "@/components/portfolio/ticker-search";
-import { mk } from "./tokens";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
+import { api } from "@/lib/api";
+import { rankMatches, type TickerResult } from "@/lib/ticker-matches";
 import { startResearch } from "@/lib/research-timing";
+import styles from "./home.module.css";
+
+const examples = [
+  { ticker: "NVDA", name: "NVIDIA" },
+  { ticker: "AAPL", name: "Apple" },
+  { ticker: "MSFT", name: "Microsoft" },
+];
 
 export function StressTestSearch() {
   const router = useRouter();
+  const field = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const submitPending = useRef(false);
   const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<TickerResult[]>([]);
+  const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [index, setIndex] = useState(-1);
+  const [open, setOpen] = useState(false);
+  const show = open && Boolean(query.trim());
 
-  return (
-    <div
-      style={{
-        marginTop: 22,
-        padding: 18,
-        border: `1px solid ${mk.rule}`,
-        background: "rgba(255,255,255,0.5)",
-        position: "relative",
-        zIndex: 20,
-      }}
-    >
-      <p
-        style={{
-          margin: 0,
-          fontFamily: mk.mono,
-          fontSize: 10,
-          letterSpacing: "0.15em",
-          textTransform: "uppercase",
-          color: mk.accent,
-        }}
-      >
-        Free company research
-      </p>
-      <p
-        style={{
-          margin: "8px 0 13px",
-          fontFamily: mk.sans,
-          fontSize: 14,
-          lineHeight: 1.5,
-          color: mk.inkSoft,
-        }}
-      >
-        Search a company to understand its financial results and explore what could go wrong.
-      </p>
-      <TickerSearch
-        value={query}
-        onChange={value => { startResearch(); setQuery(value); }}
-        onSelect={(ticker) => router.push(`/research/${encodeURIComponent(ticker)}`)}
-        placeholder="Search NVDA, Tesla or Rolls-Royce"
-      />
+  useEffect(() => () => { clearTimeout(timer.current); request.current++; }, []);
+
+  function close() {
+    setOpen(false);
+    setIndex(-1);
+    clearTimeout(timer.current);
+    request.current++;
+  }
+
+  function go(ticker: string) {
+    startResearch();
+    close();
+    router.push(`/research/${encodeURIComponent(ticker)}`);
+  }
+
+  function lookup(value: string, submit = false) {
+    const term = value.trim();
+    const version = ++request.current;
+    submitPending.current = submit;
+    clearTimeout(timer.current);
+    setIndex(-1);
+    setMatches([]);
+    setOpen(Boolean(term));
+    setStatus(term ? "loading" : "idle");
+    if (!term) return;
+    startResearch();
+    timer.current = setTimeout(async () => {
+      try {
+        const results = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(term)}`);
+        if (version !== request.current) return;
+        const ranked = rankMatches(term, results);
+        if (submitPending.current && ranked.length) return go(ranked[0].ticker);
+        setMatches(ranked);
+        setStatus("done");
+      } catch {
+        if (version === request.current) setStatus("error");
+      }
+    }, submit ? 0 : 220);
+  }
+
+  function submitSearch() {
+    const term = query.trim().toUpperCase();
+    const example = examples.find(e => e.ticker === term || e.name.toUpperCase() === term);
+    if (!term) field.current?.focus();
+    else if (matches[index]) go(matches[index].ticker);
+    else if (example) go(example.ticker);
+    else if (matches.length) go(matches[0].ticker);
+    else if (show && status === "loading") submitPending.current = true;
+    else lookup(query, true);
+  }
+
+  return <div className={styles.search}>
+    <form role="search" aria-label="Free company research" onSubmit={e => { e.preventDefault(); submitSearch(); }}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
+      onKeyDown={e => { if (e.key === "Escape") { close(); field.current?.focus(); } }}>
+      <Search aria-hidden size={23} strokeWidth={1.6} />
+      <input id="company-search" ref={field} role="combobox" aria-label="Search for a company or ticker"
+        aria-expanded={show} aria-controls={show ? "company-matches" : undefined} aria-autocomplete="list"
+        aria-activedescendant={show && index >= 0 ? "match-" + index : undefined}
+        placeholder="Search a company or ticker" autoComplete="off" autoCapitalize="none" spellCheck={false}
+        enterKeyHint="search" value={query} onChange={e => { setQuery(e.target.value); lookup(e.target.value); }}
+        onFocus={() => { if (query.trim() && !open) lookup(query); }}
+        onKeyDown={e => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          if (!show) { lookup(query); return; }
+          if (!matches.length) return;
+          const next = e.key === "ArrowDown" ? (index + 1) % matches.length : index <= 0 ? matches.length - 1 : index - 1;
+          setIndex(next);
+          document.getElementById("match-" + next)?.scrollIntoView({ block: "nearest" });
+        }} />
+      {query && <button type="button" className={styles.clear} aria-label="Clear search"
+        onClick={() => { field.current?.focus(); setQuery(""); lookup(""); }}><X size={18} /></button>}
+      <button type="submit" className={styles.submit} aria-label="Search" onMouseDown={e => e.preventDefault()}>
+        <span>Search</span>{show && status === "loading" ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
+      </button>
+      {show && <div className={styles.dropdown}>
+        <div role="status" className={matches.length ? "sr-only" : styles.message}>
+          {status === "loading" ? "Searching…" : status === "error" ? "Search is unavailable. Please try again." :
+            matches.length ? `${matches.length} matches` : "No matches found. Try another name or ticker."}
+        </div>
+        <ul id="company-matches" aria-label="Matching companies" role="listbox">
+          {matches.map((m, i) => <li key={m.ticker} id={"match-" + i} role="option" aria-selected={index === i}
+            onMouseDown={e => e.preventDefault()} onClick={() => go(m.ticker)}>
+            <strong>{m.ticker}</strong><span>{m.name}</span><small>{m.exchange}</small>
+          </li>)}
+        </ul>
+      </div>}
+    </form>
+    <div className={styles.examples}><span>Try</span>
+      {examples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onClick={startResearch}>{name}</Link>)}
     </div>
-  );
+  </div>;
 }

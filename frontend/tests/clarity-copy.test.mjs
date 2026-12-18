@@ -8,9 +8,8 @@ const source = async (path) =>
 test("marketing demos avoid unexplained investing shorthand", async () => {
   const copy = [
     await source("src/app/page.tsx"),
-    await source("src/app/_mkt/thesis-demo.tsx"),
-    await source("src/app/_mkt/conviction-demo.tsx"),
-    await source("src/app/_mkt/timeline.tsx"),
+    await source("src/app/_mkt/home-examples.tsx"),
+    await source("src/app/_mkt/stress-test-search.tsx"),
   ].join("\n");
 
   for (const phrase of [

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { REGISTRATION_OPEN } from "@/lib/registration";
 import { mk } from "./tokens";
 import { PenKeepMark } from "./mark";
 
@@ -15,14 +16,16 @@ export function MarketingFooter() {
     {
       title: "Use penKeep",
       links: [
-        { label: "Create account", href: "/register" },
-        { label: "Stress test", href: "/research" },
-        { label: "Security", href: "/security" },
+        { label: REGISTRATION_OPEN ? "Create account" : "Join waitlist", href: "/register" },
+        { label: "Research a company", href: "/research" },
+        { label: "Sign in", href: "/login" },
       ],
     },
     {
       title: "Legal",
       links: [
+        { label: "Privacy", href: "/privacy" },
+        { label: "Terms", href: "/terms" },
         { label: "Refunds", href: "/refunds" },
         { label: "Security", href: "/security" },
       ],
@@ -40,16 +43,16 @@ export function MarketingFooter() {
     >
       <div
         style={{ gap: 28 }}
-        className="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr_0.8fr_0.8fr]"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1.2fr_0.8fr_0.8fr_0.8fr]"
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="col-span-full lg:col-span-1" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <PenKeepMark size={18} color={mk.pencil} />
             <span style={{ fontWeight: 600, fontSize: 14, color: mk.ink }}>penKeep</span>
             <span style={{ fontSize: 13, color: mk.pencil }}>© 2026</span>
           </div>
           <p style={{ margin: 0, maxWidth: 420, fontSize: 14, lineHeight: 1.55, color: mk.pencil }}>
-            Write down why you own it. See those notes again when something important changes.
+            Research a company, follow its results and keep a record of why you invested.
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 4 }}>
             <Link
