@@ -7,6 +7,9 @@ from sqlalchemy import select
 
 from app.database import async_session
 from app.models.research_follow import ResearchFollow
+from app.models.user import User
+from app.services.user_preferences import get_user_prefs
+from app.services.following_email import changes, send_following_alert
 from app.schemas.research import CompanyResearchResponse, FollowRequest
 from app.services.case_research import research_metadata
 from app.services.company_research import build_company_research
@@ -66,8 +69,31 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
     latest = compare_questions(body.ticker, company, questions, reports)
     return ResearchFollow(
         user_id=user_id, ticker=body.ticker, company_name=(company[1].get("entityName") or body.ticker)[:255],
-        questions=questions, reviewed=questions, latest=latest, checked_at=datetime.now(timezone.utc),
+        questions=questions, reviewed=questions, latest=latest, notified=latest, checked_at=datetime.now(timezone.utc),
     )
+
+
+async def _deliver_updates(user_id, tickers):
+    async with async_session() as db:
+        user = await db.get(User, user_id)
+        if not user:
+            return True
+        prefs = get_user_prefs(user)
+        if not prefs.email_enabled or not prefs.following_alerts:
+            return True
+        # Re-read after refresh: a review, unfollow or second worker may have won.
+        rows = await db.scalars(select(ResearchFollow).where(
+            ResearchFollow.user_id == user_id, ResearchFollow.ticker.in_(tickers)
+        ).order_by(ResearchFollow.ticker).with_for_update())
+        pending = [row for row in rows if changes(row, alerts=True)]
+        if not pending:
+            return True
+        if not await send_following_alert(user, pending):
+            return False
+        for row in pending:
+            row.notified = [new or old for new, old in zip(row.latest, row.notified or row.reviewed, strict=True)]
+        await db.commit()
+        return True
 
 
 async def refresh_follows():
@@ -75,6 +101,7 @@ async def refresh_follows():
     async with async_session() as db:
         tickers = list(await db.scalars(select(ResearchFollow.ticker).distinct()))
     failures = 0
+    recipients = {}
     for ticker in tickers:
         try:
             company = await get_company_facts(ticker)
@@ -83,13 +110,29 @@ async def refresh_follows():
                 continue
             reports = {}
             async with async_session() as db:
-                rows = await db.scalars(select(ResearchFollow).where(ResearchFollow.ticker == ticker).with_for_update())
-                for row in rows:
+                rows = await db.execute(select(ResearchFollow, User).join(
+                    User, User.id == ResearchFollow.user_id
+                ).where(ResearchFollow.ticker == ticker).with_for_update(of=ResearchFollow))
+                changed_users = []
+                for row, user in rows:
                     row.latest = compare_questions(ticker, company, row.reviewed, reports)
                     row.checked_at = datetime.now(timezone.utc)
+                    prefs = get_user_prefs(user)
+                    if prefs.email_enabled and prefs.following_alerts and changes(row, alerts=True):
+                        changed_users.append(row.user_id)
                 await db.commit()
+                for user_id in changed_users:
+                    recipients.setdefault(user_id, []).append(ticker)
         except Exception:
             failures += 1
             logger.exception("Could not refresh followed company %s", ticker)
-    if failures:
-        raise RuntimeError(f"Could not refresh {failures} followed companies")
+    failed_emails = 0
+    for user_id, symbols in recipients.items():
+        try:
+            if not await _deliver_updates(user_id, symbols):
+                failed_emails += 1
+        except Exception:
+            failed_emails += 1
+            logger.exception("Following email failed for user %s", user_id)
+    if failures or failed_emails:
+        raise RuntimeError(f"Following: {failures} refreshes and {failed_emails} emails failed")

@@ -60,13 +60,13 @@ function ComparedFigure({ prior, latest }: Change) {
   </div>;
 }
 
-function FollowCard({ row, changes, inline = false }: { row: Follow; changes: Change[]; inline?: boolean }) {
+function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { row: Follow; changes: Change[]; inline?: boolean; initiallyOpen?: boolean }) {
   const router = useRouter();
   const { mutate } = useFollowing();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const missing = row.latest.includes(null);
   const expanded = inline || open;
   const path = endpoint + "/" + encodeURIComponent(row.ticker);
@@ -151,7 +151,7 @@ function FollowCard({ row, changes, inline = false }: { row: Follow; changes: Ch
   </article>;
 }
 
-export function FollowingList({ full = false }: { full?: boolean }) {
+export function FollowingList({ full = false, company }: { full?: boolean; company?: string }) {
   const { data, error, mutate, isLoading } = useFollowing();
   const [onlyUpdates, setOnlyUpdates] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -159,12 +159,14 @@ export function FollowingList({ full = false }: { full?: boolean }) {
   if (!data?.length) return isLoading && full ? <p role="status">Loading companies…</p> : null;
   const { all, updates } = followingFeed(data);
   const filtered = onlyUpdates ? updates : all;
+  if (company) filtered.sort((a, b) => Number(b.row.ticker === company) - Number(a.row.ticker === company));
   const visible = full || showAll ? filtered : filtered.slice(0, 3);
   return <section className={styles.feed} aria-label="Following">
     <div className={styles.header}>
       <div>
         <h2>Following <span>{data.length}</span></h2>
         <p role="status">{updates.length ? `${updates.length} ${updates.length === 1 ? "company has" : "companies have"} unread updates.` : "No unread updates."} We check filings daily.</p>
+        {full && <Link className="text-sm text-primary underline underline-offset-4" href="/settings#following-emails">Choose email updates</Link>}
       </div>
       <div className={styles.filters} role="group" aria-label="Filter followed companies">
         <button aria-pressed={!onlyUpdates} onClick={() => setOnlyUpdates(false)}>All ({all.length})</button>
@@ -172,7 +174,7 @@ export function FollowingList({ full = false }: { full?: boolean }) {
       </div>
     </div>
     <div className={styles.list}>
-      {visible.map(({row, changes}) => <FollowCard key={row.ticker + row.checked_at} row={row} changes={changes} />)}
+      {visible.map(({row, changes}) => <FollowCard key={row.ticker + row.checked_at} row={row} changes={changes} initiallyOpen={company === row.ticker} />)}
       {!visible.length && <button className={styles.more} onClick={() => setOnlyUpdates(false)}>Show all followed companies <ArrowRight size={15} /></button>}
       {!full && filtered.length > 3 && <button className={styles.more} onClick={() => setShowAll(!showAll)}>
         {showAll ? "Show fewer" : `Show ${filtered.length - 3} more`} <ChevronDown size={16} />
@@ -257,6 +259,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
         </div>
         {changedFigures(row).length > 0 && <button popoverTarget="following-details" className="block text-sm text-primary underline">See updates</button>}
       </>}
+    <Link className="block text-xs text-primary underline underline-offset-4" href="/settings#following-emails">Choose email updates</Link>
   </div>;
   if (!defaults.length && !intent && !questions.length) return null;
   return <form id="follow-research" className="space-y-2" onSubmit={event => {

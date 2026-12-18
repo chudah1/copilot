@@ -74,6 +74,7 @@ async def change_questions(request: Request, ticker: str, body: FollowRequest,
         raise HTTPException(404, "Company not followed.")
     row.questions = replacement.questions
     row.latest = replacement.latest
+    row.notified = replacement.latest
     row.reviewed = replacement.reviewed
     row.checked_at = replacement.checked_at
     await db.commit()
@@ -89,6 +90,7 @@ async def review_follow(ticker: str, body: FollowReview, user: User = Depends(ge
     if row.checked_at != body.checked_at:
         raise HTTPException(409, "A new check finished. Refresh to review the latest figures.")
     row.reviewed = [new or old for new, old in zip(row.latest, row.reviewed, strict=True)]
+    row.notified = row.reviewed
     await db.commit()
     return row
 

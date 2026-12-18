@@ -24,7 +24,7 @@ const FAQS = [
       ["What kinds of signals do you watch?",
         "A signal is a specific fact penKeep checks for you. Examples include revenue growth, management guidance, customer demand, major news, regulatory filings, insider trades and unusually large price moves."],
       ["How often will I hear from you?",
-        "At least once a week. Every Sunday, penKeep sends a digest covering the new evidence it checked and anything that needs your attention. Outside the digest, it only reaches out when evidence tests a condition you recorded, earnings create a natural decision point, or an earlier call is ready to be reviewed."],
+        "The weekly digest covers your holdings. You can also include companies you follow, even if you don’t own shares. In Settings, choose how often you want the digest and whether to get a separate email when new filing figures arrive."],
       ["What if a signal is wrong?",
         "Every item has a source you can open. If it does not relate to your written reason, choose “Remove from this case.” It will no longer count against that case."],
       ["Do you predict prices?",

@@ -660,8 +660,14 @@ async def portfolio_pulse(
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.pulse import compute_portfolio_pulse
+    from app.services.digest_schedule import eligible_from, next_run
 
     pulses, next_digest_at = await compute_portfolio_pulse(current_user.id, db)
+    earliest = await eligible_from(db, current_user, datetime.now(timezone.utc))
+    if earliest is None:
+        next_digest_at = None
+    elif earliest > next_digest_at:
+        next_digest_at = next_run(earliest)
     return PortfolioPulseResponse(
         pulses=[
             {

@@ -17,7 +17,7 @@ const questions = [
   ["Can I research a stock without an account?", "Yes. Search for a company and read its financial results for free. Create an account to save companies and see what changes."],
   ["Where do the numbers come from?", "The financial figures come from annual and quarterly reports filed with the US Securities and Exchange Commission (SEC). Open the source link next to a figure to check it yourself. Some companies and funds aren’t covered."],
   ["Do I need to own shares?", "No. Follow a company before you buy. If you already own shares, you can add them by hand, import a CSV or connect a supported broker in read-only mode."],
-  ["When will I hear from penKeep?", "Changes to companies you follow appear in the app. For holdings you monitor, you’ll get a weekly digest and an alert when evidence directly challenges a reason you wrote down."],
+  ["When will I hear from penKeep?", "You can get an email when a company you follow reports new figures, a weekly digest, or both. Choose in Settings. For holdings you monitor, we also flag evidence that challenges a reason you wrote down."],
   ["Will penKeep tell me what to buy?", "No. You can compare companies and explore risks, but penKeep doesn’t recommend trades or manage your money."],
 ];
 

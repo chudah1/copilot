@@ -17,5 +17,7 @@ class ResearchFollow(Base):
     questions: Mapped[list] = mapped_column(JSON)
     reviewed: Mapped[list] = mapped_column(JSON)
     latest: Mapped[list] = mapped_column(JSON)
+    # Per-question email cursor, independent of the user's in-app review.
+    notified: Mapped[list | None] = mapped_column(JSON, nullable=True)
     checked_at: Mapped[datetime] = mapped_column(TZDateTime(), server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), server_default=func.now())

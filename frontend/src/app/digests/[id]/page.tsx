@@ -149,6 +149,21 @@ export default function DigestDetailPage() {
     );
   }
 
+  if (digest.content.digest_mode === "following") {
+    return <AppShell>
+      <main className="mx-auto max-w-3xl space-y-5 py-6">
+        <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
+        <h1 className="font-display text-4xl italic">Companies you follow</h1>
+        <p className="text-sm text-muted-foreground">
+          {formatDate(digest.period_end)} · {digest.content.following_count} followed · {digest.sent_at ? "Emailed" : "Saved in your archive"}
+        </p>
+        <div className="product-panel break-words p-5 sm:p-8 [&_a]:underline [&_h2]:mb-4 [&_h2]:text-xl"
+          dangerouslySetInnerHTML={{ __html: digest.content.html ?? "" }} />
+        <Link href="/research" className="inline-block text-primary underline underline-offset-4">Open Following</Link>
+      </main>
+    </AppShell>;
+  }
+
   const hasStats = digest.content.summary_points?.length ||
     digest.content.missing_theses_count ||
     digest.content.stale_theses_count ||

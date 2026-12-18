@@ -88,7 +88,7 @@ export function FollowStory({ story }: { story: BusinessStory }) {
       ? "You already follow this company. You can change your questions in the report."
       : "Start with the latest 12 months. New figures will appear in Following when the company reports."}</p>
     <div>
-      {tracking ? <Link className={styles.primary} href="/research">View Following <ArrowRight size={16} /></Link> :
+      {tracking ? <Link className={styles.primary} href={`/research?company=${story.ticker}`}>View Following <ArrowRight size={16} /></Link> :
         !existing && <button className={styles.primary} onClick={follow} disabled={busy || isLoading}>
           {busy ? "Checking filings…" : "Follow " + story.watch.label.toLowerCase()} <ArrowRight size={16} />
         </button>}

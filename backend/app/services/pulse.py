@@ -14,6 +14,7 @@ from app.models.thesis import Thesis
 from app.models.thesis_signal import ThesisSignal
 from app.services.claim_review import ClaimCheckInState, compute_check_in
 from app.services.valuation import compute_pnl
+from app.services.digest_schedule import next_run
 
 
 @dataclass
@@ -53,13 +54,6 @@ def _to_float(value: Decimal | float | int | None) -> float | None:
     return float(value)
 
 
-def _next_sunday_8am() -> datetime:
-    now = datetime.now(timezone.utc)
-    days_ahead = 6 - now.weekday()  # Sunday = 6
-    if days_ahead < 0 or (days_ahead == 0 and now.hour >= 8):
-        days_ahead += 7
-    next_sunday = now.replace(hour=8, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
-    return next_sunday
 
 
 def _days_since_update(updated_at: datetime | None, *, now: datetime) -> int | None:
@@ -353,7 +347,7 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
     holdings = list(holdings_result.scalars().all())
 
     if not holdings:
-        return [], _next_sunday_8am()
+        return [], next_run(datetime.now(timezone.utc))
 
     holding_ids = [h.id for h in holdings]
 
@@ -521,4 +515,4 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
             sources_count=sources_count_by_thesis.get(thesis.id),
         ))
 
-    return pulses, _next_sunday_8am()
+    return pulses, next_run(datetime.now(timezone.utc))

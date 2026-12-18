@@ -343,7 +343,9 @@ export interface Digest {
   period_end: string;
   content: {
     html?: string;
-    digest_mode?: "events" | "quiet_week";
+    digest_mode?: "events" | "quiet_week" | "filing_updates" | "following";
+    following_count?: number;
+    following_updated_count?: number;
     subject_line?: string;
     events_count?: number;
     holdings_count?: number;
@@ -611,6 +613,8 @@ export interface UserPreferences {
   digest_day: string;
   digest_time: string;
   earnings_alerts: boolean;
+  following_alerts: boolean;
+  following_digest: boolean;
   quarterly_review_reminders: boolean;
   email_enabled: boolean;
   notification_sensitivity: string;

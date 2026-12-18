@@ -1,0 +1,148 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from sqlalchemy import select
+
+from app.jobs import digest_builder as builder
+from app.models.digest import Digest
+from app.models.holding import Holding
+from app.models.research_follow import ResearchFollow
+from app.services import following_email as email, research_follows as follows
+from app.services.digest_schedule import next_run
+
+
+def test_sunday_digest_boundary():
+    scheduled = datetime(2026, 12, 20, 18, tzinfo=timezone.utc)
+    assert next_run(scheduled - timedelta(seconds=1)) == scheduled
+    assert next_run(scheduled) == scheduled + timedelta(days=7)
+
+
+async def test_countdown_respects_settings(client, auth_headers, test_user, db):
+    test_user.preferences = {"email_enabled": False}
+    await db.commit()
+    pulse = await client.get("/api/portfolio/pulse", headers=auth_headers)
+    assert pulse.json()["next_digest_at"] is None
+    test_user.preferences = {"digest_frequency": "fortnightly"}
+    now = datetime.now(timezone.utc)
+    db.add(Digest(user_id=test_user.id, status="sent", period_start=now - timedelta(days=7),
+                  period_end=now, sent_at=now, content={}))
+    await db.commit()
+    pulse = await client.get("/api/portfolio/pulse", headers=auth_headers)
+    assert datetime.fromisoformat(pulse.json()["next_digest_at"]) == next_run(now + timedelta(days=13))
+
+
+def figure(value=12, end="2025-12-31"):
+    return {
+        "key": "operating_margin", "label": "Operating margin", "unit": "percent",
+        "period": "ttm", "value": value, "period_end": end, "as_of": "2026-04-30",
+        "question": "Is margin <10% or >15%?",
+        "sources": [{"url": "https://www.sec.gov/Archives/new", "filed_at": "2026-04-30", "period_end": end}],
+    }
+
+
+def follow(user, ticker="TEST", current=None):
+    return ResearchFollow(
+        user_id=user.id, ticker=ticker, company_name="A & B <script>",
+        questions=[figure()], reviewed=[figure()], latest=[current or figure()],
+    )
+
+
+@pytest.fixture
+def delivery(monkeypatch, job_session_factory):
+    send = Mock(return_value=True)
+    monkeypatch.setattr(follows, "async_session", job_session_factory)
+    monkeypatch.setattr(follows, "get_company_facts", AsyncMock(return_value=("1", {})))
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [figure(14)])
+    monkeypatch.setattr(email, "_send_email_via_resend", send)
+    return send
+
+
+async def test_group_retry_and_independent_review(db, test_user, delivery):
+    test_user.preferences = {"following_alerts": True}
+    row = follow(test_user)
+    db.add_all([row, follow(test_user, "NEXT")])
+    await db.commit()
+    delivery.side_effect = [False, True]
+    with pytest.raises(RuntimeError, match="1 emails failed"):
+        await follows.refresh_follows()
+    await db.refresh(row)
+    assert row.notified is None
+    await follows.refresh_follows()
+    await follows.refresh_follows()
+    assert delivery.call_count == 2
+    args = delivery.call_args.args
+    assert args[1] == test_user.email
+    assert "2 companies" in args[2]
+    assert "company=TEST" in args[3] and "company=NEXT" in args[3]
+    assert "12.00% → 14.00%" in args[3] and "Revised" in args[3]
+    assert "&lt;script&gt;" in args[3] and "&lt;10%" in args[3]
+    assert delivery.call_args.kwargs["idempotency_key"] == delivery.call_args_list[0].kwargs["idempotency_key"]
+    await db.refresh(row)
+    assert row.notified == row.latest == [figure(14)]
+    assert row.reviewed == [figure()] and email.changes(row)
+
+
+async def test_opt_in_skips_backlog_and_respects_master(db, test_user, delivery, client, auth_headers, monkeypatch):
+    db.add(follow(test_user))
+    await db.commit()
+    await follows.refresh_follows()
+    delivery.assert_not_called()
+    response = await client.put("/api/settings", headers=auth_headers, json={"following_alerts": True})
+    assert response.status_code == 200 and not response.json()["following_digest"]
+    await follows.refresh_follows()
+    delivery.assert_not_called()
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [figure(12, "2026-03-31")])
+    await follows.refresh_follows()
+    assert "(unchanged)" in delivery.call_args.args[3]
+    await client.put("/api/settings", headers=auth_headers, json={"email_enabled": False})
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [figure(16, "2026-06-30")])
+    await follows.refresh_follows()
+    delivery.assert_called_once()
+
+
+@pytest.fixture
+def digest_send(monkeypatch, job_session_factory):
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(builder, "async_session", job_session_factory)
+    monkeypatch.setattr(builder, "send_digest_email", send)
+    return send
+
+
+async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client, auth_headers):
+    db.add(follow(test_user))
+    await db.commit()
+    result = await client.post("/api/digests/generate", headers=auth_headers)
+    assert result.status_code == 200, result.text
+    preview = result.json()
+    assert preview["status"] == "ready" and preview["content"]["digest_mode"] == "following"
+    assert "12.00%" in preview["content"]["html"]
+    await builder.run_digest_builder()
+    digest_send.assert_not_awaited()
+    test_user.preferences = {"following_digest": True}
+    await db.commit()
+    await builder.build_first_digest_for_user(test_user.id)
+    digest_send.assert_not_awaited()
+    await builder.run_digest_builder()
+    await builder.run_digest_builder()
+    digest_send.assert_awaited_once()
+    assert "company=TEST" in digest_send.await_args.kwargs["html_content"]
+    await db.refresh(test_user)
+    assert "consecutive_quiet_weeks" not in test_user.preferences
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_portfolio_uses_one_digest(db, test_user, digest_send, enabled):
+    test_user.preferences = {"following_digest": enabled}
+    db.add_all([follow(test_user, current=figure(14)), Holding(
+        user_id=test_user.id, ticker="MSFT", name="Microsoft", quantity=5,
+        average_cost_basis=200, current_value=1000,
+    )])
+    await db.commit()
+    await builder.run_digest_builder()
+    digest_send.assert_awaited_once()
+    content = (await db.scalars(select(Digest))).one().content
+    assert content["holdings_count"] == 1
+    assert content["following_updated_count"] == int(enabled)
+    assert ("company=TEST" in content["html"]) == enabled
+    assert ("company=TEST" in digest_send.await_args.kwargs["html_content"]) == enabled

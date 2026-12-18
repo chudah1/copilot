@@ -11,6 +11,10 @@ from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.onboarding_state import OnboardingState
+from app.models.research_follow import ResearchFollow
+from app.services.user_preferences import get_user_prefs
+from app.services.digest_schedule import eligible_from
+from app.services.following_email import render_following
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
@@ -578,30 +582,8 @@ async def _load_investor_profile(db, user_id: uuid.UUID) -> InvestorProfile:
 
 
 async def _should_skip_user_digest(db, user: User, *, now: datetime) -> bool:
-    prefs = user.preferences or {}
-    if not prefs.get("email_enabled", True):
-        return True
-
-    frequency = prefs.get("digest_frequency", "weekly")
-    if frequency == "none":
-        return True
-
-    if frequency not in {"fortnightly", "monthly"}:
-        return False
-
-    min_days = 13 if frequency == "fortnightly" else 27
-    last_digest_result = await db.execute(
-        select(Digest)
-        .where(Digest.user_id == user.id, Digest.status == "sent")
-        .order_by(Digest.period_end.desc())
-        .limit(1)
-    )
-    last_digest = last_digest_result.scalar_one_or_none()
-    if last_digest is None or last_digest.period_end is None:
-        return False
-
-    last_end = _normalize_datetime(last_digest.period_end)
-    return (now - last_end).days < min_days
+    earliest = await eligible_from(db, user, now)
+    return earliest is None or earliest > now
 
 
 async def _load_user_holdings(db, user_id: uuid.UUID) -> list[Holding]:
@@ -1281,7 +1263,7 @@ async def build_and_persist_user_digest(
 
     Shared by the weekly job and the on-demand first digest after onboarding.
     Returns the Digest (added + flushed to the session) or None if the user has
-    no holdings. The caller owns commit/rollback so failures can be isolated.
+    no holdings or eligible follows. The caller owns commit/rollback.
 
     update_streak should be left True only for the weekly cadence run, which owns
     the consecutive-quiet-weeks counter; on-demand/first builds pass False so they
@@ -1291,8 +1273,40 @@ async def build_and_persist_user_digest(
     upcoming_window = now + timedelta(days=14)
 
     holdings = await _load_user_holdings(db, user_id)
-    if not holdings:
+    prefs = get_user_prefs(user)
+    if send_email and (not prefs.email_enabled or prefs.digest_frequency == "none"):
         return None
+    follows = []
+    if not send_email or prefs.following_digest:
+        follows = list(await db.scalars(select(ResearchFollow).where(
+            ResearchFollow.user_id == user_id
+        ).order_by(ResearchFollow.ticker)))
+    updated, research_html = render_following(follows)
+    research_counts = {"following_count": len(follows), "following_updated_count": updated}
+    research_summary = (
+        f"{updated} of {len(follows)} companies you follow have unread updates."
+        if updated else "No unread updates in Following."
+    )
+    if updated == 1:
+        research_summary = "One company you follow has unread updates."
+    if not holdings:
+        if not follows or (send_email and not update_streak):
+            return None
+        subject = f"Following: {', '.join(row.ticker for row in follows[:3])}"
+        if len(follows) > 3:
+            subject += f" and {len(follows) - 3} more"
+        digest = Digest(
+            user_id=user.id, period_start=period_start, period_end=period_end,
+            content={
+                **research_counts, "digest_mode": "following", "subject_line": subject,
+                "headline": research_summary, "summary_points": [subject],
+                "html": f"<h2>{research_summary}</h2>" + research_html,
+                "events_count": 0, "holdings_count": 0,
+            }, status="pending",
+        )
+        db.add(digest)
+        await db.flush()
+        return await _deliver_digest(db, user, digest, send_email=send_email)
 
     holdings_by_id = {holding.id: holding for holding in holdings}
     thesis_by_holding = await _load_latest_theses_by_holding(db, list(holdings_by_id))
@@ -1445,6 +1459,10 @@ async def build_and_persist_user_digest(
         investor_profile=investor_profile,
     )
 
+    if updated and not reasons_flagged and not evidence_holdings:
+        headline = research_summary
+        subject = research_summary.rstrip(".")
+
     html_content = _render_digest_html(
         holdings_with_theses=holdings_with_theses,
         events_data=events_data,
@@ -1461,13 +1479,17 @@ async def build_and_persist_user_digest(
         now=now,
     )
 
+    if follows:
+        html_content += _section_label("Companies you follow") + f"<p>{research_summary}</p>" + research_html
+
     digest = Digest(
         user_id=user.id,
         period_start=period_start,
         period_end=period_end,
         content={
+            **research_counts,
             "html": html_content,
-            "digest_mode": "events" if alert_events_data else "quiet_week",
+            "digest_mode": "events" if alert_events_data else "filing_updates" if updated else "quiet_week",
             "subject_line": subject,
             "events_count": len(events_data),
             "holdings_count": len(holdings),
@@ -1515,6 +1537,14 @@ async def build_and_persist_user_digest(
     for e in events:
         e.included_in_digest_id = digest.id
 
+    return await _deliver_digest(db, user, digest, send_email=send_email)
+
+
+async def _deliver_digest(db, user, digest, *, send_email):
+    html_content = digest.content["html"]
+    subject = digest.content["subject_line"]
+    headline = digest.content["headline"]
+
     if html_content and send_email:
         # A graceful failure returns False and we persist a "failed" digest below.
         # A raised exception means we can't trust this user's half-built state, so we
@@ -1526,9 +1556,9 @@ async def build_and_persist_user_digest(
         )
         digest.status = "sent" if sent else "failed"
         digest.sent_at = datetime.now(timezone.utc) if sent else None
-        if sent:
+        if sent and digest.content["holdings_count"]:
             from app.services.onboarding import mark_digest_received
-            await mark_digest_received(db, user_id)
+            await mark_digest_received(db, user.id)
     elif html_content:
         # Persisted for in-app viewing without sending an email.
         digest.status = "ready"
@@ -1599,7 +1629,10 @@ async def build_first_digest_for_user(user_id: uuid.UUID) -> None:
                 return
 
             existing = (
-                await db.execute(select(Digest.id).where(Digest.user_id == user_id).limit(1))
+                await db.execute(select(Digest.id).where(
+                    Digest.user_id == user_id,
+                    Digest.content["digest_mode"].as_string().is_distinct_from("following"),
+                ).limit(1))
             ).scalar_one_or_none()
             if existing is not None:
                 return  # already has a digest — not the first

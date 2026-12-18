@@ -65,12 +65,16 @@ def _btn(href: str, label: str) -> str:
     )
 
 
-def _send_email_via_resend(from_addr: str, to_email: str, subject: str, html: str) -> bool:
+def _send_email_via_resend(from_addr: str, to_email: str, subject: str, html: str, *, idempotency_key: str | None = None) -> bool:
     if not settings.resend_api_key:
         logger.warning("No Resend API key configured — skipping email send")
         return False
     try:
-        resend.Emails.send({"from": from_addr, "to": [to_email], "subject": subject, "html": html})
+        message = {"from": from_addr, "to": [to_email], "subject": subject, "html": html}
+        if idempotency_key:
+            resend.Emails.send(message, {"idempotency_key": idempotency_key})
+        else:
+            resend.Emails.send(message)
         return True
     except Exception as e:
         logger.error(f"Failed to send email to {to_email}: {e}")

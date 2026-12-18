@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { PortfolioSummary, UserPreferences } from "@/types";
 
-const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const PORTFOLIO_CURRENCIES = [
   ["GBP", "British pound"],
   ["USD", "US dollar"],
@@ -87,7 +86,7 @@ function Toggle({
 
 function Section({ label, children, disabled }: { label: string; children: React.ReactNode; disabled?: boolean }) {
   return (
-    <section className={`product-panel p-5 sm:p-6 ${disabled ? "opacity-50 pointer-events-none" : ""}`}>
+    <section inert={disabled} className={`product-panel p-5 sm:p-6 ${disabled ? "opacity-50 pointer-events-none" : ""}`}>
       <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground mb-5">{label}</p>
       {children}
     </section>
@@ -101,6 +100,8 @@ export default function SettingsPage() {
     digest_day: "sunday",
     digest_time: "17:00",
     earnings_alerts: true,
+    following_alerts: false,
+    following_digest: false,
     quarterly_review_reminders: true,
     email_enabled: true,
     notification_sensitivity: "all",
@@ -109,9 +110,14 @@ export default function SettingsPage() {
   const [summary, setSummary] = useState<PortfolioSummary | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get<UserPreferences>("/api/settings").then(setPrefs).catch(() => null);
+    api.get<UserPreferences>("/api/settings").then(value => {
+      setPrefs(value);
+      setLoaded(true);
+    }).catch(() => setError("Couldn’t load your preferences. Reload before making changes."));
     api.get<PortfolioSummary>("/api/portfolio/summary").then(setSummary).catch(() => null);
   }, []);
 
@@ -120,11 +126,14 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     setSaving(true);
+    setError("");
     try {
       const updated = await api.put<UserPreferences>("/api/settings", prefs);
       setPrefs(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+    } catch {
+      setError("Couldn’t save your preferences. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -247,7 +256,7 @@ export default function SettingsPage() {
         </Section>
 
         {/* Digest schedule */}
-        <Section label="Weekly digest" disabled={!prefs.email_enabled}>
+        <Section label="Digest schedule" disabled={!prefs.email_enabled}>
           <div className="space-y-4">
             <div className="space-y-2">
               <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/70">Frequency</p>
@@ -268,40 +277,22 @@ export default function SettingsPage() {
             </div>
 
             {prefs.digest_frequency !== "none" && (
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/70">Day</p>
-                  <Select
-                    value={prefs.digest_day}
-                    onValueChange={(v) => v && set("digest_day", v)}
-                  >
-                    <SelectTrigger>
-                      <SelectValue>
-                        {prefs.digest_day.charAt(0).toUpperCase() + prefs.digest_day.slice(1)}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DAYS.map((d) => (
-                        <SelectItem key={d} value={d}>
-                          {d.charAt(0).toUpperCase() + d.slice(1)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/70">Time</p>
-                  <input
-                    type="time"
-                    value={prefs.digest_time}
-                    onChange={(e) => set("digest_time", e.target.value)}
-                    className="flex h-10 w-full border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                </div>
-              </div>
+              <p className="text-xs text-muted-foreground">Scheduled digests go out on Sundays.</p>
             )}
           </div>
         </Section>
+
+        <div id="following-emails" className="scroll-mt-28">
+          <Section label="Companies you follow" disabled={!prefs.email_enabled || !loaded}>
+            <Toggle checked={prefs.following_alerts} onChange={v => set("following_alerts", v)}
+              label="New filing figures"
+              description="One email after the daily check if a figure changes or a new period is reported." />
+            <Toggle checked={prefs.following_digest} onChange={v => set("following_digest", v)}
+              label="Include Following in my digest"
+              description={prefs.digest_frequency === "none" ? "Choose a digest frequency above to receive this by email." : "Get a summary even if you don’t own shares. If you have holdings, it comes in the same email."} />
+          </Section>
+          {!prefs.email_enabled && <p className="mt-2 text-sm">Turn on email updates above to receive Following emails.</p>}
+        </div>
 
         {/* Alert toggles */}
         <Section label="Alerts" disabled={!prefs.email_enabled}>
@@ -338,10 +329,11 @@ export default function SettingsPage() {
         </Section>
 
         {/* Save */}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="product-panel p-4 sm:p-5 flex justify-end">
           <button
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || !loaded}
             className={`font-mono text-[11px] uppercase tracking-[0.2em] px-6 py-2.5 transition-colors border ${
               saved
                 ? "border-emerald-500/40 text-emerald-700"

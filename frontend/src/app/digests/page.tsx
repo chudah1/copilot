@@ -16,7 +16,6 @@ function digestArchiveCopy(investorProfile: "thesis_driven" | "hearsay_driven" |
     return {
       title: "Digest archive",
       subtitle: "Your weekly thesis review.",
-      empty: "Your first digest lands once at least one position has a live thesis and monitoring is running.",
       fallbackHeadline: "Weekly thesis review",
     };
   }
@@ -25,7 +24,6 @@ function digestArchiveCopy(investorProfile: "thesis_driven" | "hearsay_driven" |
     return {
       title: "Digest archive",
       subtitle: "Your weekly reason review.",
-      empty: "Your first digest lands once at least one position has a clear reason and monitoring is running.",
       fallbackHeadline: "Weekly reason review",
     };
   }
@@ -33,7 +31,6 @@ function digestArchiveCopy(investorProfile: "thesis_driven" | "hearsay_driven" |
   return {
     title: "Digest archive",
     subtitle: "Your weekly review.",
-    empty: "Your first digest lands once at least one holding has an active reason and monitoring is running.",
     fallbackHeadline: "Weekly review",
   };
 }
@@ -92,6 +89,7 @@ function dedupeDigests(digests: Digest[]) {
       headline,
       preview,
       stats,
+      digest.content.following_count ? digest.content.html : "",
       digest.status.toLowerCase(),
     ].join("|");
     if (seen.has(key)) return false;
@@ -100,29 +98,6 @@ function dedupeDigests(digests: Digest[]) {
   });
 }
 
-function digestUnlockSteps(investorProfile: "thesis_driven" | "hearsay_driven" | null) {
-  if (investorProfile === "thesis_driven") {
-    return [
-      "Write one live thesis.",
-      "Confirm what should actually be watched.",
-      "Let the first weekly review land.",
-    ];
-  }
-
-  if (investorProfile === "hearsay_driven") {
-    return [
-      "Write one clear reason.",
-      "Confirm what should actually be watched.",
-      "Let the first weekly review land.",
-    ];
-  }
-
-  return [
-    "Write one live reason.",
-    "Confirm what should actually be watched.",
-    "Let the first weekly review land.",
-  ];
-}
 
 export default function DigestsPage() {
   const router = useRouter();
@@ -154,7 +129,7 @@ export default function DigestsPage() {
   const latestDigest = visibleDigests[0] ?? null;
   const totalEvents = visibleDigests.reduce((sum, digest) => sum + (digest.content.events_count || 0), 0);
   const hasDigests = visibleDigests.length > 0;
-  const unlockSteps = digestUnlockSteps(investorProfile);
+  const followingCount = latestDigest?.content.following_count ?? 0;
 
   return (
     <AppShell>
@@ -170,7 +145,7 @@ export default function DigestsPage() {
               {copy.title}
             </h1>
             <p className="font-sans text-sm text-muted-foreground mt-2 max-w-xl leading-relaxed">
-              {copy.subtitle}
+              {followingCount ? "Filing updates for companies you follow and any positions you own." : copy.subtitle}
             </p>
             </div>
             <button
@@ -182,44 +157,12 @@ export default function DigestsPage() {
             </button>
           </div>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-3">
-            <div className="border border-border/60 bg-background/70 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    {hasDigests ? "In archive" : "First run"}
-                  </p>
-              {hasDigests ? (
-                <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
-                  {visibleDigests.length}
-                </p>
-              ) : (
-                <p className="mt-2 font-sans text-sm leading-relaxed text-foreground">
-                  Your first review starts when monitoring is live.
-                </p>
-              )}
-            </div>
-            <div className="border border-border/60 bg-background/70 p-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                {hasDigests ? "Events covered" : "Cadence"}
-              </p>
-              {hasDigests ? (
-                <p className="mt-2 font-display text-[1.5rem] italic leading-none text-foreground">
-                  {totalEvents}
-                </p>
-              ) : (
-                <p className="mt-2 font-sans text-sm leading-relaxed text-foreground">
-                  Weekly, built for a quick Sunday review.
-                </p>
-              )}
-            </div>
-            <div className="border border-border/60 bg-background/70 p-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                {hasDigests ? "Latest" : "Reads like"}
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground">
-                {latestDigest ? formatDate(latestDigest.period_end) : "A weekly decision memo, not an alert dump."}
-              </p>
-            </div>
-          </div>
+          {hasDigests && <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
+            <span>{visibleDigests.length} in archive</span>
+            {!!followingCount && <span>{followingCount} followed in latest digest</span>}
+            {!!totalEvents && <span>{totalEvents} portfolio events</span>}
+            {latestDigest && <span>Latest: {formatDate(latestDigest.period_end)}</span>}
+          </div>}
         </div>
 
         {loading ? (
@@ -243,55 +186,15 @@ export default function DigestsPage() {
             ))}
           </div>
         ) : digests.length === 0 ? (
-          <div className="product-panel p-6 sm:p-8">
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(16rem,20rem)]">
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                    First digest
-                  </p>
-                  <p className="font-display italic text-[1.9rem] leading-tight text-foreground">
-                    Nothing here yet.
-                  </p>
-                  <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
-                    {copy.empty}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <Link
-                    href="/dashboard"
-                    className="border border-primary/30 bg-background/72 px-4 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary transition-colors hover:border-primary/60"
-                  >
-                    Go to dashboard
-                  </Link>
-                  <Link
-                    href="/connect?return=digests"
-                    className="border border-border/70 bg-background/72 px-4 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    Import positions
-                  </Link>
-                </div>
-              </div>
-              <div className="product-panel border border-border/60 bg-background/72 p-4 sm:p-5">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  What unlocks this
-                </p>
-                <div className="mt-4 space-y-3">
-                  {unlockSteps.map((step, index) => (
-                    <div key={step} className="flex items-start gap-3">
-                      <span className="mt-0.5 font-mono text-[10px] text-primary/55">
-                        0{index + 1}
-                      </span>
-                      <p className="font-sans text-sm leading-relaxed text-foreground/82">
-                        {step}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-4 border-t border-border/50 pt-3 font-sans text-xs leading-relaxed text-muted-foreground">
-                  Digests are meant to read like a weekly decision memo, not another alert stream.
-                </p>
-              </div>
+          <div className="product-panel space-y-4 p-6 sm:p-8">
+            <h2 className="font-display italic text-3xl">Your first digest</h2>
+            <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
+              Follow a company or add a position, then choose Generate to see your first digest here. Generating a digest won’t send an email.
+            </p>
+            <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
+              <Link href="/research">Find a company</Link>
+              <Link href="/connect?return=digests">Import positions</Link>
+              <Link href="/settings#following-emails">Choose email updates</Link>
             </div>
           </div>
         ) : (
@@ -327,15 +230,9 @@ export default function DigestsPage() {
                     </p>
                   )}
 
-                  {/* Stats row */}
-                  <div className="flex items-center gap-4 pt-1">
-                    <span className="font-mono text-[10px] text-muted-foreground/60">
-                      {d.content.events_count || 0} events
-                    </span>
-                    <span className="text-border/60">·</span>
-                    <span className="font-mono text-[10px] text-muted-foreground/60">
-                      {d.content.holdings_count || 0} holdings
-                    </span>
+                  <div className="flex flex-wrap items-center gap-4 pt-1 font-mono text-[10px] text-muted-foreground">
+                    {!!d.content.following_count && <span>{d.content.following_count} followed · {d.content.following_updated_count ?? 0} with updates</span>}
+                    {!!d.content.holdings_count && <span>{d.content.events_count || 0} events · {d.content.holdings_count} holdings</span>}
                     {!!d.content.stale_theses_count && (
                       <>
                         <span className="text-border/60">·</span>
