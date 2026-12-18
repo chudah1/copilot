@@ -71,7 +71,10 @@
 .watch a { white-space: nowrap; }
 .sources { margin-top: 14px; font-size: 12px; }
 .chart { display: flex; flex-direction: column; }
-.chart .switches { align-self: start; }
+.chartControls { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 15px; border-bottom: 1px solid var(--rule); }
+.chartControls button { padding: 9px 0; color: var(--subtle); font-size: 13px; margin-bottom: -1px; border-bottom: 2px solid transparent; }
+.chartControls button:hover, .chartControls button[aria-pressed=true] { color: var(--green); border-color: var(--green); }
+.chartControls button[aria-pressed=true] { font-weight: 600; }
 .readout { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin: 24px 0 28px; font-size: 13px; color: var(--subtle); }
 .readout strong { font-size: 42px; color: var(--ink); }
 .loss { color: #9f3f27; }
@@ -101,12 +104,43 @@
 .tableWrap th, .tableWrap td { padding: 14px 10px; border-bottom: 1px solid var(--rule); }
 .tableWrap th { font-weight: 500; }
 .tableWrap th:first-child { position: sticky; left: 0; text-align: left; background: var(--paper); padding-left: 0; }
+.comparison { margin-bottom: 30px; border-block: 1px solid var(--rule); padding: 22px 0; }
+.compareHeading, .selectors { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.compareHeading { flex-wrap: wrap; }
+.compareHeading h3 { font: 500 28px/1.15 var(--font-cormorant), serif; letter-spacing: -.025em; }
+.selectors { color: var(--subtle); font-size: 13px; }
+.selectors label { display: flex; align-items: center; gap: 8px; }
+.selectors select { border: 1px solid var(--rule); border-radius: 4px; color: var(--ink); background: var(--paper); padding: 10px 6px; font-size: 14px; }
+.selectors svg, .compareRow svg { width: 15px; height: 15px; }
+.compareBody { margin: 16px 0 12px; }
+.compareRow { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr; gap: 6%; align-items: center; padding: 16px 0; text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; }
+.compareRow + .compareRow { border-top: 1px solid var(--rule); }
+.compareRow > :first-child { text-align: left; }
+.compareRow > :last-child { font-weight: 500; }
+.compareRow:first-child, .comparison > p, .compareRow .noChange { color: var(--subtle); font-size: 13px; }
+.compareRow a { display: inline-flex; align-items: center; gap: 3px; justify-content: flex-end; color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+.compareRow small { display: block; font-weight: 400; }
+.track { position: relative; width: 100%; height: 6px; margin-top: 7px; background: #edeae1; border-radius: 1px; }
+.track span { position: absolute; height: 100%; background: #82aa94; border-radius: inherit; }
+.compareRow > :nth-child(3) .track span { background: var(--green); }
+.compareRow .track span[data-negative=true] { background: #b85838; }
+@media (max-width: 760px) {
+  .compareRow { grid-template-columns: 1fr 1fr 1fr; gap: 8px 12px; font-size: 14px; text-align: left; }
+  .compareRow > :first-child { grid-column: 1/-1; font-weight: 500; }
+  .compareRow:first-child > :first-child { display: none; }
+  .compareRow > :last-child { text-align: right; }
+  .compareRow a { justify-content: flex-start; }
+  .compareRow:first-child, .compareRow .noChange { font-size: 12px; }
+  .compareRow svg { display: none; }
+  .selectors { width: 100%; gap: 6px; }
+  .selectors label { display: grid; gap: 3px; flex: 1; min-width: 0; }
+  .selectors select { min-width: 0; width: 100%; }
+  .selectors svg { margin-top: 22px; }
+}
 @media (max-width: 900px) {
   .report { width: min(100% - 32px, 700px); }
   .spread { grid-template-columns: minmax(0,1fr); }
   .summary { border: 0; border-bottom: 1px solid var(--rule); }
-  .chart .switches { align-self: stretch; }
-  .chart .switches button { flex: 1; }
   .plot { min-height: 215px; }
   .tabs { gap: 0; justify-content: space-between; }
   .watch { padding: 20px; }
@@ -125,6 +159,9 @@
   .switches button { padding: 9px 4px; flex: auto; font-size: clamp(11px, 3.1vw, 13px); white-space: nowrap; }
   .summary, .sheet, .chart, .watch { padding: 18px 16px; }
   .summary h2 { font-size: 28px; }
+  .chartControls { gap: 4px 6px; border: 0; }
+  .chartControls button { font-size: 12px; padding: 9px 10px; border: 1px solid var(--rule); border-radius: 4px; }
+  .chartControls button[aria-pressed=true] { border-color: var(--green); background: #e2eade; }
   .summary dl div { padding: 10px 0; }
   .summary dt, .watch p + p { font-size: 14px; }
   .summary dd { font-size: 17px; }
@@ -137,11 +174,16 @@
   .year, .gridline span { font-size: clamp(9px, 2.55vw, 11px); }
   .gridline span { right: calc(100% + 5px); }
   .chartFoot { font-size: 11px; gap: 6px; }
+  .chartFoot span { width: 100%; }
+  .chartFoot a { min-height: 32px; font-size: 12px; }
   .date label { width: 100%; }
   .date input { flex: 1; font-size: 16px; }
   .tableWrap { font-size: 12px; }
 }
 @media (max-width: 345px) {
+  .selectors svg { display: none; }
+  .selectors select { font-size: 13px; }
+  .compareRow { gap: 8px; font-size: 13px; }
   .search { font-size: 12px; }
   .follow form > button { padding-inline: 10px; }
 }

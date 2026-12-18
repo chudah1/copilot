@@ -428,6 +428,7 @@ def _annual_history(data: dict, cik: str, cutoff: date) -> list[dict]:
     observations = _facts(data, REVENUE_TAGS, cutoff, annual=True)
     income = _facts(data, ("NetIncomeLoss", "ProfitLoss"), cutoff, annual=True)
     cash = _facts(data, ("NetCashProvidedByUsedInOperatingActivities",), cutoff, annual=True)
+    operating = _facts(data, ("OperatingIncomeLoss",), cutoff, annual=True)
     by_end: dict[date, list[Fact]] = {}
     for observation in observations:
         by_end.setdefault(observation.end, []).append(observation)
@@ -438,12 +439,23 @@ def _annual_history(data: dict, cik: str, cutoff: date) -> list[dict]:
             continue
         # Display comparable concept and full fiscal-year durations. The
         # cutoff applies to every historical observation, including amendments.
-        def matching(rows: list[Fact], tags: tuple[str, ...]) -> float | None:
-            fact = _pick([row for row in rows if row.accession == revenue.accession and row.start == revenue.start and row.end == revenue.end], tags)
-            return fact.value if fact else None
-        history.append({"period_end": revenue.end, "revenue": revenue.value, "revenue_label": "Net revenue" if revenue.tag == "RevenuesNetOfInterestExpense" else "Revenue", "source": _source(cik, revenue),
-                        "net_income": matching(income, ("NetIncomeLoss", "ProfitLoss")),
-                        "operating_cash_flow": matching(cash, ("NetCashProvidedByUsedInOperatingActivities",))})
+        def matching(rows: list[Fact], tags: tuple[str, ...]) -> Fact | None:
+            return _pick([row for row in rows if row.accession == revenue.accession and row.start == revenue.start and row.end == revenue.end], tags)
+
+        profit = matching(income, ("NetIncomeLoss", "ProfitLoss"))
+        cash_flow = matching(cash, ("NetCashProvidedByUsedInOperatingActivities",))
+        operating_income = matching(operating, ("OperatingIncomeLoss",))
+        bank = revenue.tag == "RevenuesNetOfInterestExpense"
+        history.append({
+            "period_start": revenue.start, "period_end": revenue.end,
+            "revenue": revenue.value, "revenue_label": "Net revenue" if bank else "Revenue",
+            "revenue_tag": revenue.tag, "source": _source(cik, revenue),
+            "net_income": profit.value if profit else None,
+            "net_income_tag": profit.tag if profit else None,
+            "operating_cash_flow": cash_flow.value if cash_flow else None,
+            "operating_margin": 100 * operating_income.value / revenue.value
+            if not bank and operating_income and revenue.value > 0 else None,
+        })
     return history
 
 

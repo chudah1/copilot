@@ -65,6 +65,30 @@ def metric(result, name):
     return next(item for item in result["metrics"] if item["key"] == name)
 
 
+def test_history_keeps_definitions_and_uses_only_same_filing_operating_profit():
+    payload = facts_payload()
+    before = build_company_research("EXM", "1", payload, date(2025, 3, 1))["history"][-1]
+    assert before["period_start"] == date(2024, 1, 1)
+    assert before["operating_margin"] == 25
+    assert before["net_income_tag"] == "NetIncomeLoss"
+    assert before["revenue_tag"] == "RevenueFromContractWithCustomerExcludingAssessedTax"
+    amended = build_company_research("EXM", "1", payload, date(2025, 6, 1))["history"][-1]
+    assert amended["revenue"] == 135
+    assert amended["operating_margin"] is None
+    assert amended["net_income_tag"] is None
+
+
+def test_history_does_not_infer_operating_margin_for_banks_or_zero_sales():
+    payload = facts_payload(restatement=False)
+    facts = payload["facts"]["us-gaap"]
+    facts["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]["USD"] = [annual(0)]
+    assert build_company_research("EXM", "1", payload, date(2025, 3, 1))["history"][0]["operating_margin"] is None
+    facts["RevenuesNetOfInterestExpense"] = {"units": {"USD": [annual(80)]}}
+    bank = build_company_research("EXM", "1", payload, date(2025, 3, 1))["history"][0]
+    assert bank["revenue_label"] == "Net revenue"
+    assert bank["operating_margin"] is None
+
+
 def test_annual_fundamentals_use_only_available_comparable_facts():
     report = build_company_research("EXM", "1", facts_payload(), date(2025, 3, 1))
     assert report["period_end"] == date(2024, 12, 31)

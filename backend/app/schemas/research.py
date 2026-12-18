@@ -67,12 +67,16 @@ class FinancialMetric(BaseModel):
 
 
 class FinancialHistoryPoint(BaseModel):
+    period_start: date
     period_end: date
     revenue: float
+    revenue_tag: str
     revenue_label: str = "Revenue"
     source: FinancialSource
     net_income: float | None = None
+    net_income_tag: str | None = None
     operating_cash_flow: float | None = None
+    operating_margin: float | None = None
 
 
 class CompanyProfile(BaseModel):
