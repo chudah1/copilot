@@ -1487,6 +1487,24 @@ def _yfinance_earnings_dates_sync(ticker: str) -> list[dict[str, Any]]:
         return []
 
 
+async def company_description(ticker: str) -> str | None:
+    """Optional, current-only business context for a matched SEC issuer."""
+    symbol = ticker.removesuffix("_US_EQ").replace(".", "-")
+    key = f"business:{symbol}"
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached or None
+    description = ""
+    try:
+        info = await asyncio.wait_for(asyncio.to_thread(_yfinance_info_sync, symbol), timeout=2)
+        if info.get("symbol", "").upper() == symbol:
+            description = " ".join((info.get("longBusinessSummary") or "").split())
+    except Exception:
+        logger.debug("No business description for %s", symbol, exc_info=True)
+    _cache.set(key, description, _CACHE_TTL_LONG if description else 900)
+    return description or None
+
+
 async def _fetch_yfinance_overview(ticker: str) -> dict[str, str] | None:
     try:
         info = await asyncio.to_thread(_yfinance_info_sync, ticker)

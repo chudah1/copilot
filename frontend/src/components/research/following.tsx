@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Check, ChevronDown, Plus, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
@@ -159,17 +160,29 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
       You already follow {ticker}. We kept your original questions. <a className="underline" href="#research-questions">Review your new selection</a>
     </p>}
     {historical ? <p className="text-sm" role="status">Following {ticker}. <Link className="underline" href="/research">See the latest figures in Following</Link></p>
-      : <FollowCard row={row} inline />}
+      : <>
+        <Button variant="outline" size="lg" popoverTarget="following-details">
+          <Check /> Following {ticker} <ChevronDown />
+        </Button>
+        <div popover="auto" id="following-details" className="fixed inset-0 m-auto max-h-[80dvh] w-[min(32rem,92vw)] overflow-auto border border-border bg-card shadow-xl backdrop:bg-black/25">
+          <div className="flex items-center justify-between py-1 pl-4 pr-2">
+            <h2 className="font-display text-2xl italic">Your questions</h2>
+            <Button variant="ghost" size="icon" aria-label="Close" popoverTarget="following-details" popoverTargetAction="hide"><X /></Button>
+          </div>
+          <FollowCard row={row} inline />
+        </div>
+        {changedFigures(row).length > 0 && <button popoverTarget="following-details" className="block text-sm text-primary underline">Review changes</button>}
+      </>}
   </div>;
   if (!defaults.length && !intent && !questions.length) return null;
   return <form id="follow-research" className="space-y-2" onSubmit={event => {
     event.preventDefault();
     if (!busy && !isLoading) void follow((intent && pendingFollow(ticker, intent)) || (questions.length ? questions : defaults));
   }}>
-    <div className="flex flex-wrap items-center gap-3">
-      <Button type="submit" size="lg" loading={busy} disabled={isLoading || questions.some(q => !q.question.trim())}>Follow {ticker}</Button>
-      <span className="text-sm text-muted-foreground">{questions.length ? `Track your ${questions.length} selected figure${questions.length === 1 ? "" : "s"}.` : "Track new financial results. No shares needed."}</span>
-    </div>
+    <Button type="submit" size="lg" className="h-11 px-4" loading={busy} disabled={isLoading || questions.some(q => !q.question.trim())}>
+      {!busy && <Plus />} Follow {ticker}
+    </Button>
+    <p className="text-xs text-muted-foreground">{questions.length ? `Track ${questions.length} selected figure${questions.length === 1 ? "" : "s"}.` : "Track new filings."}</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }

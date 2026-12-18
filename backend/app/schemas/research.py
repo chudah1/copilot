@@ -77,6 +77,7 @@ class FinancialHistoryPoint(BaseModel):
 
 class CompanyProfile(BaseModel):
     name: str
+    description: str | None = None
     industry: str | None = None
     exchange: str | None = None
     fiscal_year_end: str | None = None

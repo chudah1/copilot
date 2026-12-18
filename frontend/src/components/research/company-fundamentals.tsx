@@ -1,9 +1,13 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
-import { ArrowUpRight, CalendarDays } from "lucide-react";
+import { ArrowRight, ArrowUpRight, CalendarDays, Search } from "lucide-react";
+import Link from "next/link";
+import type { AnnualResult } from "@/lib/annual-trends";
+import { AnnualTrends, HistoryTable, dateLabel } from "./annual-trends";
+import styles from "./report.module.css";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
@@ -37,18 +41,60 @@ interface ResearchSnapshot {
   currency: "USD";
   period?: ResearchPeriod;
   metrics: FinancialMetric[];
-  history?: Array<{ period_end: string; revenue: number; revenue_label?: string; source: FinancialSource; net_income: number | null; operating_cash_flow: number | null }>;
+  history?: AnnualResult[];
 }
 
-type CompanyProfile = { name: string; industry: string | null; exchange: string | null; fiscal_year_end: string | null; filings_url: string };
+type CompanyProfile = { name: string; description?: string | null; industry: string | null; exchange: string | null; fiscal_year_end: string | null; filings_url: string };
 const PERIODS: { key: ResearchPeriod; label: string }[] = [
   { key: "quarterly", label: "Quarter" },
   { key: "ttm", label: "Last 12 months" },
   { key: "annual", label: "Financial year" },
 ];
 
-function dateLabel(value: string) {
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
+
+const sections = ["Overview", "Financials", "Valuation", "Risks", "History"];
+
+function subscribeSection(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
+function useReportSection() {
+  const params = useSearchParams();
+  const hash = useSyncExternalStore(subscribeSection, () => window.location.hash.slice(1), () => "");
+  if (hash === "research-questions") return "financials";
+  if (sections.some(section => section.toLowerCase() === hash)) return hash;
+  if (params.get("resume") === "1") return "risks";
+  if (params.get("edit_questions") === "1") return "financials";
+  return "overview";
+}
+
+function BusinessDescription({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const sentenceEnd = text.search(/(?<=.{45})[.!?](?=\s|$)/);
+  const cut = sentenceEnd > 0 && sentenceEnd < 225 ? sentenceEnd + 1 : text.lastIndexOf(" ", 200);
+  const short = cut > 0 && cut < text.length - 20 && text.length > 160;
+  return <p className={styles.description}>
+    {expanded || !short ? text : text.slice(0, cut) + (cut === sentenceEnd + 1 ? "" : "…")}{" "}
+    {short && <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Show less" : "Read more"}
+    </button>}
+    {(!short || expanded) && <span> · Yahoo Finance</span>}
+  </p>;
+}
+
+function watchQuestion(metrics: FinancialMetric[]) {
+  const value = (key: string) => metrics.find(metric => metric.key === key)?.value;
+  const cash = metrics.find(metric => metric.key === "operating_cash_flow");
+  const income = value("net_income");
+  const growth = value("revenue_growth");
+  if (growth != null && growth < 0) return "Why did revenue fall? Look for changes in prices and how much the company sold.";
+  if (income != null && income < 0) return "The company reported a loss. Which costs would need to fall for it to turn a profit?";
+  if (cash?.question.startsWith("How much cash moved")) return "How much has the bank set aside for loans that customers might not repay?";
+  if (cash?.value != null && cash.value < 0) return "Operations used more cash than they brought in. How is the company covering the gap?";
+  if (income != null && cash?.value != null && income > cash.value) return "Profit was higher than cash from operations. Are customers taking longer to pay?";
+  if (growth != null && growth > 0) return "Did revenue grow because the company sold more, raised prices or bought another business?";
+  return "Which customers or products account for most of the company’s revenue?";
 }
 
 function metricContext(metric: FinancialMetric, period: ResearchPeriod) {
@@ -57,17 +103,17 @@ function metricContext(metric: FinancialMetric, period: ResearchPeriod) {
   if (metric.key === "revenue_growth") {
     const comparison = period === "quarterly" ? "the same quarter last year" : period === "ttm" ? "the preceding twelve months" : "the previous year";
     const subject = metric.label === "Net revenue growth" ? "Net revenue" : "Sales";
-    return value === 0 ? `${subject} was unchanged from ${comparison}.` : `${subject} ${value > 0 ? "increased" : "decreased"} by ${Math.abs(value).toFixed(1)}% from ${comparison}.`;
+    return value === 0 ? `${subject} stayed flat compared with ${comparison}.` : `${subject} ${value > 0 ? "rose" : "fell"} ${Math.abs(value).toFixed(1)}% compared with ${comparison}.`;
   }
   if (metric.key === "operating_margin") {
     return value < 0 ? `The company lost about ${Math.abs(value).toFixed(1)} cents from operations for each dollar of sales.` : `About ${value.toFixed(1)} cents per dollar of sales remained as operating profit.`;
   }
   if (metric.key === "operating_cash_flow") {
     if (metric.question.startsWith("How much cash moved")) return metric.definition;
-    return value > 0 ? "The business generated cash from its operations." : value < 0 ? "The business used cash in its operations." : "Operations generated no net cash.";
+    return value > 0 ? "Day-to-day operations brought in more cash than they used." : value < 0 ? "Day-to-day operations used more cash than they brought in." : "Operations generated no net cash.";
   }
   if (metric.key === "net_income") {
-    return value > 0 ? "The company reported a net profit." : value < 0 ? "The company reported a net loss." : "The company reported no net profit or loss.";
+    return value > 0 ? "The company made a profit after expenses and taxes." : value < 0 ? "The company reported a net loss." : "The company broke even.";
   }
   if (metric.key === "current_ratio") {
     return `At period end, the company had ${value.toFixed(2)} dollars in short-term assets for each dollar of short-term liabilities.`;
@@ -110,9 +156,11 @@ function MetricCard({ metric, period, selected, full, toggle }: {
   );
 }
 
-export function CompanyFundamentals({ ticker }: { ticker: string }) {
+type ReportProps = { ticker: string; children: ReactNode };
+
+export function CompanyFundamentals({ ticker, children }: ReportProps) {
   return <Suspense fallback={<p role="status">Loading financial research…</p>}>
-    <DatedFundamentals ticker={ticker} />
+    <DatedFundamentals ticker={ticker}>{children}</DatedFundamentals>
   </Suspense>;
 }
 
@@ -123,7 +171,7 @@ function applyDate(date: string) {
   window.history.replaceState(null, "", url);
 }
 
-function DatedFundamentals({ ticker }: { ticker: string }) {
+function DatedFundamentals({ ticker, children }: ReportProps) {
   const appliedDate = useSearchParams().get("as_of") ?? "";
   const today = new Date().toISOString().slice(0, 10);
   if (appliedDate && (!/^\d{4}-\d{2}-\d{2}$/.test(appliedDate) || appliedDate > today ||
@@ -133,10 +181,19 @@ function DatedFundamentals({ ticker }: { ticker: string }) {
       <Button variant="outline" onClick={() => applyDate("")}>View latest filings</Button>
     </div>;
   }
-  return <FinancialReport ticker={ticker} appliedDate={appliedDate} today={today} />;
+  return <FinancialReport ticker={ticker} appliedDate={appliedDate} today={today}>{children}</FinancialReport>;
 }
 
-function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appliedDate: string; today: string }) {
+function FinancialReport({ ticker, appliedDate, today, children }: ReportProps & { appliedDate: string; today: string }) {
+  const section = useReportSection();
+  // The draft form may not have mounted when the browser first follows the hash.
+  useEffect(() => {
+    if (section === "financials" && window.location.hash === "#research-questions") {
+      document.getElementById("research-questions")?.scrollIntoView();
+    }
+  }, [section]);
+  const [valuationDate, setValuationDate] = useState<string | null>(null);
+  if (section === "valuation" && valuationDate !== appliedDate) setValuationDate(appliedDate);
   const router = useRouter();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [questions, setQuestions] = useState<ResearchQuestion[]>([]);
@@ -152,7 +209,6 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
     router.push(auth ? `/${auth}?${new URLSearchParams({ next })}` : next);
   }
   const [period, setPeriod] = useState<ResearchPeriod>("ttm");
-  const [selectedDate, setSelectedDate] = useState(appliedDate);
   const editingQuestions = useSearchParams().get("edit_questions") === "1";
   useEffect(() => {
     if (!editingQuestions) return;
@@ -189,80 +245,102 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
     }).slice(0, 3) : [];
   const periodLabel = reportedPeriod === "quarterly" ? "Quarter ended" : reportedPeriod === "ttm" ? "12 months ended" : "FY ended";
   const history = data?.history ?? [];
-  const historyScale = Math.max(1, ...history.map((point) => Math.abs(point.revenue)));
-
-  return (
-    <section className="product-panel overflow-hidden" aria-label="Company financial research">
-      <div className="border-b border-border/70 p-5 sm:p-6">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Company fundamentals</p>
-            <h2 className="mt-2 font-display text-[1.8rem] italic leading-tight text-foreground sm:text-[2.1rem]">{data?.company_name ?? ticker}</h2>
-            {!historical && profile && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {profile.industry && <span>{profile.industry}</span>}
-              {profile.exchange && <span>{profile.exchange}</span>}
-              <a href={profile.filings_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline underline-offset-2">Company filings <ArrowUpRight className="size-3" /></a>
-            </div>}
-          </div>
-          <form className="space-y-2 sm:min-w-52" onSubmit={(event) => { event.preventDefault(); applyDate(selectedDate); }}>
-            <label htmlFor="research-date" className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-              <CalendarDays className="size-3.5" /> Research as of
-              <InfoTip label="Research as of">Choose a past date to see only financial statements filed by the end of that day. This is historical information, not a prediction or backtest.</InfoTip>
-            </label>
-            <div className="flex flex-wrap gap-2">
-              <input id="research-date" aria-label="Research date" type="date" max={today} value={selectedDate || today} onChange={(event) => setSelectedDate(event.target.value)} className="min-w-0 flex-1 border border-border bg-background px-2.5 py-2 font-sans text-sm text-foreground" />
-              <Button type="submit" variant="outline" disabled={!selectedDate || selectedDate === appliedDate || selectedDate > today}>View</Button>
-            </div>
-            {appliedDate && <button type="button" onClick={() => { setSelectedDate(""); applyDate(""); }} className="text-xs text-primary underline underline-offset-2">Back to latest filings</button>}
-          </form>
-        </div>
-        {data?.status === "available" && !error && <div className="mt-4 space-y-2">
-          <p className="text-xs text-muted-foreground">{periodLabel} {data.period_end && dateLabel(data.period_end)} · As of {dateLabel(data.as_of)}</p>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {["revenue", "revenue_growth", "net_income", "operating_cash_flow"].map(key => {
-              const metric = data.metrics.find(m => m.key === key);
-              return metric && <div key={key} className="border-l-2 border-primary/40 pl-3">
-                <p className="text-xs text-muted-foreground">{metric.label}</p>
-                <p className="text-lg tabular-nums">{metricValue(metric)}</p>
-              </div>;
-            })}
-          </div>
-          <p className="text-sm leading-relaxed">{data.metrics.filter(m => m.value !== null &&
-            (m.key === "revenue_growth" || (m.key === "net_income" && m.value < 0) ||
-              (m.key === "operating_cash_flow" && m.value < 0 && !m.question.startsWith("How much cash moved"))))
-            .map(m => metricContext(m, reportedPeriod)).join(" ")}</p>
-        </div>}
-        <div id="follow-company" className="mt-4 scroll-mt-28">
-          <FollowCompany ticker={ticker} defaults={defaults} historical={historical}
-            questions={questions} restoreQuestions={setQuestions} />
-        </div>
-        <div className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="Financial period">
-          {PERIODS.map((option) => <button key={option.key} type="button" aria-pressed={period === option.key} onClick={() => setPeriod(option.key)} className={`border px-3 py-2 text-xs transition-colors ${period === option.key ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground hover:text-foreground"}`}>{option.label}</button>)}
-          <InfoTip label="Financial period">A quarter covers three months. Last 12 months covers a full year ending at the latest reported quarter. The financial year is the full year in the annual report. Balance sheet values always come from period end.</InfoTip>
-        </div>
-      </div>
-
-      <div className="space-y-4 p-5 sm:p-6" aria-live="polite">
+  const financials = section === "financials";
+  const overview = section === "overview";
+  const available = data?.status === "available" && !error;
+  const name = profile?.name || data?.company_name || ticker;
+  const status = <>
         {isLoading && <div className="space-y-3" role="status"><p className="text-sm text-muted-foreground">Reading financial filings…</p><div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{[1, 2, 3].map((item) => <div key={item} className="h-28 animate-pulse border border-border/60 bg-muted/40" />)}</div></div>}
         {error && <div className="border border-border p-4"><p className="text-sm text-foreground">We couldn&apos;t load the financial filings.</p><p className="mt-1 text-xs text-muted-foreground">The data source may be temporarily unavailable.</p><Button variant="outline" className="mt-3" onClick={() => void mutate()}>Try again</Button></div>}
         {data?.status === "unsupported" && !error && (
-          <p className="text-sm leading-relaxed text-muted-foreground">Financial research is currently available for companies we can match to US SEC filings. We don&apos;t have coverage for this ticker yet. You can still use the risk check below.</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">Financial research is currently available for companies we can match to US SEC filings. We don&apos;t have coverage for this ticker yet. <a className="underline" href="#risks">Open the risk check</a>.</p>
         )}
         {data?.status === "unavailable" && !error && (
-          <div className="space-y-3"><p className="text-sm leading-relaxed text-muted-foreground">No complete comparable {period === "ttm" ? "four-quarter period" : period === "quarterly" ? "quarter" : "financial year"} was available by {dateLabel(data.as_of)}. We won&apos;t substitute figures from another period.</p>
+          <div className="space-y-3"><p className="text-sm leading-relaxed text-muted-foreground">No complete comparable {period === "ttm" ? "four-quarter period" : period === "quarterly" ? "quarter" : "financial year"} was available by {dateLabel(data.as_of)}. </p>
             {period !== "annual" && <Button variant="outline" onClick={() => setPeriod("annual")}>View financial year instead</Button>}
           </div>
         )}
-        {data?.status === "available" && !error && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-2 border border-border/60 bg-muted/30 px-3.5 py-3">
-              <p className="text-sm text-foreground">
-                {historical ? `Known by ${dateLabel(data.as_of)}` : "Latest available"} · {periodLabel} {data.period_end && dateLabel(data.period_end)}
-              </p>
-              {data.source_url && data.filed_at && <a href={data.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs text-primary underline underline-offset-2">Filed {dateLabel(data.filed_at)} <ArrowUpRight className="size-3.5" /></a>}
+
+  </>;
+
+  return (
+    <section className={styles.report} aria-label="Company financial research">
+      {sections.map(item => <span className="absolute scroll-mt-32" key={item} id={item.toLowerCase()} />)}
+      <header className={styles.heading}>
+        <Link href="/research" className={styles.search}><Search className="size-3.5" /> Search companies</Link>
+        <div className={styles.identity}>
+          <p className={styles.eyebrow}>{ticker}{!historical && profile?.exchange && " · " + profile.exchange}</p>
+          <h1>{name}</h1>
+          {!historical && profile && <div className={styles.meta}>
+            {profile.industry && <span>{profile.industry}</span>}
+            <a href={profile.filings_url} target="_blank" rel="noreferrer">SEC filings <ArrowUpRight /></a>
+          </div>}
+          {overview && !historical && profile?.description && <BusinessDescription text={profile.description} />}
+        </div>
+        <div className={styles.follow} id="follow-company">
+          <FollowCompany ticker={ticker} defaults={defaults} historical={historical}
+            questions={questions} restoreQuestions={setQuestions} />
+          {questions.length > 0 && <a className="mt-2 inline-block text-xs underline" href="#research-questions">Review questions ({questions.length})</a>}
+        </div>
+      </header>
+      <nav className={styles.tabs} aria-label="Company research">
+        {sections.map(item => <a key={item} href={"#" + item.toLowerCase()}
+          aria-current={section === item.toLowerCase() ? "page" : undefined}>{item}</a>)}
+      </nav>
+      {appliedDate && <div className={styles.notice}>
+        <span>Only filings available by <strong>{dateLabel(appliedDate)}</strong> · Company names and tickers are current.</span>
+        <button onClick={() => applyDate("")}>Back to latest filings</button>
+      </div>}
+
+      {(overview || financials) && <>
+        <div className={styles.period}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {available && <span>{periodLabel} {data.period_end && dateLabel(data.period_end)}</span>}
+            {available && data.source_url && data.filed_at && <a href={data.source_url} target="_blank" rel="noreferrer">
+              Filed {dateLabel(data.filed_at)} <ArrowUpRight /></a>}
+          </div>
+          <div className="flex items-center gap-2">
+            <div role="group" className={styles.switches} aria-label="Financial period">
+              {PERIODS.map(option => <button key={option.key} aria-pressed={period === option.key} onClick={() => setPeriod(option.key)}>{option.label}</button>)}
             </div>
-            {historical && <p className="text-xs leading-relaxed text-muted-foreground">Only filings published by the selected date are shown. Later results and stock performance are excluded from this snapshot. The company name and ticker identify the company today.</p>}
-            <p className="text-sm text-muted-foreground">Choose up to three figures to follow. You can edit the questions below.</p>
+            <InfoTip label="Financial period">A quarter covers three months. Last 12 months ends at the latest reported quarter. Financial year uses the annual report. The trend chart always shows full financial years.</InfoTip>
+          </div>
+        </div>
+        <div aria-live="polite">{status}</div>
+      </>}
+
+      {overview && available && <>
+        <div className={styles.spread}>
+          <div className={styles.summary}>
+            <h2>Business at a glance</h2>
+            <dl>
+              {["revenue", "revenue_growth", "net_income", "operating_cash_flow"].map(key => {
+                const metric = data.metrics.find(item => item.key === key);
+                if (!metric) return null;
+                return <div key={key}>
+                  <dt>{metric.label}<InfoTip label={metric.label}>{metric.definition}</InfoTip></dt>
+                  <dd className={metric.value !== null && metric.value < 0 ? styles.loss : ""}>
+                    {metric.value === null ? "—" : metricValue(metric)}
+                  </dd>
+                  {key !== "revenue" && <dd>{metricContext(metric, reportedPeriod)}</dd>}
+                </div>;
+              })}
+            </dl>
+            <a className={styles.more} href="#financials">See all financials <ArrowRight /></a>
+          </div>
+          {history.length > 0 ? <AnnualTrends key={appliedDate} history={history} /> :
+            <div className={styles.chart}><h2>Annual trends</h2><p className="mt-3 text-sm">No annual figures are available for this date.</p></div>}
+        </div>
+        <div className={styles.watch}>
+          <div><p className={styles.eyebrow}>What to look into</p><p>{watchQuestion(data.metrics)}</p></div>
+          <a href={historical ? "#history" : "#risks"}>{historical ? "See past results" : "Check risks"} <ArrowRight /></a>
+        </div>
+        <p className={styles.sources}>Source: SEC filings. Figures in US dollars. Annual trends use full financial years.</p>
+      </>}
+
+      {financials && <div className="space-y-5">
+        {available && (<>
+            <p className="text-sm text-muted-foreground">Choose up to three figures to follow. You can edit each question before saving.</p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{data.metrics.map(metric => {
               const id = questionId({ key: metric.key, period: reportedPeriod, as_of: data.as_of });
               const selected = questions.some(q => questionId(q) === id);
@@ -300,24 +378,32 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
           </div>
           {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
         </section>}
-        {!error && history.length > 0 && <section className="border-t border-border/70 pt-5" aria-label="Annual financial history">
-          <h3 className="font-display text-[1.5rem] italic">Annual financial history</h3>
-          <p className="mt-1 text-xs text-muted-foreground">Revenue over time, with profit and operating cash flow where available. All filings were available by the selected date. Reporting definitions can change across years.</p>
-          <div className="mt-4 space-y-3">
-            {history.map((point) => <div key={point.period_end} className="grid grid-cols-[5rem_minmax(0,1fr)] items-center gap-3">
-              <a href={point.source.url} target="_blank" rel="noreferrer" title={`Filed ${dateLabel(point.source.filed_at)}`} className="text-xs text-primary underline underline-offset-2">{dateLabel(point.period_end)}</a>
-              <div>
-                <div className="flex items-center justify-between gap-2 text-xs"><span>{point.revenue_label ?? "Revenue"}</span><span className="tabular-nums">{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(point.revenue)}</span></div>
-                <div className="mt-1 h-2 bg-muted/60"><div className="h-2 bg-primary/65" style={{ width: `${Math.abs(point.revenue) / historyScale * 100}%` }} /></div>
-                <p className="mt-1.5 text-[11px] text-muted-foreground">Profit {point.net_income === null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(point.net_income)} · Operating cash {point.operating_cash_flow === null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(point.operating_cash_flow)}</p>
-              </div>
-            </div>)}
-          </div>
-        </section>}
-      </div>
-      <div id="valuation" className="scroll-mt-24">
-        {data?.status !== "unsupported" ? <CompanyValuation key={ticker} ticker={ticker} cutoff={appliedDate} /> : <p className="p-5 text-sm">Valuation isn’t available for this company.</p>}
-      </div>
+
+      </div>}
+      {section === "history" && <div className={styles.sheet}>
+        <h2>Financial history</h2>
+        <p className="mt-2 text-sm text-muted-foreground">Pick a date to see what the company had reported by then. The date applies across the report.</p>
+        <form className={styles.date} key={appliedDate} onSubmit={event => {
+          event.preventDefault();
+          applyDate(String(new FormData(event.currentTarget).get("date")));
+        }}>
+          <label htmlFor="research-date"><CalendarDays className="size-4" /> Research as of</label>
+          <input id="research-date" name="date" type="date" required max={today} defaultValue={appliedDate || today} />
+          <Button type="submit" variant="outline">View</Button>
+          {appliedDate && <a href="#overview">View overview <ArrowRight /></a>}
+        </form>
+        {error || isLoading || data?.status === "unsupported" ? status : <HistoryTable history={history} />}
+        <p className="mt-4 text-xs text-muted-foreground">A dash means the figure wasn’t available. Reporting definitions can change across years.</p>
+      </div>}
+      {valuationDate === appliedDate && <div hidden={section !== "valuation"} className="product-panel">
+        {data?.status === "unsupported" ? <p className="p-5 text-sm">Valuation isn’t available for this company.</p>
+          : <CompanyValuation key={appliedDate} ticker={ticker} cutoff={appliedDate} />}
+      </div>}
+      {section === "risks" && (historical ? <div className={styles.sheet}>
+        <h2>Risk checks use current information</h2>
+        <p className="my-4 text-sm">Return to the latest filings to run a risk check for {ticker}.</p>
+        <Button onClick={() => applyDate("")}>Use latest filings</Button>
+      </div> : children)}
     </section>
   );
 }

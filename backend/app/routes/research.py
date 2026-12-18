@@ -21,7 +21,7 @@ from app.config import settings
 from app.limiter import limiter
 from app.schemas.thesis import StressTestRequest, StressTestResponse
 from app.services.stress_test import run_stress_test
-from app.services.market_data import fetch_company_data, detect_native_currency
+from app.services.market_data import company_description, fetch_company_data, detect_native_currency
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 logger = logging.getLogger(__name__)
@@ -129,7 +129,10 @@ async def company_profile(request: Request, ticker: str):
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,19}", symbol):
         raise HTTPException(400, "Invalid ticker")
     try:
-        return await get_company_profile(symbol)
+        profile = await get_company_profile(symbol)
+        if not profile:
+            return None
+        return {**profile, "description": await company_description(symbol)}
     except Exception:
         logger.exception("Company profile unavailable for %s", symbol)
         raise HTTPException(503, "Company profile temporarily unavailable.") from None

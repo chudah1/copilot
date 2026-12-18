@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
-import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { AlertTriangle, Eye, Shield, TrendingDown, ArrowRight, CheckCircle } from "lucide-react";
 import { api } from "@/lib/api";
@@ -128,21 +127,7 @@ export default function ResearchPage() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-84px)] px-4 py-5 sm:px-8 sm:py-8">
-      <div className="mx-auto max-w-4xl space-y-5">
-
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-display text-4xl italic">{ticker}</h1>
-          <nav className="flex flex-wrap gap-4 text-sm text-primary">
-            <a href="#valuation" className="underline underline-offset-4">Valuation</a>
-            <a href="#risks" className="underline underline-offset-4">Risk check</a>
-            <Link href="/research" className="underline underline-offset-4">Search again</Link>
-          </nav>
-        </header>
-
-      <CompanyFundamentals key={ticker} ticker={ticker} />
-
-      <div id="risks" className="scroll-mt-24" />
+    <CompanyFundamentals key={ticker} ticker={ticker}>
       {showGate && !isAuthenticated && <GatePage
         onLogin={() => continueThroughAuth("/login")}
         onRegister={() => continueThroughAuth("/register")}
@@ -162,18 +147,18 @@ export default function ResearchPage() {
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_17rem]">
               <div className="space-y-4">
                 <div>
-                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Dig deeper · Risk check</p>
+                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Risk check</p>
                   <h2 className="mt-2 font-display text-[1.7rem] italic leading-tight">What could go wrong?</h2>
-                  <p className="mt-2 text-sm text-muted-foreground">Explore business risks and questions to investigate before making your own decision. This check uses current information, even if you selected an earlier financial snapshot above.</p>
+                  <p className="mt-2 text-sm text-muted-foreground">Look for business risks using current information. Add your reason to check what might change your mind.</p>
                 </div>
                 <div>
                   <label className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground block mb-2">
-                    Why you are considering it{" "}
+                    Your reason{" "}
                     <span className="normal-case tracking-normal opacity-60">(optional)</span>
                   </label>
                   <textarea
                     className="w-full min-h-[140px] border border-border bg-card px-3 py-2.5 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30 resize-none"
-                    placeholder={`Why buy ${ticker}? What has to go right?`}
+                    placeholder={`What makes ${ticker} interesting to you?`}
                     value={draftThesis}
                     onChange={(e) => setDraftThesis(e.target.value)}
                   />
@@ -205,7 +190,7 @@ export default function ResearchPage() {
               <aside className="space-y-3">
                 <div className="border border-border/60 bg-background/70 p-4">
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    Better with
+                    What to include
                   </p>
                   <ul className="mt-3 space-y-2">
                     {[
@@ -487,8 +472,7 @@ export default function ResearchPage() {
           </motion.div>
         )}
       </AnimatePresence>
-      </div>
-    </div>
+    </CompanyFundamentals>
   );
 }
 
