@@ -21,7 +21,7 @@ function PenKeepMark() {
   );
 }
 
-export function renderSocialCard() {
+export function renderSocialCard(story?: { company: string; title: string; intro: string }) {
   return new ImageResponse(
     (
       <div
@@ -50,7 +50,7 @@ export function renderSocialCard() {
                 textTransform: "uppercase",
               }}
             >
-              Decision memory for investors
+              {story ? "Business stories" : "Decision memory for investors"}
             </span>
           </div>
         </div>
@@ -65,7 +65,7 @@ export function renderSocialCard() {
               letterSpacing: "-0.045em",
             }}
           >
-            Your broker records the trade.
+            {story?.company ?? "Your broker records the trade."}
           </div>
           <div
             style={{
@@ -78,7 +78,7 @@ export function renderSocialCard() {
               letterSpacing: "-0.045em",
             }}
           >
-            penKeep remembers the decision.
+            {story?.title ?? "penKeep remembers the decision."}
           </div>
           <div
             style={{
@@ -90,7 +90,7 @@ export function renderSocialCard() {
               lineHeight: 1.4,
             }}
           >
-            Write down why you bought. See those notes again when something important changes.
+            {story?.intro ?? "Write down why you bought. See those notes again when something important changes."}
           </div>
         </div>
 
@@ -106,7 +106,7 @@ export function renderSocialCard() {
           }}
         >
           <span style={{ color: "#1E5C3A", fontWeight: 700 }}>penkeep.io</span>
-          <span>Private · read-only tracking · not financial advice</span>
+          <span>{story ? "2025 annual report" : "Private · read-only tracking · not financial advice"}</span>
         </div>
       </div>
     ),

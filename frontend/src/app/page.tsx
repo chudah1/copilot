@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, Plus } from "lucide-react";
 import { InfoTip } from "@/components/ui/info-tip";
+import { StoryShelf } from "@/components/stories/story-list";
 import { MarketingNav } from "./_mkt/nav";
 import { MarketingFooter } from "./_mkt/footer";
 import { StressTestSearch } from "./_mkt/stress-test-search";
@@ -33,6 +34,7 @@ export default function LandingPage() {
           </div>
         </section>
 
+        <StoryShelf />
         <section id="how-it-works" className={styles.section}>
           <ExampleReport />
         </section>

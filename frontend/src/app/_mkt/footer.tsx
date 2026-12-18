@@ -18,6 +18,7 @@ export function MarketingFooter() {
       links: [
         { label: REGISTRATION_OPEN ? "Create account" : "Join waitlist", href: "/register" },
         { label: "Research a company", href: "/research" },
+        { label: "Business stories", href: "/stories" },
         { label: "Sign in", href: "/login" },
       ],
     },
@@ -64,7 +65,7 @@ export function MarketingFooter() {
                 fontWeight: 500,
               }}
             >
-              Read the story
+              Why we built penKeep
             </Link>
             <Link
               href="/security"

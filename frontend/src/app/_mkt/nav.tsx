@@ -17,7 +17,7 @@ const links = [
   { href: "/#how-it-works", label: "How it works" },
   { href: "/research", label: "Research" },
   { href: "/pricing", label: "Pricing" },
-  { href: "/blog", label: "Blog" },
+  { href: "/stories", label: "Stories" },
   { href: "/faq", label: "FAQ" },
   { href: "/security", label: "Security" },
 ];
@@ -30,7 +30,7 @@ export function MarketingNav({ active }: MarketingNavProps) {
   const signedIn = !isLoading && isAuthenticated;
   const navLinks = links.map(({ href, label }) => (
     <Link key={href} href={href} onClick={() => setMobileOpen(false)}
-      aria-current={pathname === href || (active && href === "/" + active) ? "page" : undefined}
+      aria-current={pathname === href || pathname.startsWith(href + "/") || (active && href === "/" + active) ? "page" : undefined}
       className="py-3 text-[#474b42] hover:text-[#174e37] hover:underline aria-[current=page]:underline underline-offset-4">{label}</Link>
   ));
 

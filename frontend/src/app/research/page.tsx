@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { FollowingList, useFollowing } from "@/components/research/following";
+import { StoryShelf } from "@/components/stories/story-list";
 import { startResearch } from "@/lib/research-timing";
 import { StressTestSearch } from "../_mkt/stress-test-search";
 import styles from "./research.module.css";
@@ -20,5 +21,6 @@ export default function ResearchLandingPage() {
       <StressTestSearch showExamples={!returning} />
     </header>
     <FollowingList full />
+    <StoryShelf />
   </div>;
 }
