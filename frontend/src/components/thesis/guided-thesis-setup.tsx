@@ -97,7 +97,7 @@ function SetupProgress({ step }: { step: number }) {
     <div className="border-y border-border/70 bg-background/75">
       <div className="flex items-center justify-between py-4 sm:hidden">
         <div>
-          <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Step {step + 1} of {STEPS.length}
           </p>
           <p className="mt-1 font-sans text-sm font-medium text-foreground">{STEPS[step].label}</p>
@@ -124,7 +124,7 @@ function SetupProgress({ step }: { step: number }) {
               >
                 {index < step ? <Check className="h-3 w-3" /> : index + 1}
               </span>
-              <p className={`font-mono text-[9px] uppercase tracking-[0.14em] ${index === step ? "text-primary" : "text-muted-foreground"}`}>
+              <p className={`ui-label ${index === step ? "text-primary" : "text-muted-foreground"}`}>
                 {item.short}
               </p>
             </div>
@@ -151,7 +151,7 @@ function DraftField({
 }) {
   return (
     <label className="block">
-      <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted-foreground">{label}</span>
+      <span className="ui-label text-muted-foreground">{label}</span>
       <span className="mt-1 block font-sans text-xs text-muted-foreground/75">{prompt}</span>
       <textarea
         value={value}
@@ -316,12 +316,12 @@ export function GuidedThesisSetup({
     <section className="overflow-hidden border border-border/70 bg-background/65">
       <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-7">
         <div>
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Guided setup</p>
+          <p className="ui-label text-primary">Guided setup</p>
           <h2 className="mt-2 type-title text-3xl leading-tight text-foreground">
             Set up how PenKeep watches {ticker}.
           </h2>
         </div>
-        <button type="button" onClick={onCancel} className="self-start font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground sm:self-auto">
+        <button type="button" onClick={onCancel} className="self-start ui-label text-muted-foreground hover:text-foreground sm:self-auto">
           {step >= 2 ? "Finish later" : "Exit setup"}
         </button>
       </div>
@@ -337,7 +337,7 @@ export function GuidedThesisSetup({
 
         {step === 0 && (
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Your words first</p>
+            <p className="ui-label text-primary">Your words first</p>
             <h3 className="mt-3 max-w-2xl type-title text-3xl leading-tight text-foreground sm:text-4xl">
               Explain the investment as you would to a thoughtful friend.
             </h3>
@@ -352,7 +352,7 @@ export function GuidedThesisSetup({
                 <DraftField label="What would change your mind?" prompt="What evidence would make you rethink?" value={draft.what_would_change_my_mind} onChange={(value) => updateDraft("what_would_change_my_mind", value)} />
               </div>
               <label className="block max-w-44">
-                <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted-foreground">Your confidence</span>
+                <span className="ui-label text-muted-foreground">Your confidence</span>
                 <select value={confidence} onChange={(event) => setConfidence(event.target.value as typeof confidence)} className="mt-3 w-full border border-border/80 bg-background px-3 py-2.5 font-sans text-sm text-foreground outline-none focus:border-primary/60">
                   <option value="high">High</option>
                   <option value="medium">Medium</option>
@@ -362,10 +362,10 @@ export function GuidedThesisSetup({
             </div>
 
             <div className="mt-8 flex flex-col gap-3 border-t border-border/60 pt-6 sm:flex-row sm:items-center sm:justify-between">
-              <button type="button" disabled={!draftReady || saving} onClick={() => void saveAndContinue(draft, null)} className="order-2 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground disabled:opacity-40 sm:order-1">
+              <button type="button" disabled={!draftReady || saving} onClick={() => void saveAndContinue(draft, null)} className="order-2 ui-label text-muted-foreground hover:text-foreground disabled:opacity-40 sm:order-1">
                 {saving ? "Saving…" : "Keep my wording"}
               </button>
-              <button type="button" disabled={!draft.why_own_it.trim() || assisting} onClick={() => void requestAssist()} className="order-1 inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground disabled:opacity-40 sm:order-2">
+              <button type="button" disabled={!draft.why_own_it.trim() || assisting} onClick={() => void requestAssist()} className="order-1 inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40 sm:order-2">
                 <Sparkles className="h-3.5 w-3.5" /> {assisting ? "Sharpening…" : "Help me sharpen it"}
               </button>
             </div>
@@ -374,7 +374,7 @@ export function GuidedThesisSetup({
 
         {step === 1 && suggestion && (
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">AI assist · optional</p>
+            <p className="ui-label text-primary">AI assist · optional</p>
             <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">Sharper, but still recognisably yours.</h3>
             <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">
               AI made the business driver and failure conditions more specific. Nothing changes unless you accept it.
@@ -386,16 +386,16 @@ export function GuidedThesisSetup({
                 ["I would rethink if", suggestion.what_would_change_my_mind],
               ].map(([label, body]) => (
                 <div key={label} className="bg-background p-5">
-                  <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground">{label}</p>
+                  <p className="ui-label text-muted-foreground">{label}</p>
                   <p className="mt-3 font-sans text-sm leading-relaxed text-foreground/78">{body}</p>
                 </div>
               ))}
             </div>
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <button type="button" onClick={() => setStep(0)} className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">← Edit my original</button>
+              <button type="button" onClick={() => setStep(0)} className="ui-label text-muted-foreground hover:text-foreground">← Edit my original</button>
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" disabled={saving} onClick={() => void saveAndContinue(draft, null)} className="border border-border bg-background px-4 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-foreground disabled:opacity-40">Keep mine</button>
-                <button type="button" disabled={saving} onClick={() => void saveAndContinue({ why_own_it: suggestion.why_own_it, must_remain_true: suggestion.must_remain_true, what_would_change_my_mind: suggestion.what_would_change_my_mind }, suggestion)} className="bg-primary px-4 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground disabled:opacity-40">{saving ? "Saving…" : "Use this version →"}</button>
+                <button type="button" disabled={saving} onClick={() => void saveAndContinue(draft, null)} className="border border-border bg-background px-4 py-3 ui-label text-foreground disabled:opacity-40">Keep mine</button>
+                <button type="button" disabled={saving} onClick={() => void saveAndContinue({ why_own_it: suggestion.why_own_it, must_remain_true: suggestion.must_remain_true, what_would_change_my_mind: suggestion.what_would_change_my_mind }, suggestion)} className="bg-primary px-4 py-3 ui-label text-primary-foreground disabled:opacity-40">{saving ? "Saving…" : "Use this version →"}</button>
               </div>
             </div>
           </div>
@@ -404,7 +404,7 @@ export function GuidedThesisSetup({
         {step === 2 && (
           <div className="mx-auto max-w-2xl py-6 text-center sm:py-10">
             <span className="mx-auto grid h-12 w-12 place-items-center rounded-full border border-primary/20 bg-emerald-50 text-primary"><Sparkles className="h-5 w-5" /></span>
-            <p className="mt-6 font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Turn the {reasonWord} into checks</p>
+            <p className="mt-6 ui-label text-primary">Turn the {reasonWord} into checks</p>
             <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">PenKeep looks for evidence, not keywords.</h3>
             <p className="mx-auto mt-3 max-w-xl font-sans text-sm leading-relaxed text-foreground/65">
               PenKeep identifies the claims inside your {reasonWord}, then proposes observable checks. You decide which ones represent your thinking.
@@ -414,7 +414,7 @@ export function GuidedThesisSetup({
                 <div key={item} className="flex items-center gap-3 py-4"><span className="grid h-5 w-5 place-items-center rounded-full bg-emerald-700 text-white"><Check className="h-3 w-3" /></span><p className="font-sans text-sm text-foreground/78">{item}</p></div>
               ))}
             </div>
-            <button type="button" disabled={generating} onClick={() => void generateChecks()} className="mt-8 inline-flex items-center gap-2 bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground disabled:opacity-40">
+            <button type="button" disabled={generating} onClick={() => void generateChecks()} className="mt-8 inline-flex items-center gap-2 bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40">
               {generating ? "Generating checks…" : "Generate suggested checks"} {!generating && <ArrowRight className="h-3.5 w-3.5" />}
             </button>
           </div>
@@ -422,7 +422,7 @@ export function GuidedThesisSetup({
 
         {step === 3 && envelope?.decomposition && (
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Choose what deserves attention</p>
+            <p className="ui-label text-primary">Choose what deserves attention</p>
             <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">Keep only checks that could change your mind.</h3>
             <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">More checks do not mean better monitoring. Select the few that represent the reason you actually own {ticker}.</p>
             <div className="mt-8 space-y-8">
@@ -437,7 +437,7 @@ export function GuidedThesisSetup({
                           <div className="flex items-start gap-4">
                             <input type="checkbox" checked={selected} onChange={() => toggleSignal(signal.id)} className="mt-1 h-4 w-4 accent-emerald-800" />
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><p className="font-sans text-sm font-medium text-foreground">{signal.signal_label || signal.signal_type.replaceAll("_", " ")}</p><span className="font-mono text-[8px] uppercase tracking-[0.14em] text-muted-foreground">{entity.entity_name}</span></div>
+                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><p className="font-sans text-sm font-medium text-foreground">{signal.signal_label || signal.signal_type.replaceAll("_", " ")}</p><span className="text-xs text-muted-foreground">{entity.entity_name}</span></div>
                               {signal.rationale && <p className="mt-1 font-sans text-xs leading-relaxed text-muted-foreground">{signal.rationale}</p>}
                             </div>
                           </div>
@@ -450,7 +450,7 @@ export function GuidedThesisSetup({
             </div>
             <div className="sticky bottom-20 mt-6 flex items-center justify-between gap-4 border border-border/70 bg-background/95 p-4 shadow-lg backdrop-blur-sm">
               <p className="font-sans text-xs text-muted-foreground"><span className="font-medium text-foreground">{selectedSignalIds.size}</span> selected</p>
-              <button type="button" disabled={selectedSignalIds.size === 0} onClick={() => setStep(4)} className="bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground disabled:opacity-40">Review setup →</button>
+              <button type="button" disabled={selectedSignalIds.size === 0} onClick={() => setStep(4)} className="bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40">Review setup →</button>
             </div>
           </div>
         )}
@@ -460,14 +460,14 @@ export function GuidedThesisSetup({
             {complete ? (
               <div className="mx-auto max-w-2xl py-10 text-center">
                 <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-700 text-white"><Check className="h-5 w-5" /></span>
-                <p className="mt-6 font-mono text-[10px] uppercase tracking-[0.2em] text-emerald-800">Monitoring is live</p>
+                <p className="mt-6 ui-label text-emerald-800">Monitoring is live</p>
                 <h3 className="mt-3 type-title text-4xl text-foreground">The loop is ready.</h3>
                 <p className="mx-auto mt-3 max-w-lg font-sans text-sm leading-relaxed text-foreground/65">PenKeep is watching {selectedSignalIds.size} check{selectedSignalIds.size === 1 ? "" : "s"}. You will only be asked to decide when evidence meaningfully tests this {reasonWord}.</p>
-                <button type="button" onClick={onComplete} className="mt-8 bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground">Open monitored position →</button>
+                <button type="button" onClick={onComplete} className="mt-8 bg-primary px-5 py-3 ui-label text-primary-foreground">Open monitored position →</button>
               </div>
             ) : (
               <>
-                <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">Confirm the monitoring contract</p>
+                <p className="ui-label text-primary">Confirm the monitoring contract</p>
                 <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">This is what PenKeep will watch, and why.</h3>
                 <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">You will not be asked to react to every headline. PenKeep brings you back only when evidence materially tests one of these checks.</p>
                 <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -477,13 +477,13 @@ export function GuidedThesisSetup({
                     ))}
                   </div>
                   <aside className="border border-emerald-900/15 bg-emerald-50/55 p-5">
-                    <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-emerald-800">What happens next</p>
-                    <ol className="mt-4 space-y-4">{["PenKeep checks fresh evidence.", "Only relevant changes reach your inbox.", `You decide whether the ${reasonWord} still holds.`].map((item, index) => <li key={item} className="flex gap-3 font-sans text-xs leading-relaxed text-foreground/72"><span className="font-mono text-[9px] text-emerald-800">0{index + 1}</span>{item}</li>)}</ol>
+                    <p className="ui-label text-emerald-800">What happens next</p>
+                    <ol className="mt-4 space-y-4">{["PenKeep checks fresh evidence.", "Only relevant changes reach your inbox.", `You decide whether the ${reasonWord} still holds.`].map((item, index) => <li key={item} className="flex gap-3 font-sans text-xs leading-relaxed text-foreground/72"><span className="text-xs text-emerald-800">0{index + 1}</span>{item}</li>)}</ol>
                   </aside>
                 </div>
                 <div className="mt-8 flex flex-col gap-3 border-t border-border/60 pt-6 sm:flex-row sm:items-center sm:justify-between">
-                  <button type="button" onClick={() => setStep(3)} className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">← Change checks</button>
-                  <button type="button" disabled={confirming} onClick={() => void confirmSetup()} className="bg-primary px-5 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary-foreground disabled:opacity-40">{confirming ? "Activating…" : "Looks right · activate"}</button>
+                  <button type="button" onClick={() => setStep(3)} className="ui-label text-muted-foreground hover:text-foreground">← Change checks</button>
+                  <button type="button" disabled={confirming} onClick={() => void confirmSetup()} className="bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40">{confirming ? "Activating…" : "Looks right · activate"}</button>
                 </div>
               </>
             )}

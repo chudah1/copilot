@@ -55,7 +55,7 @@ function SnapshotCard({
       <div className="border-b border-border/40 px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Latest read
           </p>
         </div>
@@ -67,10 +67,10 @@ function SnapshotCard({
       <div className="grid grid-cols-2 gap-0 border-b border-border/40 sm:grid-cols-4 divide-x divide-border/40">
         {snapshot.current_price != null && (
           <div className="px-4 py-3">
-            <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">Price</p>
+            <p className="mb-1 ui-label text-muted-foreground">Price</p>
             <p className="font-mono text-sm font-medium tabular-nums">{formatCurrency(snapshot.current_price, currency)}</p>
             {snapshot.price_change_pct != null && (
-              <p className={`font-mono text-[10px] tabular-nums ${priceUp ? "text-emerald-600" : "text-red-600"}`}>
+              <p className={`text-xs tabular-nums ${priceUp ? "text-emerald-600" : "text-red-600"}`}>
                 {priceUp ? "+" : ""}{snapshot.price_change_pct.toFixed(2)}%
               </p>
             )}
@@ -79,12 +79,12 @@ function SnapshotCard({
 
         {snapshot.pnl != null && (
           <div className="px-4 py-3">
-            <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">P&L</p>
+            <p className="mb-1 ui-label text-muted-foreground">P&L</p>
             <p className={`font-mono text-sm font-medium tabular-nums ${pnlPositive ? "text-emerald-600" : "text-red-600"}`}>
               {formatCurrency(snapshot.pnl, portfolioCurrency)}
             </p>
             {snapshot.pnl_pct != null && (
-              <p className={`font-mono text-[10px] tabular-nums ${pnlPositive ? "text-emerald-600" : "text-red-600"}`}>
+              <p className={`text-xs tabular-nums ${pnlPositive ? "text-emerald-600" : "text-red-600"}`}>
                 {snapshot.pnl_pct >= 0 ? "+" : ""}{snapshot.pnl_pct.toFixed(1)}%
               </p>
             )}
@@ -93,16 +93,16 @@ function SnapshotCard({
 
         {snapshot.pe_ratio != null && (
           <div className="px-4 py-3">
-            <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">P/E</p>
+            <p className="mb-1 ui-label text-muted-foreground">P/E</p>
             <p className="font-mono text-sm font-medium tabular-nums">{snapshot.pe_ratio.toFixed(1)}</p>
             {snapshot.market_cap != null && (
-              <p className="font-mono text-[10px] text-muted-foreground">{formatLargeNumber(snapshot.market_cap)}</p>
+              <p className="text-xs text-muted-foreground">{formatLargeNumber(snapshot.market_cap)}</p>
             )}
           </div>
         )}
 
         <div className="px-4 py-3">
-          <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">Watchlist</p>
+          <p className="mb-1 ui-label text-muted-foreground">Watchlist</p>
           {snapshot.watch_hints_total > 0 ? (
             <p className={`font-mono text-sm font-medium tabular-nums ${hintsOk ? "text-emerald-600" : "text-amber-600"}`}>
               {snapshot.watch_hints_ok}/{snapshot.watch_hints_total}
@@ -111,19 +111,19 @@ function SnapshotCard({
             <p className="font-mono text-sm text-muted-foreground">—</p>
           )}
           {snapshot.recent_news_count > 0 ? (
-            <p className="font-mono text-[10px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {eventsCreated > 0
                 ? `${snapshot.recent_news_count} source${snapshot.recent_news_count !== 1 ? "s" : ""} checked · ${eventsCreated} worth review`
                 : `${snapshot.recent_news_count} source${snapshot.recent_news_count !== 1 ? "s" : ""} checked · no decision needed`}
             </p>
           ) : (
-            <p className="font-mono text-[10px] text-muted-foreground">No fresh evidence sources yet</p>
+            <p className="text-xs text-muted-foreground">No fresh evidence sources yet</p>
           )}
         </div>
       </div>
 
       <div className="px-4 py-3 space-y-2">
-        <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Evidence read
         </p>
         <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -137,7 +137,7 @@ function SnapshotCard({
 
       {earningsDate && earningsDays != null && earningsDays > 0 && earningsDays <= 30 && (
         <div className="border-t border-border/40 px-4 py-2.5">
-          <p className="font-mono text-[10px] text-muted-foreground/70">
+          <p className="text-xs text-muted-foreground/70">
             Earnings {earningsDate} · {earningsDays} day{earningsDays !== 1 ? "s" : ""} away
           </p>
         </div>
@@ -267,19 +267,19 @@ export function CheckNowButton({
         <button
           onClick={handleCheckNow}
           disabled={loading || isRateLimited}
-          className="font-mono text-[10px] uppercase tracking-[0.15em] border border-border text-foreground/70 hover:text-foreground px-4 py-2 transition-colors hover:border-border/80 disabled:opacity-40 disabled:cursor-not-allowed"
+          className="ui-label border border-border text-foreground/70 hover:text-foreground px-4 py-2 transition-colors hover:border-border/80 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {polling ? "Monitoring…" : loading ? "Checking…" : "Check now"}
         </button>
 
         {hasEvents && (
-          <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-amber-700">
+          <span className="ui-label text-amber-700">
             {result!.events_created} event{result!.events_created !== 1 ? "s" : ""} — {reviewLabel}
           </span>
         )}
 
         {isRateLimited && nextAvailable && (
-          <span className="font-mono text-[10px] text-muted-foreground/60">
+          <span className="text-xs text-muted-foreground/60">
             Next check {nextAvailable.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
           </span>
         )}

@@ -43,7 +43,7 @@ export function PositionNoteDialog({
     >
       <DialogContent className="product-panel max-w-lg overflow-hidden border border-border/70 bg-background/96 p-0 shadow-[0_24px_80px_rgba(15,23,42,0.16)]">
         <DialogHeader className="px-5 pt-5 pr-14 sm:px-6 sm:pt-6 sm:pr-14">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Position note
           </p>
           <DialogTitle className="type-title text-[1.65rem] leading-tight">
@@ -65,7 +65,7 @@ export function PositionNoteDialog({
           />
           <aside className="space-y-3 border-t border-border/50 pt-4 lg:border-t-0 lg:pt-0">
             <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Good note
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/78">
@@ -73,7 +73,7 @@ export function PositionNoteDialog({
               </p>
             </div>
             <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Where it goes
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/75">

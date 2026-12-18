@@ -19,49 +19,23 @@ import type { BrokerConnection, Holding, Thesis } from "@/types";
 type TabId = "csv" | "manual" | "broker";
 
 const TABS: { id: TabId; label: string }[] = [
-  { id: "manual", label: "Manual Entry" },
-  { id: "csv", label: "CSV Upload" },
+  { id: "manual", label: "Manual" },
+  { id: "csv", label: "CSV" },
   { id: "broker", label: "Trading 212" },
 ];
 
-const TAB_DETAILS: Record<
-  TabId,
-  {
-    eyebrow: string;
-    title: string;
-    body: string;
-    note: string;
-    formTitle: string;
-    formBody: string;
-    after: string;
-  }
-> = {
+const TAB_DETAILS = {
   csv: {
-    eyebrow: "Fastest path",
-    title: "Import the full ledger in one move.",
-    body: "Best when the export is already in hand.",
-    note: "Accepted shape: Trading 212 export or columns for ticker, name, quantity, and average cost basis.",
-    formTitle: "Upload a broker file",
-    formBody: "Import first. Then start with your largest position by value.",
-    after: "Next: write the first thesis for your largest position by value.",
+    formTitle: "Upload a CSV",
+    formBody: "Use a Trading 212 export or a file with ticker, name, quantity and average cost per share.",
   },
   manual: {
-    eyebrow: "Best for first use",
-    title: "Start with just a few names.",
-    body: "Add one to three positions before a larger import.",
-    note: "This is the easiest path if you want to feel the product before committing to a full setup.",
-    formTitle: "Add the first position",
-    formBody: "Use one real holding to feel the workflow first.",
-    after: "Next: write why you own it while the case is still fresh.",
+    formTitle: "Position details",
+    formBody: "Enter the shares you own and what you paid per share.",
   },
   broker: {
-    eyebrow: "Connected source",
-    title: "Sync holdings straight from Trading 212.",
-    body: "Best when you want holdings to come in directly.",
-    note: "New holdings are added to what is already here. Existing positions are not overwritten.",
-    formTitle: "Connect the live source",
-    formBody: "Connect once, then sync the holdings in.",
-    after: "Next: write the thesis on the position that matters most.",
+    formTitle: "Connect Trading 212",
+    formBody: "Import holdings from your account. This won’t replace positions you’ve already added.",
   },
 };
 
@@ -78,7 +52,7 @@ function Field({
 }) {
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+      <label htmlFor={id} className="ui-label text-muted-foreground block">
         {label}
       </label>
       {children}
@@ -95,7 +69,7 @@ function Note({ children }: { children: React.ReactNode }) {
   );
 }
 
-const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
+const inputCls = "auth-input";
 
 function ResearchSetup({ ticker, manualForm, next }: {
   ticker: string; manualForm: React.ReactNode; next: (id: string) => string;
@@ -189,13 +163,8 @@ function ConnectPageInner() {
   const [csvResult, setCsvResult] = useState("");
   const activeTab = isStressTestFlow && tab === "manual"
     ? {
-        eyebrow: "Your saved stress test",
-        title: `Keep the ${stressTestTicker} reasoning with the real position.`,
-        body: "Add the holding details, then review the reason and break condition while the analysis is still in front of you.",
-        note: "Your stress-test result and draft are still saved in this browser session.",
         formTitle: `Add ${stressTestTicker} to your record`,
         formBody: "Use the real share count and average cost. You can connect the rest of your portfolio later.",
-        after: "Next: review the reason you already wrote and define what would change your mind.",
       }
     : TAB_DETAILS[tab];
 
@@ -273,14 +242,14 @@ function ConnectPageInner() {
     <form onSubmit={handleManual} className="space-y-4">
       {isResearchFlow ? <p className="text-sm">If you own {stressTestTicker}, add your shares and average cost. Next, write why you own it and what would change your mind.</p> : <>
       <div className="space-y-2">
-        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           {activeTab.formTitle}
         </p>
         <p className="font-sans text-sm leading-relaxed text-muted-foreground">
           {activeTab.formBody}
         </p>
       </div>
-      <Field label="Stock" note="Search the listed company name or ticker, then pick the common-stock match.">
+      <Field label="Stock" note="Search by name or ticker.">
         <TickerSearch
           value={ticker}
           onChange={(nextTicker) => {
@@ -293,7 +262,7 @@ function ConnectPageInner() {
       </Field>
       </>}
       <div className="grid grid-cols-2 gap-4">
-        <Field id="quantity" label="Quantity" note="Use the real share count you hold today.">
+        <Field id="quantity" label="Shares">
           <input
             id="quantity"
             type="number"
@@ -306,7 +275,7 @@ function ConnectPageInner() {
             className={inputCls}
           />
         </Field>
-        <Field id="avgCost" label="Average cost" note="Per-share average cost basis for the holding.">
+        <Field id="avgCost" label="Average cost">
           <input
             id="avgCost"
             type="number"
@@ -320,11 +289,10 @@ function ConnectPageInner() {
           />
         </Field>
       </div>
-      {!isResearchFlow && <Note>One to three positions is enough to start.</Note>}
       {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
       <Button type="submit" loading={manualLoading} disabled={!ticker || !quantity || !avgCost}>
-        <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
-          {isStressTestFlow || isResearchFlow ? `Continue with ${stressTestTicker}` : "Add Holding"}
+        <span className="ui-label">
+          {isStressTestFlow || isResearchFlow ? `Continue with ${stressTestTicker}` : "Add holding"}
         </span>
       </Button>
     </form>
@@ -333,69 +301,36 @@ function ConnectPageInner() {
   return (
     <AuthGuard>
       <Navbar />
-      <main className="mx-auto max-w-5xl px-4 py-10 sm:px-8">
+      <main className="mx-auto max-w-2xl px-4 pt-10 pb-28 sm:px-8 md:pb-12">
         {isResearchFlow && stressTestTicker
           ? <ResearchSetup key={stressTestTicker} ticker={stressTestTicker} manualForm={manualForm} next={afterImport} />
-          : <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
-          <section className="space-y-5">
-            <div className="product-panel product-panel-muted overflow-hidden p-6 sm:p-7">
-              <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)]">
-                <div className="space-y-3">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
-                    {isStressTestFlow ? "Saved stress test" : addingMore ? "Add a source" : "Getting started"}
-                  </p>
-                  <h1 className="type-title text-[2.4rem] leading-tight text-foreground">
-                    {isStressTestFlow
-                      ? `Add ${stressTestTicker} to your record.`
-                      : addingMore ? "Add more holdings." : "Connect your portfolio."}
-                  </h1>
-                  <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
-                    {isStressTestFlow
-                      ? "Your analysis is preserved. Add this one real position now, then put the reason and break condition on record. The rest of your portfolio can wait."
-                      : addingMore
-                      ? "Connect another broker, upload a CSV, or add a position by hand. New holdings are added to what you already have."
-                      : "Import what you own, then write the thesis for your largest position by value."}
-                  </p>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                  <div className="border border-border/60 bg-background/70 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                      Outcome
-                    </p>
-                    <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                      {isStressTestFlow
-                        ? `Your ${stressTestTicker} analysis, kept intact.`
-                        : "Holdings in first. Thesis work next."}
-                    </p>
-                  </div>
-                  <div className="border border-border/60 bg-background/70 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                      Fastest route
-                    </p>
-                    <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                      {isStressTestFlow
-                        ? "One real position now. The rest can wait."
-                        : "Pick the path that gets you to one written position fastest."}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {!isStressTestFlow && <div className="product-panel p-2">
-              <div className="grid gap-2 md:grid-cols-3">
+          : <section className="space-y-6">
+            <header>
+              <h1 className="type-title text-3xl sm:text-4xl">
+                {isStressTestFlow ? `Add ${stressTestTicker}` : addingMore ? "Add holdings" : "Set up your portfolio"}
+              </h1>
+              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                {isStressTestFlow
+                  ? "We saved your analysis. Next you can review your reason for owning this stock."
+                  : addingMore
+                    ? "Your existing holdings will stay in your portfolio."
+                    : "Start with one stock or import your portfolio. We’ll ask why you own your largest holding next."}
+              </p>
+            </header>
+            {!isStressTestFlow && <div className="rounded-lg bg-muted p-1">
+              <div className="grid grid-cols-3 gap-1">
                 {TABS.map((t) => (
                   <button
                     key={t.id}
                     onClick={() => setTab(t.id)}
-                    className={`px-4 py-3 text-left transition-colors ${
+                    aria-pressed={tab === t.id}
+                    className={`rounded-md px-1 py-3 text-center transition-colors ${
                       tab === t.id
-                        ? "bg-muted text-foreground"
+                        ? "bg-card text-primary shadow-sm"
                         : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
                     }`}
                   >
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em]">{t.label}</p>
+                    <p className="ui-label">{t.label}</p>
                   </button>
                 ))}
               </div>
@@ -405,7 +340,7 @@ function ConnectPageInner() {
               {tab === "csv" && (
                 <form onSubmit={handleCsvUpload} className="space-y-4">
                   <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       {activeTab.formTitle}
                     </p>
                     <p className="font-sans text-sm leading-relaxed text-muted-foreground">
@@ -422,11 +357,10 @@ function ConnectPageInner() {
                       className={inputCls}
                     />
                   </Field>
-                  <Note>Use this when the file is already ready.</Note>
                   {csvError && <p className="font-sans text-sm text-destructive" role="alert">{csvError}</p>}
                   {csvResult && <p className="font-sans text-sm text-emerald-600">{csvResult}</p>}
                   <Button type="submit" loading={csvLoading} disabled={!csvFile}>
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Upload & Import</span>
+                    <span className="ui-label">Upload & Import</span>
                   </Button>
                 </form>
               )}
@@ -436,7 +370,7 @@ function ConnectPageInner() {
               {tab === "broker" && (
                 <form onSubmit={handleConnect} className="space-y-4">
                   <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       {activeTab.formTitle}
                     </p>
                     <p className="font-sans text-sm leading-relaxed text-muted-foreground">
@@ -467,43 +401,12 @@ function ConnectPageInner() {
                   </Note>
                   {brokerError && <p className="font-sans text-sm text-destructive" role="alert">{brokerError}</p>}
                   <Button type="submit" loading={brokerLoading}>
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Connect & Sync</span>
+                    <span className="ui-label">Connect & Sync</span>
                   </Button>
                 </form>
               )}
             </div>
-          </section>
-
-          <aside className="space-y-4">
-            <div className="product-panel p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                {activeTab.eyebrow}
-              </p>
-              <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">
-                {activeTab.title}
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">
-                {activeTab.body}
-              </p>
-            </div>
-            <div className="product-panel p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                Note
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                {activeTab.note}
-              </p>
-            </div>
-            <div className="product-panel p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                Next
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                {activeTab.after}
-              </p>
-            </div>
-          </aside>
-        </div>}
+          </section>}
       </main>
     </AuthGuard>
   );

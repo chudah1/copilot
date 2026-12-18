@@ -237,7 +237,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
         <div className="space-y-6 p-5 sm:p-6">
           <div className="space-y-4">
             <div className="space-y-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
+              <p className="ui-label text-primary">
                 {workflowEyebrow}
               </p>
               <div className="space-y-2">
@@ -253,7 +253,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
             <div className="grid gap-3 sm:grid-cols-3">
               {completionChecklist.map((item) => (
                 <div key={item.label} className="border border-border/70 bg-background/75 p-4">
-                  <p className={`font-mono text-[10px] uppercase tracking-[0.16em] ${item.done ? "text-emerald-700" : "text-muted-foreground"}`}>
+                  <p className={`ui-label ${item.done ? "text-emerald-700" : "text-muted-foreground"}`}>
                     {item.done ? "Ready" : "Needed"}
                   </p>
                   <p className="mt-2 font-sans text-sm text-foreground">{item.label}</p>
@@ -268,7 +268,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
           {isAiDraft && (
             <div className="flex flex-col gap-3 border border-primary/20 bg-primary/5 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
-                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
+                <p className="ui-label text-primary">
                   Draft ready
                 </p>
                 <p className="font-sans text-sm leading-relaxed text-foreground/75">
@@ -284,7 +284,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
                   setChangeMind(loaded);
                   if (loaded.trim()) setChangeMindError("");
                 }}
-                className="font-mono text-[10px] uppercase tracking-[0.15em] whitespace-nowrap text-primary hover:text-primary/80 transition-colors"
+                className="ui-label whitespace-nowrap text-primary hover:text-primary/80 transition-colors"
               >
                 Load starting point
               </button>
@@ -293,7 +293,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
 
           {!thesis && initialDraft?.why_own_it && (
             <div className="border border-primary/20 bg-primary/5 px-4 py-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
+              <p className="ui-label text-primary">
                 Brought forward from your add checkpoint
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
@@ -432,7 +432,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
         <aside className="border-t border-border/60 bg-background/82 p-5 sm:p-6 lg:border-t-0">
           <div className="space-y-5">
             <div className="space-y-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Readiness
               </p>
               <p className="font-sans font-medium text-[1.45rem] leading-snug text-foreground">
@@ -445,7 +445,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
             <div className="space-y-3">
               {completionChecklist.map((item) => (
                 <div key={item.label} className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-                  <p className={`font-mono text-[10px] uppercase tracking-[0.16em] ${item.done ? "text-emerald-700" : "text-muted-foreground"}`}>
+                  <p className={`ui-label ${item.done ? "text-emerald-700" : "text-muted-foreground"}`}>
                     {item.done ? "Complete" : "Open"}
                   </p>
                   <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/85">
@@ -459,7 +459,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
               <div className="space-y-4 border-t border-border/50 pt-5">
                 <div className="space-y-2">
                   <div className="flex items-center gap-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       PenKeep&apos;s summary
                     </p>
                     <InfoTip label="PenKeep's summary">
@@ -475,7 +475,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
                   <div className="flex flex-wrap gap-2">
                     {monitorability && (
                       <span className="inline-flex items-center gap-1">
-                        <span className={`font-mono text-[10px] uppercase tracking-[0.12em] ${monitorabilityTone}`}>
+                        <span className={`ui-label ${monitorabilityTone}`}>
                           {monitorability} monitorability
                         </span>
                         <InfoTip label="Monitorability">
@@ -484,7 +484,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
                       </span>
                     )}
                     {labels.map((label) => (
-                      <span key={label} className="border border-border/60 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
+                      <span key={label} className="border border-border/60 px-2 py-1 ui-label text-muted-foreground">
                         {label}
                       </span>
                     ))}
@@ -493,7 +493,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
 
                 {watchHintDescriptions.length > 0 && (
                   <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Watch for
                     </p>
                     {watchHintDescriptions.map((description) => (
@@ -508,7 +508,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
 
                 {ambiguityNote && (
                   <div className="border border-amber-500/20 bg-amber-500/5 px-3 py-3">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-amber-700">
+                    <p className="ui-label text-amber-700">
                       Needs clarity
                     </p>
                     <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
@@ -519,7 +519,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
               </div>
             ) : (
               <div className="product-panel border border-border/60 bg-background/72 px-3 py-3 space-y-2">
-                <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   After save
                 </p>
                 <p className="font-sans text-sm leading-relaxed text-foreground/80">

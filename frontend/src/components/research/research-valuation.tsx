@@ -122,7 +122,7 @@ export function CompanyValuation({ ticker, cutoff }: { ticker: string; cutoff: s
   const manualCap = capInput.cutoff === cutoff ? capInput.value : "";
   const setManualCap = (value: string) => setCapInput({ cutoff, value });
   return <section className="space-y-5 border-t border-border/70 p-5 sm:p-6" aria-label="Valuation and comparisons">
-    <div><p className="font-mono text-[10px] tracking-[0.18em] uppercase text-primary">Valuation</p><h2 className="mt-2 type-title text-[1.8rem]">What does the market value imply?</h2>
+    <div><p className="ui-label text-primary">Valuation</p><h2 className="mt-2 type-title text-[1.8rem]">What does the market value imply?</h2>
       <p className="mt-2 text-sm text-muted-foreground">Compare the value of all the company’s shares with its profit, revenue and cash flow over the last 12 months.</p></div>
     {isLoading && <p role="status" className="text-sm text-muted-foreground">Loading valuation inputs…</p>}
     {error && <div className="border border-border p-3 text-sm">Valuation inputs couldn&apos;t be loaded. <Button className="mt-2" variant="outline" onClick={() => void mutate()}>Try again</Button></div>}

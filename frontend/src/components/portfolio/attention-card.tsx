@@ -74,12 +74,12 @@ export function AttentionCard({ holding, pulse, investorProfile, index }: Attent
     : null;
   const toneClasses = isReview
     ? {
-        panel: "border-red-500/20 bg-[linear-gradient(180deg,rgba(239,68,68,0.08),rgba(255,255,255,0.95))]",
+        panel: "border-red-500/20 bg-card",
         chip: "border-red-500/20 bg-red-500/8 text-red-700",
         footer: "text-red-600/80",
       }
     : {
-        panel: "border-amber-500/20 bg-[linear-gradient(180deg,rgba(245,158,11,0.08),rgba(255,255,255,0.95))]",
+        panel: "border-amber-500/20 bg-card",
         chip: "border-amber-500/20 bg-amber-500/8 text-amber-800",
         footer: "text-amber-700/85",
       };
@@ -95,14 +95,14 @@ export function AttentionCard({ holding, pulse, investorProfile, index }: Attent
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
-              <span className="font-mono text-[11px] font-semibold tracking-[0.2em] text-primary">
+              <span className="text-xs font-semibold tracking-[0.2em] text-primary">
                 {cleanTicker(holding.ticker)}
               </span>
               <p className="truncate font-sans text-[11px] text-muted-foreground">
                 {holding.name}
               </p>
             </div>
-            <span className={`shrink-0 border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.12em] ${toneClasses.chip}`}>
+            <span className={`shrink-0 border px-2 py-1 ui-label ${toneClasses.chip}`}>
               {copy.eyebrow}
             </span>
           </div>
@@ -116,7 +116,7 @@ export function AttentionCard({ holding, pulse, investorProfile, index }: Attent
           </div>
           {pulseReason && latestEventSummary && pulseReason !== latestEventSummary && (
             <div className="border-t border-border/50 pt-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-foreground/55">
+              <p className="ui-label text-foreground/55">
                 Why now
               </p>
               <p className="mt-1 font-sans text-[11px] text-foreground/70 leading-relaxed line-clamp-2">
@@ -126,24 +126,24 @@ export function AttentionCard({ holding, pulse, investorProfile, index }: Attent
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
             {pulse.days_since_thesis_update != null ? (
-              <p className="font-mono text-[10px] text-muted-foreground/60">
+              <p className="text-xs text-muted-foreground/60">
                 {formatThesisUpdateAge(pulse.days_since_thesis_update)}
               </p>
             ) : (
               <span />
             )}
             {pulse.unresolved_event_count > 0 ? (
-              <p className={`font-mono text-[10px] ${toneClasses.footer}`}>
+              <p className={`text-xs ${toneClasses.footer}`}>
                 {pulse.unresolved_event_count} open call{pulse.unresolved_event_count !== 1 ? "s" : ""}
               </p>
             ) : pulse.last_checked_at ? (
-              <p className="font-mono text-[10px] text-muted-foreground/60">
+              <p className="text-xs text-muted-foreground/60">
                 Checked recently
               </p>
             ) : null}
           </div>
           <div className="flex items-center justify-end">
-            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary/75">
+            <span className="ui-label text-primary/75">
               Open review →
             </span>
           </div>

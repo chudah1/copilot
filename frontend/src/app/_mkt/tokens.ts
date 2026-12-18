@@ -1,20 +1,20 @@
 export const mk = {
   // Light surfaces
-  paper: "#ECE7DB",
-  paperHi: "#F5F1E8",
-  card: "#FAF7F0",
-  cardSoft: "#F5F1E8",
+  paper: "#faf9f5",
+  paperHi: "#f1f3ef",
+  card: "#ffffff",
+  cardSoft: "#f1f3ef",
 
   // Text
-  ink: "#161510",
+  ink: "#182820",
   inkSoft: "#3A3833",
-  pencil: "#726C60",
+  pencil: "#59665f",
   pencilSoft: "#9B9588",
-  pencilLight: "#D2CBBB",
-  rule: "#D2CBBB",
+  pencilLight: "#d8ded8",
+  rule: "#d8ded8",
 
   // Accent — forest green
-  accent: "#1E5C3A",
+  accent: "#12533d",
   accentDeep: "#174D31",
   accentSoft: "#D4E8DC",
 

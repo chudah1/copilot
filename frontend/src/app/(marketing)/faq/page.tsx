@@ -1,8 +1,5 @@
-"use client";
-
-import { useState } from "react";
-import { LaunchActions } from "../../_mkt/launch-actions";
-import { mk } from "../../_mkt/tokens";
+import Link from "next/link";
+import { Plus } from "lucide-react";
 
 const FAQS = [
   {
@@ -55,202 +52,27 @@ const FAQS = [
   },
 ] as const;
 
-const CATEGORY_INTROS: Record<string, string> = {
-  "The product": "What penKeep keeps, when it contacts you, and what it leaves up to you.",
-  "Signals & alerts": "How evidence returns to the decision that made it relevant.",
-  "Connections & data": "What gets connected, what does not, and how your information is treated.",
-  Money: "How the business works without turning the app into a feed of incentives and noise.",
-};
-
-function FAQItem({ q, a, defaultOpen }: { q: string; a: string; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(!!defaultOpen);
-  return (
-    <div
-      style={{
-        border: `1px solid ${open ? mk.accent : mk.pencilLight}`,
-        borderRadius: 16,
-        background: open ? mk.paperHi : mk.card,
-        padding: "0 18px",
-        transition: "all 220ms ease",
-      }}
-    >
-      <button
-        onClick={() => setOpen((o) => !o)}
-        style={{
-          all: "unset",
-          cursor: "pointer",
-          display: "flex",
-          alignItems: "center",
-          gap: 18,
-          padding: "20px 0 18px",
-          width: "100%",
-          textAlign: "left",
-        }}
-      >
-        <span style={{ flex: 1, fontFamily: mk.sans, fontSize: 18, fontWeight: 500, lineHeight: 1.35, letterSpacing: "-0.01em", color: mk.ink }}>
-          {q}
-        </span>
-        <span
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 999,
-            border: `1.4px solid ${mk.pencilLight}`,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 16,
-            flex: "0 0 28px",
-            transition: "all 220ms ease",
-            background: open ? mk.ink : "transparent",
-            color: open ? mk.paper : mk.ink,
-          }}
-        >
-          {open ? "−" : "+"}
-        </span>
-      </button>
-      {open && (
-        <div
-          style={{
-            paddingBottom: 20,
-            fontFamily: mk.sans,
-            fontSize: 16,
-            lineHeight: 1.6,
-            color: mk.inkSoft,
-            maxWidth: 760,
-            animation: "mkFadeIn 240ms ease-out",
-          }}
-        >
-          {a}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function FAQPage() {
-  const pad = "clamp(22px, 4.5vw, 56px)";
   return (
-    <>
-      {/* Header */}
-      <section style={{ padding: `clamp(50px,8vw,110px) ${pad} clamp(32px,4vw,60px)` }}>
-        <div style={{ fontFamily: mk.mono, fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: mk.pencil, marginBottom: 14 }}>
-          FAQ
-        </div>
-        <h1
-          style={{
-            fontFamily: mk.sans,
-            fontWeight: 600,
-            fontSize: "clamp(48px,8vw,96px)",
-            lineHeight: 1,
-            letterSpacing: "-0.035em",
-            margin: 0,
-          }}
-        >
-          Questions<br />
-          <span style={{ color: mk.accent }}>you&apos;ll probably ask.</span>
-        </h1>
-        <p style={{ fontFamily: mk.sans, fontSize: "clamp(17px,1.8vw,19px)", lineHeight: 1.55, color: mk.pencil, marginTop: "clamp(18px,2vw,24px)", maxWidth: 600 }}>
-          The short answers are here. If you have something else,
-          email <span style={{ color: mk.ink, fontWeight: 500 }}>hi@penkeep.io</span>.
-        </p>
-
-        <div
-          style={{
-            gap: 12,
-            marginTop: "clamp(24px,3vw,32px)",
-            maxWidth: 920,
-          }}
-          className="grid grid-cols-1 md:grid-cols-3"
-        >
-          {[
-            ["Your decisions", "The product keeps the notes. You make the call."],
-            ["Long memory", "Beliefs, evidence, calls and outcomes stay connected."],
-            ["One weekly digest", "A Sunday summary, with extra alerts only when something needs your attention."],
-          ].map(([label, value]) => (
-            <div
-              key={label}
-              style={{
-                background: mk.card,
-                border: `1px solid ${mk.pencilLight}`,
-                borderRadius: 16,
-                padding: "16px 18px",
-              }}
-            >
-              <div style={{ fontFamily: mk.mono, fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase", color: mk.pencil }}>
-                {label}
-              </div>
-              <div style={{ fontFamily: mk.sans, fontSize: 15, lineHeight: 1.45, color: mk.inkSoft, marginTop: 8 }}>
-                {value}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Categories */}
-      <section style={{ padding: `0 ${pad} clamp(70px,8vw,130px)` }}>
-        {FAQS.map((cat, ci) => (
-          <div key={cat.cat} style={{ marginBottom: 50 }}>
-            <div
-              style={{
-                background: mk.card,
-                border: `1px solid ${mk.pencilLight}`,
-                borderRadius: 18,
-                padding: "22px 22px 18px",
-                marginBottom: 14,
-              }}
-            >
-              <div
-                style={{
-                  fontFamily: mk.mono,
-                  fontSize: 11,
-                  letterSpacing: "0.14em",
-                  textTransform: "uppercase",
-                  color: mk.accent,
-                  marginBottom: 10,
-                }}
-              >
-                § {cat.cat}
-              </div>
-              <div
-                style={{
-                  fontFamily: mk.sans,
-                  fontSize: 15,
-                  lineHeight: 1.55,
-                  color: mk.inkSoft,
-                  maxWidth: 760,
-                }}
-              >
-                {CATEGORY_INTROS[cat.cat] ?? ""}
-              </div>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {cat.items.map(([q, a], i) => (
-                <FAQItem key={q} q={q} a={a} defaultOpen={ci === 0 && i === 0} />
-              ))}
-            </div>
+    <main className="mx-auto max-w-3xl px-5 py-14 sm:px-8 sm:py-20">
+      <h1 className="font-display text-5xl font-medium tracking-tight sm:text-6xl">Frequently asked questions</h1>
+      {FAQS.map(({ cat, items }) => (
+        <section key={cat} className="mt-12">
+          <h2 className="mb-3 text-xl font-semibold tracking-tight">{cat}</h2>
+          <div className="divide-y border-y">
+            {items.map(([q, a]) => (
+              <details key={q} className="group">
+                <summary className="flex list-none items-center justify-between gap-5 py-5 font-medium hover:text-primary">
+                  {q}<Plus aria-hidden size={18} className="shrink-0 group-open:rotate-45" />
+                </summary>
+                <p className="pb-6 leading-7 text-muted-foreground sm:pr-10">{a}</p>
+              </details>
+            ))}
           </div>
-        ))}
-      </section>
-
-      {/* CTA */}
-      <section style={{ padding: `clamp(50px,8vw,100px) ${pad}`, background: mk.ink, color: mk.paper }}>
-        <div style={{ maxWidth: 760 }}>
-          <div style={{ fontFamily: mk.mono, fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: "#8f877d", marginBottom: 12 }}>
-            Try the product
-          </div>
-        <h2 style={{ fontFamily: mk.sans, fontSize: "clamp(36px,5vw,56px)", fontWeight: 600, margin: 0, lineHeight: 1, letterSpacing: "-0.03em" }}>
-          Still curious? <span style={{ color: mk.accent }}>Just try it.</span>
-        </h2>
-        <p style={{ fontFamily: mk.sans, fontSize: "clamp(15px,1.6vw,17px)", color: "#bdb4ab", lineHeight: 1.6, margin: "16px 0 0", maxWidth: 560 }}>
-          The fastest way to understand penKeep is to put one real decision on the record.
-        </p>
-        </div>
-        <div style={{ marginTop: "clamp(24px,3vw,36px)" }}>
-          <LaunchActions dark />
-        </div>
-      </section>
-    </>
+        </section>
+      ))}
+      <p className="my-10">Still have a question? <a className="text-primary underline" href="mailto:hi@penkeep.io">Email us</a>.</p>
+      <Link href="/research" className="font-medium text-primary hover:underline">Research a company →</Link>
+    </main>
   );
 }

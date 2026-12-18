@@ -108,7 +108,7 @@ export default function DigestDetailPage() {
       <AppShell>
         <div className="mx-auto max-w-5xl px-4 py-10 sm:px-8 animate-pulse space-y-5">
           <div className="h-2.5 w-16 bg-muted rounded" />
-          <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.07),rgba(255,255,255,0.96))] p-6 sm:p-7 space-y-4">
+          <div className="product-panel border border-border/70 bg-card p-6 sm:p-7 space-y-4">
             <div className="flex gap-3">
               <div className="h-2.5 w-10 bg-muted rounded" />
               <div className="h-2.5 w-20 bg-muted/60 rounded" />
@@ -178,24 +178,24 @@ export default function DigestDetailPage() {
 
         <Link
           href="/digests"
-          className="mb-8 inline-block font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground transition-colors hover:text-primary"
+          className="mb-8 inline-block ui-label text-muted-foreground transition-colors hover:text-primary"
         >
           Digest archive
         </Link>
 
-        <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.07),rgba(255,255,255,0.96))] p-6 sm:p-7">
+        <div className="product-panel border border-border/70 bg-card p-6 sm:p-7">
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_16rem]">
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
-                <span className={`font-mono text-[10px] uppercase tracking-[0.2em] ${digestStatusTone(digest)}`}>
+                <span className={`ui-label ${digestStatusTone(digest)}`}>
                   ● {digestStatusLabel(digest)}
                 </span>
                 {digest.content.digest_mode && (
-                  <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/60">
+                  <span className="ui-label text-muted-foreground">
                     {digest.content.digest_mode.replace("_", " ")}
                   </span>
                 )}
-                <span className="font-mono text-[10px] text-muted-foreground/60">
+                <span className="text-xs text-muted-foreground/60">
                   {digest.content.events_count || 0} events · {digest.content.holdings_count || 0} holdings
                 </span>
               </div>
@@ -207,7 +207,7 @@ export default function DigestDetailPage() {
                 )}
               </h1>
 
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground/60">
+              <p className="ui-label text-muted-foreground">
                 {digest.sent_at ? `Emailed ${formatDate(digest.sent_at)}` : "Saved in your archive"}
                 {" · "}Review window {formatDate(digest.period_start)} — {formatDate(digest.period_end)}
               </p>
@@ -215,7 +215,7 @@ export default function DigestDetailPage() {
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
                 <div className="product-panel border border-border/60 bg-background/72 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Coverage
                   </p>
                   <p className="mt-2 type-figure text-xl leading-tight text-foreground">
@@ -223,7 +223,7 @@ export default function DigestDetailPage() {
                   </p>
                 </div>
                 <div className="product-panel border border-border/60 bg-background/72 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Activity
                   </p>
                   <p className="mt-2 type-figure text-xl leading-tight text-foreground">
@@ -235,17 +235,17 @@ export default function DigestDetailPage() {
         </div>
 
         {actionQueue.length > 0 && (
-          <section className="product-panel border border-primary/30 bg-[linear-gradient(180deg,rgba(163,126,79,0.1),rgba(255,255,255,0.96))] p-5 sm:p-6">
+          <section className="product-panel border border-primary/30 bg-card p-5 sm:p-6">
             <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
               <div>
-                <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-primary">
+                <p className="ui-label text-primary">
                   Your next move
                 </p>
                 <h2 className="mt-2 type-title text-[1.7rem] leading-tight text-foreground">
                   Start here, then close the rest if they still need you.
                 </h2>
               </div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground/65">
+              <p className="ui-label text-muted-foreground">
                 {actionQueue.length} {actionQueue.length === 1 ? "action" : "actions"}
               </p>
             </div>
@@ -257,11 +257,11 @@ export default function DigestDetailPage() {
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+                      <span className="ui-label text-primary">
                         {action.ticker}
                       </span>
                       {action.carried_forward && (
-                        <span className="border border-amber-600/25 bg-amber-600/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] text-amber-800">
+                        <span className="border border-amber-600/25 bg-amber-600/10 px-1.5 py-0.5 ui-label text-amber-800">
                           Carried forward
                         </span>
                       )}
@@ -275,7 +275,7 @@ export default function DigestDetailPage() {
                   </div>
                   <Link
                     href={action.cta_href}
-                    className="inline-flex w-fit items-center border border-primary/30 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary transition-colors hover:border-primary/60"
+                    className="inline-flex w-fit items-center border border-primary/30 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/60"
                   >
                     {action.cta_label}
                   </Link>
@@ -290,7 +290,7 @@ export default function DigestDetailPage() {
             {hasStats && (
               <div className="grid gap-5 md:grid-cols-[1.2fr_0.8fr]">
                 <div className="product-panel p-5 space-y-3">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/70">
+                  <p className="ui-label text-muted-foreground">
                     {copy.keyTakeaways}
                   </p>
                   <div className="space-y-2">
@@ -305,7 +305,7 @@ export default function DigestDetailPage() {
                     {(digest.content.summary_points?.length ?? 0) > POINTS_INITIAL && !showAllPoints && (
                       <button
                         onClick={() => setShowAllPoints(true)}
-                        className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+                        className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground"
                       >
                         Show {(digest.content.summary_points?.length ?? 0) - POINTS_INITIAL} more
                       </button>
@@ -324,7 +324,7 @@ export default function DigestDetailPage() {
                 </div>
 
                 <div className="product-panel border border-border/60 bg-background/82 p-5 space-y-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/70">
+                  <p className="ui-label text-muted-foreground">
                     {copy.stats}
                   </p>
                   <div className="grid grid-cols-2 gap-4">
@@ -335,7 +335,7 @@ export default function DigestDetailPage() {
                       { label: copy.openLoops, value: String(digest.content.open_loops_count || 0), warn: (digest.content.open_loops_count ?? 0) > 0 },
                     ].map(({ label, value, warn }) => (
                       <div key={label}>
-                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/55">{label}</p>
+                        <p className="ui-label text-muted-foreground/55">{label}</p>
                         <p className={`font-mono text-xl tabular-nums mt-1 ${warn ? "text-amber-700" : "text-foreground/80"}`}>{value}</p>
                       </div>
                     ))}
@@ -344,7 +344,7 @@ export default function DigestDetailPage() {
                     <div className="border-t border-border/60 pt-3 space-y-2">
                       {digest.content.open_loops?.slice(0, 2).map((loop) => (
                         <div key={loop.loop_key} className="product-panel border border-border/60 bg-background/72 px-3 py-3 space-y-1">
-                          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground/65">
+                          <p className="ui-label text-muted-foreground">
                             {loop.ticker} · {loop.loop_type.replaceAll("_", " ")}
                           </p>
                           <p className="font-sans text-xs leading-relaxed text-foreground/80">
@@ -356,7 +356,7 @@ export default function DigestDetailPage() {
                   )}
                   {digest.content.concentration_warning && (
                     <div className="border-t border-border/60 pt-3">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-800">
+                      <p className="ui-label text-amber-800">
                         Concentration note
                       </p>
                       <p className="mt-1 whitespace-pre-line font-sans text-xs leading-relaxed text-foreground/78">
@@ -366,10 +366,10 @@ export default function DigestDetailPage() {
                   )}
                   {digest.content.monitoring_receipt && (
                     <div className="border-t border-border/60 pt-3">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground/65">
+                      <p className="ui-label text-muted-foreground">
                         Monitoring receipt
                       </p>
-                      <p className="mt-1 whitespace-pre-line font-mono text-[9px] leading-relaxed text-muted-foreground/55">
+                      <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-muted-foreground/55">
                         {normalizeDigestText(digest.content.monitoring_receipt, digest.content.investor_profile ?? null)}
                       </p>
                     </div>
@@ -392,7 +392,7 @@ export default function DigestDetailPage() {
 
           <aside className="space-y-4">
             <div className="product-panel p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Review window
               </p>
               <p className="mt-2 type-figure text-xl leading-tight text-foreground">
@@ -403,7 +403,7 @@ export default function DigestDetailPage() {
               </p>
             </div>
             <div className="product-panel p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Read this as
               </p>
               <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">

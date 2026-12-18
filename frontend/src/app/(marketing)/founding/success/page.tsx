@@ -15,10 +15,9 @@ export default function FoundingSuccessPage() {
     >
       <div
         style={{
-          fontFamily: mk.mono,
-          fontSize: 11,
-          letterSpacing: "0.16em",
-          textTransform: "uppercase",
+          fontFamily: mk.sans,
+          fontSize: 15,
+          fontWeight: 500,
           color: mk.accent,
           marginBottom: 22,
         }}
@@ -77,7 +76,7 @@ export default function FoundingSuccessPage() {
           padding: "14px 30px",
           background: mk.ink,
           color: mk.paper,
-          borderRadius: 999,
+          borderRadius: 10,
           fontFamily: mk.sans,
           fontWeight: 500,
           fontSize: 15,

@@ -1,14 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import { Popover } from "@base-ui/react/popover";
+import { evidenceQueue } from "@/lib/portfolio-overview";
+import { cleanTicker } from "@/components/portfolio/position-card";
+import { Menu } from "@base-ui/react/menu";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, BookOpenText, BriefcaseBusiness, Menu, Search, X } from "lucide-react";
+import { Bell, ChevronRight, X, BookOpenText, BriefcaseBusiness, CircleUserRound, Search, Settings, LogOut } from "lucide-react";
 import useSWR from "swr";
 import { useAuth } from "@/lib/auth";
 import { fetcher } from "@/lib/api";
 import { positionMonitoringHref } from "@/lib/position-links";
-import type { PortfolioPulse } from "@/types";
+import type { PortfolioPulse, HoldingPulse } from "@/types";
 import { MarketingNav } from "@/app/_mkt/nav";
 import { PenKeepMark } from "@/app/_mkt/mark";
 
@@ -16,43 +20,96 @@ const NAV_LINKS = [
   { href: "/dashboard", label: "Portfolio" },
   { href: "/research", label: "Research" },
   { href: "/digests", label: "Digests" },
-  { href: "/settings", label: "Settings" },
 ];
 
+
+function ReviewMenu({ items, loading, failed, retry, mobile = false }: {
+  items: HoldingPulse[];
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+  mobile?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const count = items.length;
+  const status = failed ? "Couldn’t refresh" : loading ? "Loading" : count
+    ? `${count} position${count === 1 ? "" : "s"} with updates` : "No updates to review";
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger aria-label={`Review: ${status}`}
+        className={mobile
+          ? "flex min-h-12 flex-col items-center justify-center gap-1 text-xs text-muted-foreground data-[popup-open]:text-primary"
+          : "hidden items-center gap-2 py-3 text-muted-foreground hover:text-primary data-[popup-open]:text-primary md:flex"}>
+        <span className="relative">
+          <Bell size={18} strokeWidth={1.7} />
+          {count > 0 && <span className="absolute -right-3 -top-2 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 text-white">{count}</span>}
+        </span>
+        <span className={count && !mobile ? "ml-1.5" : undefined}>Review</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side={mobile ? "top" : "bottom"} sideOffset={12} align={mobile ? "center" : "end"}
+          collisionPadding={12} className="z-[60]">
+          <Popover.Popup className="w-[min(23rem,calc(100vw-24px))] overflow-hidden rounded-xl border bg-popover text-sm shadow-lg outline-none">
+            <div className="flex items-center justify-between pl-5 pr-2 py-1.5">
+              <Popover.Title className="text-base font-semibold">Evidence to review</Popover.Title>
+              <Popover.Close aria-label="Close reviews" className="grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-muted"><X size={18} /></Popover.Close>
+            </div>
+            {failed ? (
+              <div role="alert" className="border-t px-5 py-3">
+                Couldn’t refresh reviews. <button onClick={retry} className="font-medium text-primary underline">Try again</button>
+              </div>
+            ) : loading ? <p role="status" className="px-5 pb-5">Loading reviews…</p> : !count ? (
+              <p className="px-5 pb-5 leading-relaxed text-muted-foreground">No evidence is waiting for review. When an update challenges a reason you’ve saved, you’ll see it here.</p>
+            ) : null}
+            {!!count && (
+              <ul className="max-h-[min(55dvh,28rem)] divide-y overflow-y-auto overscroll-contain border-t">
+                {items.map(item => (
+                  <li key={item.holding_id}>
+                    <Link href={positionMonitoringHref(item.ticker)} onClick={() => setOpen(false)}
+                      className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-muted focus-visible:-outline-offset-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-3">
+                          <span className="font-semibold">{cleanTicker(item.ticker)}</span>
+                          <span className={item.pulse_status === "review" ? "text-red-700" : "text-amber-800"}>
+                            {item.pulse_status === "review" ? "Decision needed" : "Worth a look"}
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-2 break-words text-muted-foreground">{item.assumption_label || item.latest_event_summary || item.name}</p>
+                      </div>
+                      <ChevronRight size={17} className="shrink-0 text-muted-foreground" />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 export function Navbar() {
   const { logout, isAuthenticated, isLoading } = useAuth();
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
   const showAuthenticatedNav = !isLoading && isAuthenticated;
 
-  const { data: pulse } = useSWR<PortfolioPulse>(
+  const { data: pulse, error, mutate } = useSWR<PortfolioPulse>(
     showAuthenticatedNav ? "/api/portfolio/pulse" : null,
     fetcher,
     { refreshInterval: 60 * 1000 }
   );
-  const evidencePulses = pulse?.pulses.filter(
-    (item) => item.has_thesis && item.pulse_basis === "evidence" && item.pulse_status !== "intact",
-  ) ?? [];
-  const alertCount = evidencePulses.length;
-  const decisionCount = evidencePulses.filter((item) => item.pulse_status === "review").length;
-  const reviewCount = decisionCount > 0 ? decisionCount : alertCount;
-  const primaryReviewPulse = evidencePulses.reduce<(typeof evidencePulses)[number] | null>(
-    (highest, item) => !highest || item.urgency_score > highest.urgency_score ? item : highest,
-    null,
-  );
-  const alertsHref = primaryReviewPulse
-    ? positionMonitoringHref(primaryReviewPulse.ticker)
-    : "/dashboard#positions";
-  const reviewStatus = decisionCount > 0
-    ? `${decisionCount} decision${decisionCount === 1 ? "" : "s"} waiting`
-    : alertCount > 0
-      ? `${alertCount} change${alertCount === 1 ? "" : "s"} waiting`
-    : "All clear";
+  const reviews = {
+    items: evidenceQueue(pulse?.pulses ?? []),
+    loading: !pulse,
+    failed: Boolean(error),
+    retry: () => { void mutate(); },
+  };
   const mobileLinks = [
     { href: "/dashboard", label: "Portfolio", icon: BriefcaseBusiness },
     { href: "/research", label: "Research", icon: Search },
-    { href: alertsHref, label: "Review", icon: Bell, count: reviewCount },
+    { label: "Review" },
     { href: "/digests", label: "Digests", icon: BookOpenText },
   ];
 
@@ -60,63 +117,66 @@ export function Navbar() {
 
   return (
     <>
-      <nav aria-label="Main" className="sticky top-0 z-40 border-b border-border/75 bg-[#fcf8ee] font-[family-name:var(--font-geist)] text-sm text-[#253c30]"
-        onKeyDown={event => { if (event.key === "Escape") setOpen(false); }}>
-        <div className="mx-auto flex h-16 max-w-[1540px] items-center justify-between gap-4 px-4 sm:h-[76px] sm:px-8">
-          <Link href="/dashboard" className="flex items-center gap-2" onClick={() => setOpen(false)}>
-            <PenKeepMark size={24} />
-            <span className="wordmark">penKeep</span>
+      <nav aria-label="Main" className="sticky top-0 z-40 border-b bg-card text-sm">
+        <div className="mx-auto flex h-16 max-w-7xl items-center gap-6 px-4 sm:h-[72px] sm:gap-10 sm:px-8">
+          <Link href="/dashboard" className="wordmark flex items-center gap-2 text-primary">
+            <PenKeepMark size={24} /> penKeep
           </Link>
-          <button className="grid size-11 place-items-center md:hidden" aria-expanded={open} aria-controls="app-menu"
-            aria-label={open ? "Close menu" : "Open menu"} onClick={() => setOpen(!open)}>
-            {open ? <X /> : <Menu />}
-          </button>
-          <div id="app-menu" className={`${open ? "flex" : "hidden"} absolute inset-x-0 top-full max-h-[70dvh] flex-col overflow-auto border-b border-border bg-[#fcf8ee] px-5 pb-3 md:static md:flex md:flex-1 md:flex-row md:items-center md:gap-5 md:overflow-visible md:border-0 md:p-0 lg:gap-8`}>
+          <div className="hidden h-full gap-7 md:flex">
             {NAV_LINKS.map(({ href, label }) => (
-              <Link key={href} href={href} onClick={() => setOpen(false)}
+              <Link key={href} href={href}
                 aria-current={pathname === href || pathname.startsWith(href + "/") ? "page" : undefined}
-                className="py-3 underline-offset-[6px] md:first:ml-auto hover:underline aria-[current=page]:font-medium aria-[current=page]:underline">
+                className="flex items-center border-b-2 border-transparent pt-0.5 font-medium text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-primary">
                 {label}
               </Link>
             ))}
-            <Link href={alertsHref} aria-label={`Review: ${reviewStatus}`} title={reviewStatus} onClick={() => setOpen(false)}
-              className="flex items-center gap-2 py-3 hover:underline md:ml-auto">
-              <Bell size={16} /> Review
-              {reviewCount > 0 && <span className="rounded-full bg-amber-100 px-2 text-xs leading-5 text-amber-950">{reviewCount}</span>}
-            </Link>
-            <button onClick={() => { setOpen(false); logout(); }} className="py-3 text-left text-muted-foreground hover:underline">Sign out</button>
+          </div>
+          <div className="ml-auto flex items-center gap-5">
+            <ReviewMenu {...reviews} />
+            <Menu.Root>
+              <Menu.Trigger aria-label="Account menu" className="grid size-11 place-items-center rounded-full text-primary hover:bg-muted data-[popup-open]:bg-muted">
+                <CircleUserRound size={24} strokeWidth={1.6} />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner align="end" sideOffset={6} className="z-50">
+                  <Menu.Popup className="w-48 rounded-lg border bg-popover p-1.5 text-sm shadow-lg outline-none">
+                    <Menu.LinkItem closeOnClick render={<Link href="/settings" />}
+                      className="flex items-center gap-3 rounded-md px-3 py-3 data-highlighted:bg-muted">
+                      <Settings size={17} /> Settings
+                    </Menu.LinkItem>
+                    <Menu.Item onClick={() => void logout()} className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-3 data-highlighted:bg-muted">
+                      <LogOut size={17} /> Sign out
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
           </div>
         </div>
       </nav>
-        <div className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-[#fcf8ee] px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-2 md:hidden">
+      <nav aria-label="Mobile" className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-card px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-2 md:hidden">
           <div className="mx-auto grid max-w-md grid-cols-4">
-            {mobileLinks.map(({ href, label, icon: Icon, count }) => {
-              const active = pathname === href.split("?")[0] ||
-                (label === "Research" && pathname.startsWith("/research")) ||
-                (label === "Digests" && pathname.startsWith("/digests"));
+            {mobileLinks.map(({ href, label, icon: Icon }) => {
+              if (!href || !Icon) return <ReviewMenu key={label} mobile {...reviews} />;
+              const active = pathname === href || pathname.startsWith(href + "/");
               return (
                 <Link
                   key={label}
                   href={href}
-                  aria-label={label === "Review" ? `Review: ${reviewStatus}` : label}
+                  aria-current={active ? "page" : undefined}
                   className={`relative flex min-h-12 flex-col items-center justify-center gap-1 px-1 text-xs transition-colors ${
                     active ? "text-primary" : "text-muted-foreground"
                   }`}
                 >
                   <span className="relative">
                     <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.1 : 1.7} />
-                    {count && count > 0 ? (
-                      <span className="absolute -right-2.5 -top-1.5 inline-flex min-w-4 items-center justify-center rounded-full border border-amber-600/20 bg-amber-600/12 px-1 text-[8px] leading-4 text-amber-900">
-                        {count}
-                      </span>
-                    ) : null}
                   </span>
                   <span>{label}</span>
                 </Link>
               );
             })}
           </div>
-        </div>
+      </nav>
     </>
   );
 }

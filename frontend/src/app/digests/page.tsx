@@ -136,7 +136,7 @@ export default function DigestsPage() {
         <div>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-            <h1 className="font-display text-5xl font-medium tracking-tight">
+            <h1 className="type-title text-3xl sm:text-4xl">
               {copy.title}
             </h1>
             <p className="font-sans text-sm text-muted-foreground mt-2 max-w-xl leading-relaxed">
@@ -198,7 +198,7 @@ export default function DigestsPage() {
                   <p className="text-sm text-muted-foreground">
                     {formatDate(d.period_start)} – {formatDate(d.period_end)}
                   </p>
-                  <p className="font-display text-3xl font-medium leading-tight tracking-tight group-hover:text-primary">
+                  <p className="text-xl font-semibold leading-snug tracking-tight group-hover:text-primary">
                     {normalizeDigestText(d.content.headline || copy.fallbackHeadline, d.content.investor_profile ?? null)}
                   </p>
 
@@ -215,7 +215,7 @@ export default function DigestsPage() {
                     {!!d.content.stale_theses_count && (
                       <>
                         <span className="text-border/60">·</span>
-                        <span className="font-mono text-[10px] text-amber-700/80">
+                        <span className="text-xs text-amber-700/80">
                           {d.content.stale_theses_count} refresh due
                         </span>
                       </>
@@ -223,7 +223,7 @@ export default function DigestsPage() {
                     {!!d.content.missing_theses_count && (
                       <>
                         <span className="text-border/60">·</span>
-                        <span className="font-mono text-[10px] text-red-600/80">
+                        <span className="text-xs text-red-600/80">
                           {d.content.missing_theses_count} missing {d.content.missing_theses_count === 1 ? "thesis" : "theses"}
                         </span>
                       </>

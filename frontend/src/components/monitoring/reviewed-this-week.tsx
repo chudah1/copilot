@@ -34,7 +34,7 @@ export function ReviewedThisWeek({ items, className = "" }: Props) {
   return (
     <section className={`product-panel border border-border/60 bg-background/88 px-4 py-4 sm:px-5 sm:py-5 space-y-4 ${className}`}>
       <div className="space-y-1">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Checked, no decision needed
         </p>
         <p className="font-sans text-sm text-muted-foreground/80 leading-relaxed">
@@ -52,7 +52,7 @@ export function ReviewedThisWeek({ items, className = "" }: Props) {
                 {item.headline}
               </p>
               {meta && (
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground/70 mt-1">
+                <p className="ui-label text-muted-foreground mt-1">
                   {meta}
                 </p>
               )}
@@ -82,7 +82,7 @@ export function ReviewedThisWeek({ items, className = "" }: Props) {
       {items.length > 3 && (
         <button
           onClick={() => setShowAll((current) => !current)}
-          className="font-mono text-[10px] uppercase tracking-[0.15em] text-primary hover:text-primary/75"
+          className="ui-label text-primary hover:text-primary/75"
         >
           {showAll ? "Show less" : `See all ${items.length}`}
         </button>

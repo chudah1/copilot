@@ -37,7 +37,7 @@ export default function ResearchLandingPage() {
     <header className={returning ? styles.compact : styles.intro}>
       <div>
         <h1>{returning ? "Company research" : "Understand the business before you invest."}</h1>
-        {!returning && <p>Look up a US filing to see how sales, profit and cash flow have changed. Follow the figures you care about, even if you don’t own shares.</p>}
+        {!returning && <p>Search by company or ticker to see sales, profit and cash flow from US filings.</p>}
       </div>
       <StressTestSearch showExamples={!returning} />
     </header>

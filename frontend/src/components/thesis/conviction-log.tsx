@@ -1,5 +1,6 @@
 "use client";
 
+import { evidenceLabel } from "@/lib/evidence-label";
 import { useState } from "react";
 import { formatDate } from "@/lib/utils";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -50,18 +51,6 @@ const SEVERITY_COLOR: Record<string, string> = {
   low: "text-muted-foreground",
 };
 
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  price_move: "Price move",
-  earnings_surprise: "Earnings surprise",
-  earnings_call_transcript: "Earnings call",
-  upcoming_earnings: "Upcoming earnings",
-  metric_threshold: "Metric breach",
-  edgar_8k: "SEC filing",
-  insider_transaction: "Insider activity",
-  gemini_news: "News",
-  news_keyword_match: "News",
-  news_or_earnings_candidate: "News",
-};
 
 const BUCKET_LABELS: Record<string, string> = {
   held: "Held",
@@ -135,7 +124,7 @@ function SimpleEntry({ entry }: { entry: ConvictionLogEntry }) {
   const parsedEvidence = isEvidence ? parseEvidenceContent(entry.content) : null;
   const meta = entry.metadata_json ?? {};
   const eventType =
-    typeof meta.event_type === "string" ? EVENT_TYPE_LABELS[meta.event_type] ?? meta.event_type.replaceAll("_", " ") : null;
+    typeof meta.event_type === "string" ? evidenceLabel(meta.event_type) : null;
   const severity =
     typeof meta.severity === "string" ? meta.severity : null;
 
@@ -149,22 +138,22 @@ function SimpleEntry({ entry }: { entry: ConvictionLogEntry }) {
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
+          <span className="ui-label text-muted-foreground">
             {entryLabel(entry.entry_type)}
           </span>
-          <span className="font-mono text-[10px] text-muted-foreground/40">
+          <span className="text-xs text-muted-foreground/40">
             {formatDate(entry.created_at)}
           </span>
           {isEvidence && eventType && (
             <>
               <span className="text-border/40 text-xs">·</span>
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-foreground/60">
+              <span className="ui-label text-foreground/60">
                 {eventType}
               </span>
             </>
           )}
           {isEvidence && severity && (
-            <span className={`font-mono text-[10px] uppercase tracking-[0.12em] ${SEVERITY_COLOR[severity] ?? "text-muted-foreground"}`}>
+            <span className={`ui-label ${SEVERITY_COLOR[severity] ?? "text-muted-foreground"}`}>
               {severity}
             </span>
           )}
@@ -180,7 +169,7 @@ function SimpleEntry({ entry }: { entry: ConvictionLogEntry }) {
               </p>
             )}
             {parsedEvidence.nextStep && (
-              <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground/70">
+              <p className="ui-label text-muted-foreground">
                 {parsedEvidence.nextStep}
               </p>
             )}
@@ -227,17 +216,17 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
       {/* Header row */}
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
+          <span className="ui-label text-muted-foreground">
             {isMergedEvidence ? "Evidence & decision" : "Decision"}
           </span>
-          <span className="font-mono text-[10px] text-muted-foreground/40">
+          <span className="text-xs text-muted-foreground/40">
             {formatDate(entry.created_at)}
           </span>
           {action && (
             <>
               <span className="text-border/40 text-xs">·</span>
               <span
-                className={`font-mono text-[10px] uppercase tracking-[0.12em] ${ACTION_COLOR[action] ?? "text-muted-foreground"}`}
+                className={`ui-label ${ACTION_COLOR[action] ?? "text-muted-foreground"}`}
               >
                 {ACTION_LABELS[action] ?? action}
               </span>
@@ -245,14 +234,14 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
           )}
         </div>
         <span
-          className={`font-mono text-[9px] uppercase tracking-[0.15em] border px-1.5 py-0.5 shrink-0 ${outcomeCls}`}
+          className={`ui-label border px-1.5 py-0.5 shrink-0 ${outcomeCls}`}
         >
           {outcomeLabel}
         </span>
       </div>
 
       {bucketLabel && (
-        <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+        <p className="mb-3 ui-label text-muted-foreground">
           {bucketLabel} call
         </p>
       )}
@@ -262,7 +251,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
           <p className="font-sans text-sm text-foreground leading-snug">
             {entry.event_title}
           </p>
-          <p className="font-mono text-[10px] text-muted-foreground/60 mt-1">
+          <p className="text-xs text-muted-foreground/60 mt-1">
             {entry.event_severity && (
               <span className={`uppercase tracking-[0.12em] ${SEVERITY_COLOR[entry.event_severity] ?? "text-muted-foreground"}`}>
                 {entry.event_severity}
@@ -284,7 +273,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
       <div className="grid md:grid-cols-2 gap-3 empty:hidden">
         {entry.bet_text && (
           <div className="border border-border/40 bg-muted/20 px-3 py-2.5">
-            <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground mb-1">
+            <p className="ui-label text-muted-foreground mb-1">
               What you were relying on
             </p>
             <p className="font-sans text-[13px] text-foreground/80 leading-snug">
@@ -295,7 +284,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
 
         {entry.what_would_change_my_mind && (
           <div className="border border-border/40 bg-muted/20 px-3 py-2.5">
-            <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground mb-1">
+            <p className="ui-label text-muted-foreground mb-1">
               Your exit condition
             </p>
             <p className="font-sans text-[13px] text-foreground/80 leading-snug">
@@ -307,7 +296,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
 
       {notes && (
         <div className="mt-2.5 border border-border/50 bg-background/70 px-3 py-2.5">
-          <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Notes you added
           </p>
           <p className="mt-1.5 font-sans text-[13px] leading-relaxed text-foreground/80">
@@ -318,7 +307,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
 
       {entry.resolution_read ? (
         <div className="mt-3 border border-border/50 bg-background/72 px-3 py-2.5">
-          <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground mb-1">
+          <p className="ui-label text-muted-foreground mb-1">
             What happened next
           </p>
           <p className="font-sans text-[13px] text-foreground/85 leading-relaxed">
@@ -326,7 +315,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
           </p>
         </div>
       ) : entry.follow_up_at ? (
-        <p className="mt-3 font-mono text-[10px] text-primary/70">
+        <p className="mt-3 text-xs text-primary/70">
           Outcome check {formatDate(entry.follow_up_at)}
         </p>
       ) : null}
@@ -385,7 +374,7 @@ export function ConvictionLog({
       <div className="product-panel p-5 sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               {copy.title}
             </p>
             <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -396,7 +385,7 @@ export function ConvictionLog({
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 {copy.age}
               </p>
               <InfoTip label={copy.age}>
@@ -415,7 +404,7 @@ export function ConvictionLog({
           </div>
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Reviews completed
               </p>
               <InfoTip label="Reviews completed">
@@ -432,7 +421,7 @@ export function ConvictionLog({
           </div>
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Tested calls
               </p>
               <InfoTip label="Tested calls">
@@ -445,7 +434,7 @@ export function ConvictionLog({
           </div>
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Open follow-ups
               </p>
               <InfoTip label="Open follow-ups">
@@ -461,7 +450,7 @@ export function ConvictionLog({
 
       {loading ? (
         <div className="product-panel p-5 sm:p-6">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground/40 animate-pulse">
+          <p className="ui-label text-muted-foreground animate-pulse">
             Loading decision trail…
           </p>
         </div>
@@ -472,7 +461,7 @@ export function ConvictionLog({
               <div className="product-panel p-5 sm:p-6">
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Tested calls
                     </p>
                     <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -480,7 +469,7 @@ export function ConvictionLog({
                     </p>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Outcomes
                     </p>
                     <p className="mt-1 font-sans text-xs text-foreground/75">
@@ -495,7 +484,7 @@ export function ConvictionLog({
               {resolvedDecisionEntries.length > 2 && (
                 <button
                   onClick={() => setShowResolved((current) => !current)}
-                  className="w-full border border-border/60 bg-background/60 px-4 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:border-primary/35"
+                  className="w-full border border-border/60 bg-background/60 px-4 py-3 ui-label text-primary transition-colors hover:border-primary/35"
                 >
                   {showResolved ? "Show fewer tested calls" : `See all ${resolvedDecisionEntries.length} tested calls`}
                 </button>
@@ -507,7 +496,7 @@ export function ConvictionLog({
             <section className="space-y-3">
               <div className="product-panel p-5 sm:p-6">
                 <div className="space-y-1">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Follow-ups still open
                   </p>
                   <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -521,7 +510,7 @@ export function ConvictionLog({
               {openDecisionEntries.length > 2 && (
                 <button
                   onClick={() => setShowOpen((current) => !current)}
-                  className="w-full border border-border/60 bg-background/60 px-4 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:border-primary/35"
+                  className="w-full border border-border/60 bg-background/60 px-4 py-3 ui-label text-primary transition-colors hover:border-primary/35"
                 >
                   {showOpen ? "Show fewer open calls" : `See all ${openDecisionEntries.length} open calls`}
                 </button>
@@ -534,7 +523,7 @@ export function ConvictionLog({
               <div className="product-panel p-5 sm:p-6">
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Timeline
                     </p>
                     <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -552,7 +541,7 @@ export function ConvictionLog({
               {timelineEntries.length > 3 && (
                 <button
                   onClick={() => setShowTimeline((current) => !current)}
-                  className="w-full border border-border/60 bg-background/60 px-4 py-3 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:border-primary/35"
+                  className="w-full border border-border/60 bg-background/60 px-4 py-3 ui-label text-primary transition-colors hover:border-primary/35"
                 >
                   {showTimeline ? "Show less timeline" : `See all ${timelineEntries.length} timeline items`}
                 </button>

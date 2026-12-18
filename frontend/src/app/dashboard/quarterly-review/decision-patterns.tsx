@@ -112,7 +112,7 @@ export function DecisionPatterns({
   return (
     <section id={sectionId} className="space-y-3 scroll-mt-24">
       <div className="product-panel border border-border/60 bg-background/82 p-5">
-        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground mb-0.5">
+        <p className="ui-label text-muted-foreground mb-0.5">
           What your decisions reveal
         </p>
         <p className="font-sans text-xs text-muted-foreground/70">
@@ -135,7 +135,7 @@ export function DecisionPatterns({
             )}
           >
             <div className="space-y-1">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 {patternLabel(p.kind)}
               </p>
               <p className="font-sans font-medium text-base leading-snug text-foreground">{p.headline}</p>
@@ -144,7 +144,7 @@ export function DecisionPatterns({
 
             {p.examples.length > 0 && (
               <div className="space-y-2 border-t border-border/40 pt-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   Recent examples
                 </p>
                 <div className="grid gap-2">
@@ -172,7 +172,7 @@ export function DecisionPatterns({
                         </div>
                         <div className="shrink-0 text-right">
                           {example.resolved_at && (
-                            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                            <p className="ui-label text-muted-foreground">
                               {formatDate(example.resolved_at)}
                             </p>
                           )}
@@ -180,12 +180,12 @@ export function DecisionPatterns({
                       </div>
 
                       <div className="mt-3 flex items-center justify-between gap-3 border-t border-border/50 pt-3">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           {example.decided_at ? `Decided ${formatDate(example.decided_at)}` : "Decision saved"}
                         </p>
                         <Link
                           href={positionDecisionTrailHref(example.ticker)}
-                          className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary transition-colors hover:border-primary/50"
+                          className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/50"
                         >
                           {exampleActionCopy(p.kind, example.bucket)}
                         </Link>
@@ -201,7 +201,7 @@ export function DecisionPatterns({
       {variant === "compact" && orderedPatterns.length > 1 && (
         <Link
           href="#decision-patterns"
-          className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary transition-colors hover:border-primary/50"
+          className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/50"
         >
           See all patterns
         </Link>

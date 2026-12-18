@@ -22,18 +22,18 @@ import type {
 function toneClasses(tone: string | null | undefined) {
   if (tone === "warning") {
     return {
-      panel: "border-amber-500/25 bg-[linear-gradient(180deg,rgba(245,158,11,0.10),rgba(255,255,255,0.88))]",
+      panel: "border-amber-500/25 bg-card",
       pill: "border-amber-600/20 bg-amber-600/10 text-amber-800",
     };
   }
   if (tone === "calm") {
     return {
-      panel: "border-emerald-500/25 bg-[linear-gradient(180deg,rgba(16,185,129,0.10),rgba(255,255,255,0.9))]",
+      panel: "border-emerald-500/25 bg-card",
       pill: "border-emerald-600/20 bg-emerald-600/10 text-emerald-800",
     };
   }
   return {
-    panel: "border-border/70 bg-[linear-gradient(180deg,rgba(148,163,184,0.08),rgba(255,255,255,0.94))]",
+    panel: "border-border/70 bg-card",
     pill: "border-border bg-background text-foreground/70",
   };
 }
@@ -141,23 +141,27 @@ export function BehavioralMemoryStrip({
     memory.primary_pattern && memory.primary_pattern.hits > 0 ? `Held up ${memory.primary_pattern.hits}` : null,
   ].filter((value): value is string => Boolean(value));
 
+  if (!recentDecisions.length && !memory.primary_pattern && !hasFollowThroughStats && !memory.open_followups_count) return null;
+
   return (
-    <section className="grid gap-4 xl:grid-cols-12">
+    <details className="border-t">
+      <summary className="py-5 font-medium text-primary">Decision history and patterns</summary>
+      <section className="grid gap-4 xl:grid-cols-12">
       <div className={cn("product-panel border p-5 sm:p-6 xl:col-span-5", tone.panel)}>
         <div className="space-y-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="border border-border/70 bg-background/80 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                Behavioral memory
+              <span className="border border-border/70 bg-background/80 px-2 py-1 ui-label text-muted-foreground">
+                Decision patterns
               </span>
-              <span className={cn("border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.16em]", tone.pill)}>
+              <span className={cn("border px-2 py-1 ui-label", tone.pill)}>
                 {memory.has_pattern ? patternMeta.chip : "Learning"}
               </span>
             </div>
             <h2 className="max-w-2xl type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.9rem]">
               {memory.has_pattern && memory.primary_pattern
                 ? memory.primary_pattern.headline
-                : "PenKeep is starting to recognize your decision style."}
+                : "No recurring pattern yet."}
             </h2>
             <p className="max-w-2xl font-sans text-sm leading-relaxed text-foreground/82">
               {memory.has_pattern && memory.primary_pattern
@@ -174,7 +178,7 @@ export function BehavioralMemoryStrip({
               {summaryChips.map((chip) => (
                 <span
                   key={chip}
-                  className="border border-border/60 bg-background/70 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground"
+                  className="border border-border/60 bg-background/70 px-2.5 py-1 ui-label text-muted-foreground"
                 >
                   {chip}
                 </span>
@@ -184,7 +188,7 @@ export function BehavioralMemoryStrip({
 
           {livePressure && (
             <div className="border-t border-border/50 pt-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Why this matters now
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/82">
@@ -195,7 +199,7 @@ export function BehavioralMemoryStrip({
 
           <Link
             href={memory.has_pattern ? patternMeta.href : "/dashboard/quarterly-review#decision-patterns"}
-            className="inline-flex items-center gap-2 border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:border-primary/45"
+            className="inline-flex items-center gap-2 border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/45"
           >
             {decisionMemoryCta(memory)}
             <ArrowRight className="h-3.5 w-3.5" />
@@ -206,8 +210,8 @@ export function BehavioralMemoryStrip({
       <div className="product-panel border border-border/70 bg-background/88 p-5 sm:p-6 xl:col-span-3">
         <div className="space-y-5">
           <div className="space-y-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-              Outcome memory
+            <p className="ui-label text-muted-foreground">
+              Outcomes
             </p>
             <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
               What happens after you act
@@ -220,7 +224,7 @@ export function BehavioralMemoryStrip({
           {hasFollowThroughStats ? (
             <div className="grid grid-cols-2 gap-2">
               <div className="border border-border/60 bg-background/70 px-3 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   Resolved later
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-foreground">
@@ -228,7 +232,7 @@ export function BehavioralMemoryStrip({
                 </p>
               </div>
               <div className="border border-border/60 bg-background/70 px-3 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   Acted on prompt
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-foreground">
@@ -236,7 +240,7 @@ export function BehavioralMemoryStrip({
                 </p>
               </div>
               <div className="border border-emerald-700/15 bg-emerald-500/8 px-3 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-emerald-800">
+                <p className="ui-label text-emerald-800">
                   Held up
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-emerald-900">
@@ -244,7 +248,7 @@ export function BehavioralMemoryStrip({
                 </p>
               </div>
               <div className="border border-amber-700/15 bg-amber-500/8 px-3 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-amber-800">
+                <p className="ui-label text-amber-800">
                   Kept worsening
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-amber-900">
@@ -265,7 +269,7 @@ export function BehavioralMemoryStrip({
       <div className="product-panel border border-border/70 bg-background/88 p-5 sm:p-6 xl:col-span-4">
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               Decision trail
             </p>
             <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
@@ -294,7 +298,7 @@ export function BehavioralMemoryStrip({
                         })}
                       </p>
                     </div>
-                    <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <span className="shrink-0 ui-label text-muted-foreground">
                       {timeAgo(entry.created_at)}
                     </span>
                   </div>
@@ -311,13 +315,14 @@ export function BehavioralMemoryStrip({
 
           <Link
             href={decisionTrailHref}
-            className="inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:text-primary/75"
+            className="inline-flex items-center gap-2 ui-label text-primary transition-colors hover:text-primary/75"
           >
             View decision trail
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
       </div>
-    </section>
+      </section>
+    </details>
   );
 }

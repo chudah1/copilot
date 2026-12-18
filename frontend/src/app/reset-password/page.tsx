@@ -8,8 +8,6 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/errors";
 
-const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
-
 function ResetPasswordInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -46,27 +44,18 @@ function ResetPasswordInner() {
   if (!token) {
     return (
       <AuthShell
-        eyebrow="Password Reset"
+
         title="Invalid link."
         description="Request a new reset link."
-        asideHeading="Try again"
-        asideBody="Use the newest reset email."
-        asideItems={[
-          {
-            eyebrow: "Link",
-            title: "Open the newest one.",
-            body: "Older reset emails may no longer work.",
-          },
-        ]}
         footer={(
-          <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
+          <p className="text-sm text-muted-foreground text-center">
             <Link href="/forgot-password" className="underline underline-offset-2 hover:text-foreground transition-colors">
               Request a new reset link
             </Link>
           </p>
         )}
       >
-        <div className="max-w-sm space-y-4">
+        <div className="max-w-sm space-y-5">
           <p className="font-sans text-sm text-muted-foreground leading-relaxed">
             Request another reset email and open the newest link instead.
           </p>
@@ -77,23 +66,14 @@ function ResetPasswordInner() {
 
   return (
     <AuthShell
-      eyebrow="Password Reset"
+
       title="Set a new password."
       description="You will sign in again after this."
-      asideHeading="After reset"
-      asideBody="Head back to sign in."
-      asideItems={[
-        {
-          eyebrow: "Password",
-          title: "Use something you can keep.",
-          body: "At least 8 characters.",
-        },
-      ]}
     >
       <div className="max-w-sm">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="password" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+            <label htmlFor="password" className="text-sm font-medium block">
               New password
             </label>
             <input
@@ -103,10 +83,10 @@ function ResetPasswordInner() {
               onChange={(e) => setPassword(e.target.value)}
               required
               autoFocus
-              className={inputCls}
+              className="auth-input"
             />
             {password.length > 0 && (
-              <p className={`font-mono text-[10px] tracking-[0.1em] transition-colors ${passwordOk ? "text-emerald-600" : "text-muted-foreground/60"}`}>
+              <p className={`text-sm transition-colors ${passwordOk ? "text-emerald-600" : "text-muted-foreground/60"}`}>
                 {passwordOk ? "✓ 8+ characters" : `${password.length}/8 characters`}
               </p>
             )}
@@ -116,8 +96,8 @@ function ResetPasswordInner() {
             <p className="font-sans text-sm text-destructive" role="alert">{error}</p>
           )}
 
-          <Button type="submit" className="w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
-            <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Set new password</span>
+          <Button type="submit" className="h-12 w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
+            <span className="text-sm font-medium">Set new password</span>
           </Button>
         </form>
       </div>

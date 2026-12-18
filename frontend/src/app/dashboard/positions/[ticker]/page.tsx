@@ -7,7 +7,7 @@ import { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
-import { ageInDays, getCaseReviewPressure } from "@/lib/decision-state";
+import { getCaseReviewPressure } from "@/lib/decision-state";
 import {
   clearPreActionCheckpointDraft,
   loadPreActionCheckpointDraft,
@@ -74,13 +74,11 @@ import {
   getDecisionPrompt,
   getThesisHandoffPrompt,
   getBlindSpotArrivalCopy,
-  getMonitoringCalmState,
   describeWatchHint,
   getMonitoringPreviewItems,
   buildPostSaveNotice,
   buildPostDecompositionNotice,
   buildPostConfirmationNotice,
-  buildPostReviewClearNotice,
   buildPostInvalidationNotice,
   buildCheckNowNotice,
   isRecentEvent,
@@ -177,10 +175,12 @@ function PositionDetailInner() {
 
   const refreshPulse = async (holdingId: string) => {
     const portfolioPulse = await api.get<PortfolioPulse>("/api/portfolio/pulse").catch(() => null);
-    setPulse(portfolioPulse?.pulses.find((p) => p.holding_id === holdingId) ?? null);
+    const updated = portfolioPulse?.pulses.find((p) => p.holding_id === holdingId) ?? null;
+    setPulse(updated);
     if (portfolioPulse) {
       await mutateSWR("/api/portfolio/pulse", portfolioPulse, { revalidate: false });
     }
+    return updated;
   };
 
   const syncRouteTab = (nextActiveTab: TabId, nextThesisSubTab: ThesisSubTab) => {
@@ -760,21 +760,22 @@ function PositionDetailInner() {
     result: SubmitClaimReviewsResponse,
     thesisAction: "keep_lowered" | "rewrite" | "invalidate" | null,
   ) => {
-    const [refreshedEvents] = await Promise.all([
+    const [refreshedPulse] = await Promise.all([
+      holding ? refreshPulse(holding.id) : Promise.resolve(),
       refreshEvents(),
       refreshConvictionLog(),
       refreshCurrentThesis(),
       refreshOpenLoops(),
-      holding ? refreshPulse(holding.id) : Promise.resolve(),
     ]);
+    const resolved = refreshedPulse ? refreshedPulse.unresolved_event_count === 0 : null;
     if (thesisAction === "invalidate") {
       openThesisSubTab("thesis");
       setNextStepNotice(buildPostInvalidationNotice(onboardingState?.investor_profile ?? null));
     } else if (thesisAction === "rewrite") {
       openThesisSubTab("thesis");
       beginEditing();
-    } else if (refreshedEvents && refreshedEvents.every((candidate) => candidate.review_action)) {
-      setNextStepNotice(buildPostReviewClearNotice(onboardingState?.investor_profile ?? null));
+    } else {
+      setNextStepNotice(null);
     }
     if (typeof window !== "undefined") {
       window.localStorage.setItem(
@@ -783,7 +784,7 @@ function PositionDetailInner() {
           ticker: holding?.ticker,
           action: thesisAction ?? "check_in",
           assumption_label: null,
-          resolved_all: Boolean(refreshedEvents && refreshedEvents.every((candidate) => candidate.review_action)),
+          resolved_all: resolved,
           thesis_status: result.thesis_status,
           saved_at: new Date().toISOString(),
         }),
@@ -975,9 +976,6 @@ function PositionDetailInner() {
         ? "reason"
         : "reason";
 
-  const lastReviewedEvent = events.filter((e) => e.review_action).sort((a, b) =>
-    new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  )[0];
   const activeSignalCount =
     decompositionEnvelope?.decomposition?.claims.reduce(
       (sum, claim) =>
@@ -1009,15 +1007,6 @@ function PositionDetailInner() {
     }
     openThesisSubTab(section === "checks" ? "signals" : section === "history" ? "log" : "thesis");
   };
-  const monitoringCalmState = getMonitoringCalmState({
-    hasReviewedEvents: events.some((event) => Boolean(event.review_action)),
-    lastReviewedEventAgeDays: lastReviewedEvent ? ageInDays(lastReviewedEvent.created_at) : null,
-    upcomingEarnings,
-    monitoringPreviewItems,
-    watchHints: earningsWatchList,
-    activeSignalCount,
-    investorProfile: onboardingState?.investor_profile ?? null,
-  });
   const invalidatedTheses = theses.filter((t) => t.status === "invalidated");
   const blindSpotArrivalCopy = getBlindSpotArrivalCopy(onboardingState?.investor_profile ?? null);
   const editorSeedThesis = activeThesis ?? latestInvalidatedThesis ?? null;
@@ -1175,7 +1164,7 @@ function PositionDetailInner() {
             animate={{ opacity: 1, y: 0 }}
             className="mt-5 border border-amber-500/25 bg-amber-500/8 px-5 py-4 space-y-3"
           >
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-700">
+            <p className="ui-label text-amber-700">
               {blindSpotArrivalCopy.eyebrow}
             </p>
             <div className="space-y-1.5">
@@ -1188,7 +1177,7 @@ function PositionDetailInner() {
             </div>
             <button
               onClick={() => beginEditing(true)}
-              className="inline-flex items-center border border-amber-500/30 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-amber-800 transition-colors hover:border-amber-500/45"
+              className="inline-flex items-center border border-amber-500/30 bg-background/72 px-3 py-2 ui-label rounded-md text-amber-800 transition-colors hover:border-amber-500/45"
             >
               {blindSpotArrivalCopy.cta}
             </button>
@@ -1203,7 +1192,7 @@ function PositionDetailInner() {
           >
             <div className="flex items-start justify-between gap-4">
               <div className="space-y-2">
-                <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
+                <p className="ui-label text-primary">
                   {nextStepNotice.eyebrow}
                 </p>
                 <div className="space-y-1">
@@ -1217,7 +1206,7 @@ function PositionDetailInner() {
               </div>
               <button
                 onClick={() => setNextStepNotice(null)}
-                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground"
               >
                 Dismiss
               </button>
@@ -1225,7 +1214,7 @@ function PositionDetailInner() {
             {nextStepNotice.ctaLabel && nextStepNotice.action && (
               <button
                 onClick={handleNextStepAction}
-                className="inline-flex items-center border border-primary/30 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-primary transition-colors hover:border-primary/45"
+                className="inline-flex items-center border border-primary/30 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/45"
               >
                 {nextStepNotice.ctaLabel}
               </button>
@@ -1239,7 +1228,7 @@ function PositionDetailInner() {
             animate={{ opacity: 1, y: 0 }}
             className={`mt-5 border px-5 py-4 space-y-3 ${decisionPrompt.tone}`}
           >
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-foreground/70">
+            <p className="ui-label text-foreground/70">
               {decisionPrompt.eyebrow}
             </p>
             <div className="space-y-1.5">
@@ -1259,7 +1248,7 @@ function PositionDetailInner() {
                 }
                 openMainTab("monitoring");
               }}
-              className="font-mono text-[10px] uppercase tracking-[0.15em] text-primary hover:text-primary/80 transition-colors"
+              className="ui-label text-primary hover:text-primary/80 transition-colors"
             >
               {decisionPrompt.ctaLabel}
             </button>
@@ -1273,10 +1262,10 @@ function PositionDetailInner() {
             className="mt-5 border border-sky-500/25 bg-sky-500/8 px-5 py-4 space-y-3"
           >
             <div className="flex items-center gap-3">
-              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-sky-700">
+              <span className="ui-label text-sky-700">
                 ● Earnings in {upcomingEarnings.days_until === 0 ? "today" : upcomingEarnings.days_until === 1 ? "tomorrow" : `${upcomingEarnings.days_until} days`}
               </span>
-              <span className="font-mono text-[10px] text-muted-foreground">{formatDate(upcomingEarnings.report_date)}</span>
+              <span className="text-xs text-muted-foreground">{formatDate(upcomingEarnings.report_date)}</span>
             </div>
             {earningsWatchList.length > 0 ? (
               <div className="flex flex-wrap gap-2">
@@ -1301,7 +1290,7 @@ function PositionDetailInner() {
             className="mt-5 border border-amber-500/25 bg-amber-500/8 px-5 py-4 space-y-4"
           >
             <div>
-              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-700">
+              <span className="ui-label text-amber-700">
                 ● Earnings just landed
               </span>
               <p className="font-sans text-sm text-foreground/80 leading-relaxed mt-1">
@@ -1316,7 +1305,7 @@ function PositionDetailInner() {
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => setShowEarningsReview(true)}
-                className="font-mono text-[10px] uppercase tracking-[0.15em] border border-amber-600/40 text-amber-700 bg-amber-50 hover:bg-amber-100 px-4 py-2 transition-colors"
+                className="ui-label rounded-md border border-amber-600/40 text-amber-700 bg-amber-50 hover:bg-amber-100 px-4 py-2 transition-colors"
               >
                 {onboardingState?.investor_profile === "thesis_driven"
                   ? "Review thesis step by step →"
@@ -1355,16 +1344,16 @@ function PositionDetailInner() {
               <>
                 {/* Action prompt */}
                 {thesisInsights.canReaffirm && !editing && !suppressSecondaryThesisPrompts && (
-                  <div className="product-panel border border-primary/20 bg-primary/[0.04] px-4 py-3 flex items-start justify-between gap-4">
+                  <div className="product-panel border border-primary/20 bg-primary/[0.04] px-5 py-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
                     <p className="font-sans text-sm text-foreground/80 leading-relaxed max-w-xl">
                       {thesisInsights.nextStep}
                     </p>
-                    <div className="flex gap-2 shrink-0">
+                    <div className="flex flex-wrap gap-2">
                       {activeThesis && thesisInsights.canReaffirm && (
                         <button
                           onClick={handleReaffirm}
                           disabled={reaffirming}
-                          className="font-mono text-[10px] uppercase tracking-[0.15em] border border-primary/40 text-primary px-4 py-2 hover:border-primary transition-colors disabled:opacity-40"
+                          className="ui-label rounded-md border border-primary/40 text-primary px-4 py-2 hover:border-primary transition-colors disabled:opacity-40"
                         >
                           {reaffirming ? "Reaffirming…" : "Still holding"}
                         </button>
@@ -1372,7 +1361,7 @@ function PositionDetailInner() {
                       {activeThesis && (
                         <button
                           onClick={() => setShowEarningsReview(true)}
-                          className="font-mono text-[10px] uppercase tracking-[0.15em] border border-border text-muted-foreground hover:text-foreground px-4 py-2 transition-colors"
+                          className="ui-label border border-border text-muted-foreground hover:text-foreground px-4 py-2 transition-colors"
                         >
                           {copy.afterEarningsCta}
                         </button>
@@ -1382,7 +1371,7 @@ function PositionDetailInner() {
                 )}
 
                 {thesisHandoffPrompt && !editing && !suppressSecondaryThesisPrompts && (
-                  <div className="product-panel border border-sky-500/25 bg-sky-500/[0.05] px-4 py-3 flex items-start justify-between gap-4">
+                  <div className="product-panel bg-card px-5 py-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
                     <div className="space-y-1">
                       <p className="font-sans text-sm text-foreground/90 leading-relaxed max-w-xl">
                         {thesisHandoffPrompt.title}
@@ -1398,7 +1387,7 @@ function PositionDetailInner() {
                           void handleGenerateDecomposition();
                         }
                       }}
-                      className="font-mono text-[10px] uppercase tracking-[0.15em] text-primary px-4 py-2 hover:text-primary/80 transition-colors shrink-0"
+                      className="ui-label rounded-md bg-primary text-white px-4 py-3 hover:bg-primary/90 transition-colors shrink-0"
                     >
                       {thesisHandoffPrompt.ctaLabel}
                     </button>
@@ -1468,7 +1457,7 @@ function PositionDetailInner() {
                         animate={{ opacity: 1, y: 0 }}
                         className="border border-sky-500/25 bg-sky-500/8 px-4 py-3"
                       >
-                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-sky-700">
+                        <p className="ui-label text-sky-700">
                           Decision trail
                         </p>
                         <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/82">
@@ -1513,7 +1502,7 @@ function PositionDetailInner() {
                             <div className="product-panel p-5 sm:p-6">
                               <div className="space-y-2">
                                 <div className="flex items-center gap-1">
-                                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                                  <p className="ui-label text-muted-foreground">
                                     Optional extra checks
                                   </p>
                                   <InfoTip label="Optional extra checks">
@@ -1526,7 +1515,7 @@ function PositionDetailInner() {
                               </div>
                               <button
                                 onClick={() => setShowAnalysis((s) => !s)}
-                                className="mt-4 inline-flex items-center border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-primary transition-colors hover:border-primary/45"
+                                className="mt-4 inline-flex items-center border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/45"
                               >
                                 {showAnalysis ? "Hide checks" : "Show checks"}
                               </button>
@@ -1554,7 +1543,7 @@ function PositionDetailInner() {
                                 {monitoringPreviewItems.length > 0 && (
                                   <div className="product-panel p-5 sm:p-6 space-y-4">
                                     <div className="space-y-1.5">
-                                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                                      <p className="ui-label text-muted-foreground">
                                         Saved watch rules
                                       </p>
                                       <p className="font-sans text-sm text-foreground/80 leading-relaxed">
@@ -1580,7 +1569,7 @@ function PositionDetailInner() {
                                       ? "Turn these rules into live checks."
                                       : `Set up checks from your ${thesisLabel}.`}
                                   </p>
-                                  <button onClick={handleGenerateDecomposition} className="font-mono text-[10px] uppercase tracking-[0.15em] border border-primary/40 text-primary px-5 py-2.5 hover:border-primary transition-colors">
+                                  <button onClick={handleGenerateDecomposition} className="ui-label rounded-md border border-primary/40 text-primary px-5 py-2.5 hover:border-primary transition-colors">
                                     Set up monitoring checks
                                   </button>
                                 </div>
@@ -1599,7 +1588,7 @@ function PositionDetailInner() {
 
                         <aside className="space-y-5 xl:sticky xl:top-[7.5rem]">
                           <div className="product-panel p-5 sm:p-6">
-                            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                            <p className="ui-label text-muted-foreground">
                               How to review this setup
                             </p>
                             <div className="mt-3 space-y-3">
@@ -1639,7 +1628,7 @@ function PositionDetailInner() {
 
                         <aside className="space-y-5 xl:sticky xl:top-[7.5rem]">
                           <div className="product-panel p-5 sm:p-6">
-                            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                            <p className="ui-label text-muted-foreground">
                               What this trail shows
                             </p>
                             <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
@@ -1649,7 +1638,7 @@ function PositionDetailInner() {
 
                           {invalidatedTheses.length > 0 && (
                             <div className="product-panel p-5 sm:p-6 space-y-3">
-                              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                              <p className="ui-label text-muted-foreground">
                                 {onboardingState?.investor_profile === "thesis_driven" ? "Previous theses" : "Previous reasons"}
                               </p>
                               <div className="space-y-3">
@@ -1659,7 +1648,7 @@ function PositionDetailInner() {
                                     {t.invalidation_reason && (
                                       <p className="font-sans text-xs text-muted-foreground">Closed: {t.invalidation_reason}</p>
                                     )}
-                                    <p className="font-mono text-[10px] text-muted-foreground/60">{formatDate(t.updated_at)}</p>
+                                    <p className="text-xs text-muted-foreground/60">{formatDate(t.updated_at)}</p>
                                   </div>
                                 ))}
                               </div>
@@ -1674,10 +1663,10 @@ function PositionDetailInner() {
                 {/* No thesis empty state */}
                 {!activeThesis && !editing && (
                   <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(16rem,20rem)]">
-                    <section className="product-panel overflow-hidden border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6">
+                    <section className="product-panel overflow-hidden border border-border/70 bg-card p-5 sm:p-6">
                       <div className="space-y-5">
                         <div className="space-y-2">
-                          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
+                          <p className="ui-label text-primary">
                             {firstWriteGuide.eyebrow}
                           </p>
                           <div className="space-y-2">
@@ -1693,7 +1682,7 @@ function PositionDetailInner() {
                         <div className="grid gap-3 sm:grid-cols-3">
                           {firstWriteChecklist.map((item) => (
                             <div key={item.label} className="border border-border/70 bg-background/75 p-4">
-                              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                              <p className="ui-label text-muted-foreground">
                                 {item.label}
                               </p>
                               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/85">
@@ -1706,7 +1695,7 @@ function PositionDetailInner() {
                         <div className="flex flex-wrap items-center gap-3">
                           <button
                             onClick={() => beginEditing(true)}
-                            className="bg-primary px-5 py-2.5 font-mono text-[10px] uppercase tracking-[0.18em] text-primary-foreground transition-colors hover:bg-primary/90"
+                            className="bg-primary px-5 py-2.5 ui-label rounded-md text-primary-foreground transition-colors hover:bg-primary/90"
                           >
                             {firstWriteGuide.cta}
                           </button>
@@ -1720,7 +1709,7 @@ function PositionDetailInner() {
                     </section>
 
                     <aside className="product-panel p-5 sm:p-6">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                      <p className="ui-label text-muted-foreground">
                         What this unlocks
                       </p>
                       <div className="mt-4 space-y-3">
@@ -1770,18 +1759,18 @@ function PositionDetailInner() {
                   alertEventId={searchParams.get("event")}
                   hasThesis={Boolean(activeThesis)}
                   thesisId={activeThesis?.id ?? null}
-                  ticker={holding?.ticker ?? ticker}
+                  ticker={cleanTicker(holding?.ticker ?? ticker)}
                   writtenCase={{
                     whyOwnIt: activeThesis?.why_own_it ?? "",
                     stillTrueIf: activeThesis?.must_remain_true ?? null,
                     breaksIf: activeThesis?.what_would_change_my_mind ?? null,
                   }}
                   investorProfile={onboardingState?.investor_profile ?? null}
-                  events={events}
+                  pulse={pulse}
                   pendingDecisionCount={pendingDecisionCount}
                   activeSignalCount={activeSignalCount}
                   hasSignals={hasSignals}
-                  calmState={monitoringCalmState}
+                  upcomingEarnings={upcomingEarnings}
                   decompositionLoading={decompositionLoading}
                   emptyCopy={{ title: copy.monitoringEmptyTitle, body: copy.monitoringEmptyBody, cta: copy.monitoringEmptyCta }}
                   reviewedItems={reviewedItems}

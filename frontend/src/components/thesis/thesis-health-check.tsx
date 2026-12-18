@@ -60,7 +60,7 @@ export function ThesisHealthCheck({
     return (
       <div className="product-panel p-5 sm:p-6">
         <div className="space-y-2">
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             {copy.title}
           </p>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -83,7 +83,7 @@ export function ThesisHealthCheck({
     <div className="product-panel overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-border/40 p-5 sm:p-6">
         <div className="min-w-0 flex-1 basis-56 space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             {copy.title}
           </p>
           <p className="font-sans text-sm leading-relaxed text-foreground/80">
@@ -101,7 +101,7 @@ export function ThesisHealthCheck({
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-sm">
           {result.current_price != null && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Price</p>
+              <p className="truncate ui-label text-muted-foreground">Price</p>
               <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                 {formatCurrency(result.current_price, result.currency)}
               </p>
@@ -109,7 +109,7 @@ export function ThesisHealthCheck({
           )}
           {result.sector && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Sector</p>
+              <p className="truncate ui-label text-muted-foreground">Sector</p>
               <p className="mt-2 truncate font-sans text-sm leading-none text-foreground" title={result.sector}>
                 {result.sector}
               </p>
@@ -118,7 +118,7 @@ export function ThesisHealthCheck({
           {result.pe_ratio != null && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
               <div className="flex items-center gap-1">
-                <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">P/E ratio</p>
+                <p className="truncate ui-label text-muted-foreground">P/E ratio</p>
                 <InfoTip label="P/E ratio" align="center">
                   Share price divided by annual earnings per share. A higher number means investors are paying more for each unit of current earnings.
                 </InfoTip>
@@ -130,7 +130,7 @@ export function ThesisHealthCheck({
           )}
           {result.market_cap != null && (
             <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <p className="truncate font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Market cap</p>
+              <p className="truncate ui-label text-muted-foreground">Market cap</p>
               <p className="mt-2 type-figure text-lg leading-tight text-foreground">
                 {formatLargeNumber(result.market_cap)}
               </p>
@@ -140,7 +140,7 @@ export function ThesisHealthCheck({
 
         {result.watch_hints_status.length > 0 && (
           <div>
-            <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="mb-3 ui-label text-muted-foreground">
               {copy.conditions}
             </p>
             <div className="space-y-2">
@@ -170,7 +170,7 @@ export function ThesisHealthCheck({
 
         {result.candidates.length > 0 && (
           <div>
-            <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="mb-3 ui-label text-muted-foreground">
               {copy.findings}
             </p>
             <div className="space-y-2">
@@ -186,7 +186,7 @@ export function ThesisHealthCheck({
                 return (
                   <div key={i} className="border border-border/60 bg-background/70 px-3 py-3">
                     <div className="flex items-center gap-2">
-                      <span className={`font-mono text-[10px] uppercase tracking-[0.16em] ${SEVERITY_COLORS[c.severity ?? "info"] ?? "text-muted-foreground"}`}>
+                      <span className={`ui-label ${SEVERITY_COLORS[c.severity ?? "info"] ?? "text-muted-foreground"}`}>
                         {c.event_type.replace(/_/g, " ")}
                       </span>
                       {c.severity && (

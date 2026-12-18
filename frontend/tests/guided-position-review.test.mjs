@@ -16,9 +16,11 @@ test("position changes use the guided review without duplicating the old summary
   assert.match(monitoring, /const noDecisionPending = .*pendingDecisionCount === 0/);
   assert.match(monitoring, /!noDecisionPending && thesisId/);
   assert.match(monitoring, /noDecisionPending && reviewedItems\.length > 0/);
-  assert.match(checkIn, /What needs you/);
+  assert.match(checkIn, /label: "Overview"/);
   assert.match(checkIn, /Review evidence/);
-  assert.match(checkIn, /Make the call/);
+  assert.match(checkIn, /label: "Decision"/);
+  assert.match(checkIn, /VERDICTS\[decisions\[claimKey\(claim\)\]\]/);
+  assert.doesNotMatch(checkIn, /Decision coach|Make the call/);
   assert.match(checkIn, /Save decision/);
   assert.match(checkIn, /const guidedReviewActive = guided && pendingClaims\.length > 0/);
   assert.match(checkIn, /Decision saved but follow-up refresh failed/);

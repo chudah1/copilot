@@ -46,7 +46,7 @@ export function CounterThesisCard({
       <div className="product-panel p-5 sm:p-6">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Counter case</p>
+            <p className="ui-label text-muted-foreground">Counter case</p>
             <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">{copy.body}</p>
           </div>
           <Button variant="outline" size="sm" onClick={generate}>
@@ -83,7 +83,7 @@ export function CounterThesisCard({
       <div className="cursor-pointer border-b border-border/40 px-5 py-4 sm:px-6" onClick={() => setExpanded(!expanded)}>
         <div className="flex items-center justify-between">
           <div className="space-y-1">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Counter case</p>
+            <p className="ui-label text-muted-foreground">Counter case</p>
             <p className="font-sans text-sm leading-relaxed text-foreground/80">
               Pressure-test the position against the opposite view.
             </p>
@@ -94,12 +94,12 @@ export function CounterThesisCard({
       {expanded && (
         <div className="space-y-4 px-5 py-5 sm:px-6">
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Bear case</p>
+            <p className="ui-label text-muted-foreground">Bear case</p>
             <p className="mt-2 text-sm leading-relaxed text-foreground/80">{data.bear_case}</p>
           </div>
           {data.key_risks.length > 0 && (
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Key risks</p>
+              <p className="ui-label text-muted-foreground">Key risks</p>
               <ul className="mt-2 list-disc pl-4 text-sm text-muted-foreground space-y-1">
                 {data.key_risks.map((risk, i) => <li key={i}>{risk}</li>)}
               </ul>
@@ -107,7 +107,7 @@ export function CounterThesisCard({
           )}
           {data.blind_spots.length > 0 && (
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Gaps to examine</p>
+              <p className="ui-label text-muted-foreground">Gaps to examine</p>
               <ul className="mt-2 list-disc pl-4 text-sm text-muted-foreground space-y-1">
                 {data.blind_spots.map((spot, i) => <li key={i}>{spot}</li>)}
               </ul>
@@ -115,7 +115,7 @@ export function CounterThesisCard({
           )}
           {data.suggested_additions.length > 0 && (
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 {investorProfile === "hearsay_driven" ? "Add to the reason" : "Add to the thesis"}
               </p>
               <ul className="mt-2 list-disc pl-4 text-sm text-muted-foreground space-y-1">

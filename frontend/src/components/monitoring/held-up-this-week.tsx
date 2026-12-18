@@ -37,7 +37,7 @@ export function HeldUpThisWeek({ items, className = "" }: Props) {
   return (
     <section className={`product-panel border-emerald-500/25 bg-emerald-500/5 px-4 py-4 sm:px-5 sm:py-5 space-y-4 ${className}`}>
       <div className="space-y-1">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-emerald-700">
+        <p className="ui-label text-emerald-700">
           Holding up
         </p>
         <p className="font-sans text-sm text-foreground/80 leading-relaxed">
@@ -53,7 +53,7 @@ export function HeldUpThisWeek({ items, className = "" }: Props) {
           return (
             <li key={item.event_id} className="border border-border/60 bg-background/70 px-3 py-3 space-y-1.5">
               {meta && (
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground/70">
+                <p className="ui-label text-muted-foreground">
                   {meta}
                 </p>
               )}
@@ -67,7 +67,7 @@ export function HeldUpThisWeek({ items, className = "" }: Props) {
       {items.length > 3 && (
         <button
           onClick={() => setShowAll((current) => !current)}
-          className="font-mono text-[10px] uppercase tracking-[0.15em] text-primary hover:text-primary/75"
+          className="ui-label text-primary hover:text-primary/75"
         >
           {showAll ? "Show less" : `See all ${items.length}`}
         </button>

@@ -2,7 +2,7 @@
   --forest: #174e37;
   --muted: #585d51;
   --rule: #dcdace;
-  --paper: #fcf9f1;
+  --paper: #faf9f5;
   background: var(--paper);
   font-family: var(--font-geist), sans-serif;
   color: #19221b;
@@ -16,7 +16,7 @@
   letter-spacing: -.048em;
   text-wrap: balance;
 }
-.home h2 { font-size: clamp(42px, 4.5vw, 65px); line-height: 1.04; }
+.home h2 { font-size: clamp(38px, 4vw, 56px); line-height: 1.04; }
 .hero {
   position: relative;
   isolation: isolate;
@@ -34,7 +34,7 @@
   mask-image: linear-gradient(to top, black min(90%, 39vw), transparent min(100%, 46vw));
 }
 .intro { max-width: 850px; margin: auto; }
-.intro h1 { font-size: clamp(68px, 6.8vw, 110px); }
+.intro h1 { font-size: clamp(64px, 6.4vw, 96px); }
 .intro > p { margin: 24px auto 32px; font-size: clamp(16px, 1.28vw, 20px); line-height: 1.6; color: #485047; text-wrap: pretty; }
 .search { margin: 0 auto; max-width: min(620px, 54vw); }
 .search form {
@@ -97,7 +97,7 @@
 .dropdown small { margin-left: auto; font-family: var(--font-jetbrains), monospace; }
 .section { max-width: 1200px; margin: auto; padding: clamp(64px, 7vw, 108px) 5%; box-sizing: content-box; }
 .example, .faq { display: grid; grid-template-columns: 4fr 5fr; align-items: center; gap: 7%; }
-.kicker { font: 500 11px/1.6 var(--font-jetbrains), monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--forest); margin-bottom: 20px; }
+.kicker { font: 550 14px/1.6 var(--font-geist), sans-serif; color: var(--forest); margin-bottom: 20px; }
 .description, .faq details p { font-size: 17px; color: var(--muted); margin: 22px 0; line-height: 1.65; max-width: 440px; }
 .link { color: var(--forest); gap: 10px; width: fit-content; font-weight: 550; padding: 10px 0; }
 .report { background: #fffefa; padding: clamp(18px, 2.4vw, 36px); border: 1px solid var(--rule); border-radius: 16px; box-shadow: 0 6px 30px #35291806; }

@@ -12,8 +12,6 @@ import { REGISTRATION_OPEN } from "@/lib/registration";
 import { safeAuthRedirect } from "@/lib/auth-redirect";
 import { WaitlistForm } from "@/app/_mkt/waitlist-form";
 
-const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
-
 function RegisterPageInner() {
   const { register } = useAuth();
   const searchParams = useSearchParams();
@@ -30,25 +28,11 @@ function RegisterPageInner() {
   if (!REGISTRATION_OPEN) {
     return (
       <AuthShell
-        eyebrow="Private Beta"
+
         title="Join the waitlist."
         description="PenKeep is in private beta. Leave your email and we'll send you access."
-        asideHeading="What's coming"
-        asideBody="A few names, a written reason for each, and checks that tell you when that reason breaks."
-        asideItems={[
-          {
-            eyebrow: "First step",
-            title: "Add a few names.",
-            body: "You do not need a full import to feel the product.",
-          },
-          {
-            eyebrow: "Outcome",
-            title: "Make the case explicit.",
-            body: "Write what must stay true and what would break it.",
-          },
-        ]}
         footer={(
-          <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
+          <p className="text-sm text-muted-foreground text-center">
             Already have an account?{" "}
             <Link href="/login" className="underline underline-offset-2 hover:text-foreground transition-colors">
               Sign in
@@ -82,25 +66,11 @@ function RegisterPageInner() {
 
   return (
     <AuthShell
-      eyebrow="Create Account"
-      title={followTicker ? `Follow ${followTicker}` : "Create your account."}
+
+      title={followTicker ? `Follow ${followTicker}` : "Create your account"}
       description="Save companies and see what changes in their filings. No portfolio needed."
-      asideHeading="Following"
-      asideBody="Keep your research in one place."
-      asideItems={[
-        {
-          eyebrow: "First step",
-          title: "Follow a company.",
-          body: "Pick the figures you care about or start with the main results.",
-        },
-        {
-          eyebrow: "Outcome",
-          title: "Compare the next report.",
-          body: "See the previous figure, the latest one and the filings behind both.",
-        },
-      ]}
       footer={(
-        <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
+        <p className="text-sm text-muted-foreground text-center">
           Already have an account?{" "}
           <Link
             href={redirectTo ? `/login?next=${encodeURIComponent(redirectTo)}` : "/login"}
@@ -113,9 +83,9 @@ function RegisterPageInner() {
     >
       <div className="w-full max-w-sm">
         <GoogleSignIn next={redirectTo ?? "/research"} />
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-5">
           <div className="space-y-1.5">
-            <label htmlFor="email" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+            <label htmlFor="email" className="text-sm font-medium block">
               Email
             </label>
             <input
@@ -125,12 +95,12 @@ function RegisterPageInner() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              className={inputCls}
+              className="auth-input"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="password" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+            <label htmlFor="password" className="text-sm font-medium block">
               Password
             </label>
             <input
@@ -140,10 +110,10 @@ function RegisterPageInner() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              className={inputCls}
+              className="auth-input"
             />
             {password.length > 0 && (
-              <p className={`font-mono text-[10px] tracking-[0.1em] transition-colors ${passwordOk ? "text-emerald-600" : "text-muted-foreground/60"}`}>
+              <p className={`text-sm transition-colors ${passwordOk ? "text-emerald-600" : "text-muted-foreground/60"}`}>
                 {passwordOk ? "✓ 8+ characters" : `${password.length}/8 characters`}
               </p>
             )}
@@ -155,8 +125,8 @@ function RegisterPageInner() {
             </p>
           )}
 
-          <Button type="submit" className="w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
-            <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Create account</span>
+          <Button type="submit" className="h-12 w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
+            <span className="text-sm font-medium">Create account</span>
           </Button>
         </form>
       </div>

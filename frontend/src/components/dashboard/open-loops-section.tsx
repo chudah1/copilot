@@ -78,7 +78,7 @@ export function OpenLoopsSection({
   return (
     <section className="product-panel p-4 sm:p-5">
       <div className="space-y-2">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Follow-ups
         </p>
         <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
@@ -100,10 +100,10 @@ export function OpenLoopsSection({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className={cn("border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em]", tone.chip)}>
+                    <span className={cn("border px-2 py-1 ui-label", tone.chip)}>
                       {loopLabel(loop.loop_type)}
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <span className="ui-label text-muted-foreground">
                       {ageCopy(loop.age_days)}
                     </span>
                   </div>
@@ -139,7 +139,7 @@ export function OpenLoopsSection({
               <div className="mt-3 flex items-center justify-end gap-3 border-t border-border/50 pt-3">
                 <Link
                   href={loop.cta_href}
-                  className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-primary transition-colors hover:border-primary/50"
+                  className="inline-flex items-center gap-1.5 border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/50"
                 >
                   {loopCtaLabel(loop.cta_label)}
                   <ArrowRight className="h-3 w-3" />

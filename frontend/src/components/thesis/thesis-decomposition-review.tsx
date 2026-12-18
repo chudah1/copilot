@@ -123,7 +123,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
     return (
       <div className="product-panel p-5 sm:p-6">
         <div className="flex items-center gap-3">
-          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-muted-foreground animate-pulse">
+          <span className="ui-label text-muted-foreground animate-pulse">
             Building signal map…
           </span>
         </div>
@@ -137,7 +137,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
     return (
       <div className="product-panel p-5 sm:p-6 space-y-4">
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Signal setup
           </p>
           <p className="font-sans font-medium text-base leading-snug text-foreground">
@@ -150,11 +150,11 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         <div className="flex items-center gap-4 pt-1">
           <button
             onClick={onGenerate}
-            className="font-mono text-[10px] uppercase tracking-[0.15em] bg-primary text-primary-foreground px-5 py-2.5 hover:bg-primary/90 transition-colors"
+            className="ui-label rounded-md bg-primary text-primary-foreground px-5 py-2.5 hover:bg-primary/90 transition-colors"
           >
             Generate signals
           </button>
-          <span className="font-mono text-[9px] text-muted-foreground/80 uppercase tracking-[0.15em]">
+          <span className="text-muted-foreground/80 ui-label">
             About 30s
           </span>
         </div>
@@ -167,7 +167,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
   if ((isPending || isFailed) && !isReviewable) {
     return (
       <div className="product-panel border border-red-200/60 bg-red-500/5 p-5 sm:p-6 space-y-3">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-red-600">
+        <p className="ui-label text-red-600">
           Signal setup failed
         </p>
         {envelope.message && (
@@ -178,7 +178,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         </p>
         <button
           onClick={onGenerate}
-          className="font-mono text-[10px] uppercase tracking-[0.15em] border border-border text-foreground/70 hover:text-foreground px-4 py-2 transition-colors"
+          className="ui-label border border-border text-foreground/70 hover:text-foreground px-4 py-2 transition-colors"
         >
           Retry
         </button>
@@ -216,7 +216,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Signal setup
               </p>
               <InfoTip label="Signal setup">
@@ -227,7 +227,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
               Keep what matches the case.
             </p>
           </div>
-          <span className={`shrink-0 font-mono text-[9px] uppercase tracking-[0.15em] ${
+          <span className={`shrink-0 ui-label ${
             envelope.status === "confirmed" ? "text-emerald-700"
             : envelope.status === "partially_confirmed" ? "text-amber-700"
             : "text-muted-foreground/80"
@@ -239,7 +239,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Live
               </p>
               <InfoTip label="Live signals">
@@ -253,7 +253,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
           {mon && (
             <div className="border border-border/60 bg-background/70 p-3">
               <div className="flex items-center gap-1.5">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   Watchability
                 </p>
                 <InfoTip label="Watchability">
@@ -271,7 +271,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
           {confPct != null && (
             <div className="border border-border/60 bg-background/70 p-3">
               <div className="flex items-center gap-1.5">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                <p className="ui-label text-muted-foreground">
                   Confidence
                 </p>
                 <InfoTip label="Signal setup confidence">
@@ -286,7 +286,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         </div>
 
         {!dirty && envelope.status === "draft" && activeCount > 0 && (
-          <p className="mt-4 inline-block border border-primary/20 px-2 py-1 font-mono text-[9px] uppercase tracking-[0.12em] text-primary/80">
+          <p className="mt-4 inline-block border border-primary/20 px-2 py-1 ui-label text-primary/80">
             Setup ready
           </p>
         )}
@@ -311,11 +311,11 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
                   {claim.claim_type && (
-                    <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground border border-border/60 px-1.5 py-0.5">
+                    <span className="ui-label text-muted-foreground border border-border/60 px-1.5 py-0.5">
                       {CLAIM_TYPE_LABELS[claim.claim_type] ?? claim.claim_type.replaceAll("_", " ")}
                     </span>
                   )}
-                  <span className="font-mono text-[9px] text-muted-foreground/80 tabular-nums">
+                  <span className="text-xs text-muted-foreground/80 tabular-nums">
                     {claimActiveSignals} active
                   </span>
                 </div>
@@ -334,17 +334,17 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                     <div key={entity.id} className="space-y-2">
                       {/* Entity header */}
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`font-mono text-[10px] font-medium tracking-[0.12em] ${entityActive ? "text-foreground" : "text-muted-foreground"}`}>
+                        <span className={`text-xs font-medium tracking-[0.12em] ${entityActive ? "text-foreground" : "text-muted-foreground"}`}>
                           {entity.entity_name}
                           {entity.entity_ticker ? ` (${entity.entity_ticker})` : ""}
                         </span>
                         {entity.entity_type && (
-                          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground/80 border border-border/50 px-1 py-px">
+                          <span className="ui-label text-muted-foreground/80 border border-border/50 px-1 py-px">
                             {entity.entity_type.replaceAll("_", " ")}
                           </span>
                         )}
                         {entity.confirmation_required && (
-                          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-amber-700 border border-amber-200 px-1 py-px">
+                          <span className="ui-label text-amber-700 border border-amber-200 px-1 py-px">
                             check source
                           </span>
                         )}
@@ -384,11 +384,11 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                                   }`}>
                                     {signal.signal_label ?? signal.signal_type.replaceAll("_", " ")}
                                   </p>
-                                  <span className="font-mono text-[7px] uppercase tracking-[0.15em] text-muted-foreground/80 border border-border/40 px-1 py-px">
+                                  <span className="text-xs text-muted-foreground/80 border border-border/40 px-1 py-px">
                                     {signal.signal_type.replaceAll("_", " ")}
                                   </span>
                                   {signal.confirmation_required && !signal.active && (
-                                    <span className="font-mono text-[7px] uppercase tracking-[0.12em] text-amber-700/70 border border-amber-200/60 px-1 py-px">
+                                    <span className="text-xs text-amber-700/70 border border-amber-200/60 px-1 py-px">
                                       review first
                                     </span>
                                   )}
@@ -426,7 +426,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
       <div className="border-t border-border/40 pt-4 flex items-center justify-between gap-4 flex-wrap">
         <div className="space-y-1">
           <div className="flex items-center gap-3 flex-wrap">
-            <p className="font-mono text-[9px] text-muted-foreground/80">
+            <p className="text-xs text-muted-foreground/80">
               Generated {formatDate(decomposition.created_at)}
             </p>
           </div>
@@ -442,7 +442,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
         <div className="flex items-center gap-2">
           <button
             onClick={onGenerate}
-            className="border border-border/60 bg-background/72 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+            className="border border-border/60 bg-background/72 px-3 py-1.5 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground"
           >
             Regenerate
           </button>
@@ -456,7 +456,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                 transition={{ duration: 0.15 }}
                 onClick={handleConfirm}
                 disabled={saving || activeCount === 0}
-                className="font-mono text-[9px] uppercase tracking-[0.15em] bg-primary text-primary-foreground px-4 py-1.5 hover:bg-primary/90 transition-colors disabled:opacity-50"
+                className="ui-label bg-primary text-primary-foreground px-4 py-1.5 hover:bg-primary/90 transition-colors disabled:opacity-50"
               >
                 {primaryButtonLabel}
               </motion.button>

@@ -12,8 +12,6 @@ import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { safeAuthRedirect } from "@/lib/auth-redirect";
 
-const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
-
 function LoginPageInner() {
   const { login } = useAuth();
   const searchParams = useSearchParams();
@@ -46,8 +44,8 @@ function LoginPageInner() {
 
   return (
     <AuthShell
-      eyebrow="Sign in"
-      title={followTicker ? `Follow ${followTicker}` : "Welcome back."}
+
+      title={followTicker ? `Follow ${followTicker}` : "Welcome back"}
       description={followTicker ? "Sign in to save this company. No shares needed." : undefined}
       footer={(
         <p className="text-sm font-medium text-center">
@@ -63,7 +61,7 @@ function LoginPageInner() {
     >
       <div className="w-full max-w-sm">
         <GoogleSignIn next={redirectTo} />
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-5">
           <div className="space-y-1.5">
             <label htmlFor="email" className="text-sm font-medium block">
               Email
@@ -76,7 +74,7 @@ function LoginPageInner() {
               onChange={(e) => setEmail(e.target.value)}
               required
               disabled={loading || handoff}
-              className={inputCls}
+              className="auth-input"
             />
           </div>
 
@@ -101,7 +99,7 @@ function LoginPageInner() {
                 onChange={(e) => setPassword(e.target.value)}
                 required
                 disabled={loading || handoff}
-                className={`${inputCls} pr-10`}
+                className="auth-input pr-12"
               />
               <button
                 type="button"
@@ -109,7 +107,7 @@ function LoginPageInner() {
                 aria-pressed={showPassword}
                 onClick={() => setShowPassword((visible) => !visible)}
                 disabled={loading || handoff}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground/60 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                className="absolute right-0 top-1/2 grid size-12 -translate-y-1/2 place-items-center text-muted-foreground/60 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
               </button>
@@ -128,7 +126,7 @@ function LoginPageInner() {
             </p>
           )}
 
-          <Button type="submit" className="w-full" loading={loading || handoff}>
+          <Button type="submit" className="h-12 w-full" loading={loading || handoff}>
             <span className="text-sm font-medium">
               {handoff ? destination : loading ? "Signing in" : "Sign in"}
             </span>

@@ -146,55 +146,28 @@ export default function ReviewDraftsPage() {
     <AuthGuard>
       <div className="product-shell">
         <div className="product-main min-h-screen px-4 py-6 sm:px-8">
-          <div className="mx-auto max-w-5xl space-y-5">
-            <div className="product-panel flex items-center justify-between gap-4 border border-border/60 bg-background/82 px-4 py-3 sm:px-5">
-              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          <div className="mx-auto max-w-3xl space-y-6">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <span className="wordmark text-primary">
                 penKeep
               </span>
               <Link
                 href="/dashboard"
-                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground"
               >
                 Skip to dashboard
               </Link>
             </div>
 
-            <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+            <div className="space-y-5">
               <section className="space-y-5">
-                <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-6 sm:p-8">
-                  <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_15rem]">
-                    <div className="space-y-3">
-                      <span className="font-mono text-[10px] uppercase tracking-[0.24em] text-primary block">
-                        Draft review
-                      </span>
-                      <h1 className="type-title text-[2.3rem] leading-tight text-foreground">
-                        {copy.titleLine1}<br />{copy.titleLine2}
-                      </h1>
-                      <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
-                        {copy.subtitle}
-                      </p>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                      <div className="border border-border/60 bg-background/70 p-4">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                          Ready now
-                        </p>
-                        <p className="mt-2 type-figure text-2xl leading-none text-foreground">
-                          {activeDrafts.length}
-                        </p>
-                      </div>
-                      <div className="border border-border/60 bg-background/70 p-4">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                          {pendingDraftCount > 0 ? "Generating" : "Reviewed"}
-                        </p>
-                        <p className="mt-2 type-figure text-2xl leading-none text-foreground">
-                          {pendingDraftCount > 0 ? pendingDraftCount : reviewedCount}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <header className="space-y-3">
+                  <h1 className="type-title text-3xl sm:text-4xl">Review your drafts</h1>
+                  <p className="text-muted-foreground">Keep each draft, edit it or skip it for now.</p>
+                  <p className="text-sm font-medium text-primary">
+                    {activeDrafts.length} ready · {pendingDraftCount > 0 ? `${pendingDraftCount} in progress` : `${reviewedCount} reviewed`}
+                  </p>
+                </header>
 
                 {pageLoading && (
                   <div className="space-y-4">
@@ -223,7 +196,7 @@ export default function ReviewDraftsPage() {
                             : copy.missingBody}
                     </p>
                     {pendingDraftCount > 0 && (
-                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/70">
+                      <p className="ui-label text-muted-foreground">
                         Refreshes automatically
                       </p>
                     )}
@@ -272,10 +245,10 @@ export default function ReviewDraftsPage() {
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.4 }}
-                    className="product-panel border border-emerald-500/20 bg-[linear-gradient(180deg,rgba(16,185,129,0.08),rgba(255,255,255,0.95))] p-6 sm:p-7 space-y-6"
+                    className="product-panel border border-emerald-500/20 bg-card p-6 sm:p-7 space-y-6"
                   >
                     <div className="space-y-1">
-                      <span className="font-mono text-[10px] uppercase tracking-[0.24em] text-primary">
+                      <span className="ui-label text-primary">
                         Done
                       </span>
                       <p className="type-title text-[1.6rem] leading-tight text-foreground">
@@ -291,14 +264,14 @@ export default function ReviewDraftsPage() {
                       {firstKeptDraft && (
                         <Link
                           href={`/dashboard/positions/${firstKeptDraft.ticker}?source=review_drafts`}
-                          className="inline-block bg-primary text-primary-foreground px-8 py-3 text-sm font-mono tracking-wide hover:bg-primary/90 transition-colors"
+                          className="inline-block bg-primary text-primary-foreground px-8 py-3 text-sm font-medium rounded-md hover:bg-primary/90 transition-colors"
                         >
                           See {firstKeptDraft.ticker} first
                         </Link>
                       )}
                       <Link
                         href="/dashboard?source=review_drafts"
-                        className="inline-block border border-border px-6 py-3 text-sm font-mono tracking-wide text-foreground/70 hover:text-foreground hover:border-foreground/30 transition-colors"
+                        className="inline-block border border-border px-6 py-3 text-sm font-medium rounded-md text-foreground/70 hover:text-foreground hover:border-foreground/30 transition-colors"
                       >
                         Open dashboard
                       </Link>
@@ -308,31 +281,13 @@ export default function ReviewDraftsPage() {
 
                 {reviewedCount > 0 && !allDone && (
                   <div className="pt-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Reviewed ({reviewedCount})
                     </p>
                   </div>
                 )}
               </section>
 
-              <aside className="space-y-4">
-                <div className="product-panel border border-border/60 bg-background/82 p-5">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    What you are deciding
-                  </p>
-                  <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                    Keep the draft if the shape is right. Fix it on the position page if it is not.
-                  </p>
-                </div>
-                <div className="product-panel border border-border/60 bg-background/82 p-5">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    Goal
-                  </p>
-                  <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                    Get each important position to a workable case quickly.
-                  </p>
-                </div>
-              </aside>
             </div>
           </div>
         </div>
@@ -362,17 +317,17 @@ function DraftCard({
     <div className="product-panel overflow-hidden">
       <div className="border-b border-border/60 px-5 py-4 flex items-center justify-between gap-4 bg-muted/25">
         <div className="flex items-baseline gap-2.5">
-          <span className="font-display text-xl font-bold text-foreground">{draft.ticker}</span>
+          <span className="text-lg font-semibold text-foreground">{draft.ticker}</span>
           <span className="text-muted-foreground text-xs">{draft.name}</span>
         </div>
-        <span className="font-mono text-[9px] uppercase tracking-[0.2em] text-primary border border-primary/30 px-2 py-0.5">
+        <span className="ui-label text-primary border border-primary/30 px-2 py-0.5">
           AI draft
         </span>
       </div>
 
       <div className="px-5 py-5 space-y-4">
         <div className="border border-border/60 bg-muted/20 px-3 py-2.5">
-          <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Review standard
           </p>
           <p className="mt-1 text-sm text-foreground/80 leading-relaxed">
@@ -408,14 +363,14 @@ function DraftCard({
         </Button>
         <button
           onClick={onEdit}
-          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-foreground/72 transition-colors hover:border-border hover:text-foreground"
+          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/72 transition-colors hover:border-border hover:text-foreground"
         >
           {editLabel}
         </button>
         <button
           onClick={onDismiss}
           disabled={draft.activating || draft.dismissing}
-          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40 sm:ml-auto"
+          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40 sm:ml-auto"
         >
           {draft.dismissing ? "Dismissing…" : dismissLabel}
         </button>
@@ -427,7 +382,7 @@ function DraftCard({
 function ThesisField({ label, text }: { label: string; text: string }) {
   return (
     <div className="space-y-0.5">
-      <div className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground">
+      <div className="ui-label text-muted-foreground">
         {label}
       </div>
       <p className="text-sm text-foreground leading-relaxed">{text}</p>

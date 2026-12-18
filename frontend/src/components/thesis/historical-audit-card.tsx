@@ -43,7 +43,7 @@ function AuditResultItem({ item }: { item: HistoricalAuditResultItem }) {
       </span>
       <div className="flex-1 min-w-0">
         {item.signal_label && (
-          <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+          <p className="mb-1 ui-label text-muted-foreground">
             Signal: {item.signal_label}
           </p>
         )}
@@ -88,7 +88,7 @@ export function HistoricalAuditCard({ audit }: Props) {
   if (audit?.status === "failed") {
     return (
       <div className="product-panel p-5 sm:p-6">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Recent evidence check
         </p>
         <p className="mt-2 text-sm text-muted-foreground">
@@ -101,7 +101,7 @@ export function HistoricalAuditCard({ audit }: Props) {
   if (!audit || audit.status === "pending") {
     return (
       <div className="product-panel p-5 sm:p-6">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Recent evidence check
         </p>
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -115,7 +115,7 @@ export function HistoricalAuditCard({ audit }: Props) {
   if (audit.status === "empty") {
     return (
       <div className="product-panel p-5 sm:p-6">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Recent evidence check
         </p>
         <p className="mt-2 text-sm text-muted-foreground">
@@ -134,7 +134,7 @@ export function HistoricalAuditCard({ audit }: Props) {
     <div className="product-panel p-5 sm:p-6">
       <div className="space-y-2">
         <div className="flex items-center gap-1.5">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Recent evidence check
           </p>
           <InfoTip label="90-day evidence check" align="end">
@@ -158,7 +158,7 @@ export function HistoricalAuditCard({ audit }: Props) {
       {results.length > 3 && (
         <button
           onClick={() => setShowAll((current) => !current)}
-          className="mt-4 font-mono text-[10px] uppercase tracking-[0.15em] text-primary hover:text-primary/75"
+          className="mt-4 ui-label text-primary hover:text-primary/75"
         >
           {showAll ? "Show less" : `See all ${results.length} evidence items`}
         </button>

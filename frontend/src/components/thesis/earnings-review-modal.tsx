@@ -125,7 +125,7 @@ function VerdictCard({ verdict }: { verdict: ClaimVerdict }) {
           <div className="pl-5">
             <p className="font-sans text-sm leading-relaxed text-muted-foreground">{verdict.explanation}</p>
             {verdict.evidence && (
-              <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.12em] text-foreground/55">
+              <p className="mt-2 ui-label text-foreground/55">
                 Evidence: {verdict.evidence}
               </p>
             )}
@@ -133,7 +133,7 @@ function VerdictCard({ verdict }: { verdict: ClaimVerdict }) {
         </div>
         <span
           className={cn(
-            "shrink-0 border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em]",
+            "shrink-0 border px-2 py-1 ui-label",
             config.chip,
           )}
         >
@@ -188,7 +188,7 @@ export function EarningsReviewModal({
       <div className="product-panel flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-border/70 px-5 py-4 sm:px-6 sm:py-5">
           <div className="space-y-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               Post-earnings review
             </p>
             <div>
@@ -215,7 +215,7 @@ export function EarningsReviewModal({
                   </div>
                   <div className="space-y-3">
                     <div>
-                      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="ui-label text-muted-foreground">
                         What this does
                       </p>
                       <p className="mt-2 font-sans text-base leading-relaxed text-foreground/90">
@@ -224,7 +224,7 @@ export function EarningsReviewModal({
                     </div>
                     <div className="grid gap-3 sm:grid-cols-3">
                       <div className="product-panel p-4">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           Overall call
                         </p>
                         <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/85">
@@ -232,7 +232,7 @@ export function EarningsReviewModal({
                         </p>
                       </div>
                       <div className="product-panel p-4">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           Claim checks
                         </p>
                         <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/85">
@@ -240,7 +240,7 @@ export function EarningsReviewModal({
                         </p>
                       </div>
                       <div className="product-panel p-4">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           Saved after review
                         </p>
                         <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/85">
@@ -282,26 +282,26 @@ export function EarningsReviewModal({
               <div className={cn("product-panel p-5 sm:p-6", assessmentConfig.tone)}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-foreground/60">
+                    <p className="ui-label text-foreground/60">
                       {assessmentConfig.eyebrow}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="type-title text-[1.7rem] leading-none text-foreground">
                         {assessmentConfig.label}
                       </h3>
-                      <span className={cn("border px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em]", assessmentConfig.chip)}>
+                      <span className={cn("border px-2 py-1 ui-label", assessmentConfig.chip)}>
                         {ticker}
                       </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {result.fiscal_quarter && (
-                      <span className="border border-border/70 bg-background/70 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                      <span className="border border-border/70 bg-background/70 px-2 py-1 ui-label text-muted-foreground">
                         {result.fiscal_quarter}
                       </span>
                     )}
                     {result.earnings_surprise_pct !== null && (
-                      <span className="border border-border/70 bg-background/70 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                      <span className="border border-border/70 bg-background/70 px-2 py-1 ui-label text-muted-foreground">
                         {result.earnings_surprise_pct > 0 ? "+" : ""}
                         {result.earnings_surprise_pct.toFixed(1)}% surprise
                       </span>
@@ -313,7 +313,7 @@ export function EarningsReviewModal({
                 </p>
                 <div className="mt-5 grid gap-3 sm:grid-cols-4">
                   <div className="product-panel border-border/60 bg-background/65 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Holds
                     </p>
                     <p className="mt-2 type-figure text-xl leading-none text-emerald-700">
@@ -321,7 +321,7 @@ export function EarningsReviewModal({
                     </p>
                   </div>
                   <div className="product-panel border-border/60 bg-background/65 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Watch
                     </p>
                     <p className="mt-2 type-figure text-xl leading-none text-amber-700">
@@ -329,7 +329,7 @@ export function EarningsReviewModal({
                     </p>
                   </div>
                   <div className="product-panel border-border/60 bg-background/65 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Broken
                     </p>
                     <p className="mt-2 type-figure text-xl leading-none text-red-600">
@@ -337,7 +337,7 @@ export function EarningsReviewModal({
                     </p>
                   </div>
                   <div className="product-panel border-border/60 bg-background/65 p-4">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Unclear
                     </p>
                     <p className="mt-2 type-figure text-xl leading-none text-foreground/70">
@@ -350,14 +350,14 @@ export function EarningsReviewModal({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Claim review
                     </p>
                     <p className="mt-1 font-sans text-sm text-foreground/80">
                       Each written claim checked against the quarter.
                     </p>
                   </div>
-                  <span className="border border-primary/20 bg-primary/6 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-primary/75">
+                  <span className="border border-primary/20 bg-primary/6 px-2 py-1 ui-label text-primary/75">
                     {result.verdicts.length} checked
                   </span>
                 </div>
@@ -376,7 +376,7 @@ export function EarningsReviewModal({
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 px-5 py-4 sm:px-6">
             <div className="flex items-center gap-2 text-muted-foreground">
               <CheckCircle2 className="size-4 text-emerald-600" />
-              <p className="font-mono text-[10px] uppercase tracking-[0.14em]">
+              <p className="ui-label">
                 Saved to decision trail{reviewedAt ? ` · ${reviewedAt}` : ""}
               </p>
             </div>

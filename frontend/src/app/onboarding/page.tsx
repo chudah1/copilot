@@ -37,16 +37,16 @@ const PROFILE_CONTENT: Record<
   }
 > = {
   thesis_driven: {
-    q1: "What is the core thesis behind owning this position?",
-    q2: "What specific evidence would tell you that thesis is breaking?",
+    q1: "Why do you own this investment?",
+    q2: "What would change your mind?",
     q1Placeholder:
-      "e.g. This is an AI infrastructure leader with pricing power, durable demand, and a software moat that should keep returns above peers…",
+      "For example: Customers keep renewing their contracts and spending more each year.",
     q2Placeholder:
-      "e.g. Data center demand weakens, gross margins compress for multiple quarters, or a credible competitor breaks the software lock-in…",
+      "For example: If renewals fall below 90% for two quarters in a row.",
   },
   hearsay_driven: {
-    q1: "What made this stock interesting enough to buy in the first place?",
-    q2: "What would make you admit the original idea is no longer working?",
+    q1: "What made you buy this stock?",
+    q2: "What would make you reconsider?",
     q1Placeholder:
       "e.g. Everyone was talking about AI demand, the numbers looked strong, and it felt like this company was in the right place at the right time…",
     q2Placeholder:
@@ -294,10 +294,10 @@ function WizardInner() {
       className="space-y-8"
     >
       <div className="space-y-3">
-        <span className="font-mono text-[10px] uppercase tracking-[0.3em] text-primary">
-          Question {key === "answer1" ? "01" : "02"}{holding ? ` — ${holding.ticker}` : ""}
-        </span>
-        <h1 className="type-title text-[1.9rem] leading-[1.2] text-foreground">
+        {holding && <p className="text-sm font-medium text-primary">
+          {holding.name || holding.ticker} · {holdingValueLabel}
+        </p>}
+        <h1 id="question" className="type-title text-[1.9rem] leading-[1.2] text-foreground">
           {question}
         </h1>
       </div>
@@ -312,8 +312,9 @@ function WizardInner() {
         )}
         {!saving && !openingCheck && <Link href={editQuestionsHref(research)} className="text-sm text-primary underline">Edit questions in the report</Link>}
       </div>}
-      <div className="border border-border/70 bg-background/55 p-4 sm:p-5">
+      <div className="rounded-md border border-input p-4 focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/10">
         <textarea
+          aria-labelledby="question"
           value={wizardState[key]}
           onChange={(event) => setWizardState((previous) => ({ ...previous, [key]: event.target.value }))}
           placeholder={placeholder}
@@ -322,23 +323,14 @@ function WizardInner() {
           disabled={saving || openingCheck}
           className="w-full resize-none bg-transparent text-base leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/50 font-sans"
         />
-        <div className="mt-3 flex items-center justify-between gap-4 border-t border-border/50 pt-3">
-          <span className="font-sans text-xs text-muted-foreground">
-            {key === "answer2" && saving
-              ? "Saving your reason for this position."
-              : "Write the version you would want to defend later."}
-          </span>
-          <span className="font-mono text-[10px] text-muted-foreground/40">
-            {wizardState[key].length} chars
-          </span>
-        </div>
+        {key === "answer2" && saving && <p role="status" className="text-sm text-muted-foreground">Saving your reason…</p>}
       </div>
 
       {error && <p className="font-mono text-sm text-red-600">{error}</p>}
 
       {key === "answer2" && (saving || openingCheck) && !error && (
         <div role="status" className="border border-border/70 bg-background/55 px-4 py-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+          <p className="ui-label text-primary">
             {openingCheck ? "Opening your first evidence check" : "Saving your reason"}
           </p>
         </div>
@@ -365,7 +357,7 @@ function WizardInner() {
             type="button"
             onClick={handleSkip}
             disabled={saving || openingCheck}
-            className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40"
+            className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40"
           >
             Skip for now
           </button>
@@ -375,10 +367,10 @@ function WizardInner() {
             type="button"
             onClick={handleDraftForMe}
             disabled={drafting || !holding}
-            className="flex items-center gap-2 font-mono text-sm text-primary transition-colors hover:text-primary/80 disabled:opacity-50"
+            className="flex items-center gap-2 text-sm text-primary transition-colors hover:text-primary/80 disabled:opacity-50"
           >
             <span className="text-base leading-none">↳</span>
-            {drafting ? "Drafting a starting point…" : "Not sure where to start? Draft one for me"}
+            {drafting ? "Drafting a starting point…" : "Help me write a first draft"}
           </button>
         )}
       </div>
@@ -388,26 +380,6 @@ function WizardInner() {
   const holdingValueLabel = holding?.current_value
     ? formatCurrency(holding.current_value, holding.portfolio_currency ?? "GBP")
     : "Value unavailable";
-  const sidebarCards = step === "QUESTION_1"
-    ? [
-        {
-          eyebrow: holding ? `${holding.ticker} · ${holdingValueLabel}` : "Your position",
-          title: "Write the positive case in your own words.",
-          body: holding ? `${holding.name}${holding.sector ? ` · ${holding.sector}` : ""}` : "Loading position…",
-        },
-        {
-          eyebrow: "Tip",
-          title: "Direction beats polish.",
-          body: "Get the real idea down first. You can sharpen the sentence later.",
-        },
-      ]
-    : [
-        {
-          eyebrow: "Question 2",
-          title: "Define what would break the case.",
-          body: "This is the part that keeps the case useful once the stock starts moving.",
-        },
-      ];
 
   if (source === "research" && (!research || !queryHoldingId || (holding && holding.ticker.toUpperCase() !== research.ticker))) {
     return <main className="product-panel mx-auto my-10 max-w-xl space-y-3 p-6">
@@ -419,14 +391,14 @@ function WizardInner() {
   return (
     <div className="product-shell">
       <div className="product-main min-h-screen px-4 py-6 sm:px-8">
-        <div className="mx-auto max-w-5xl space-y-5">
-          <div className="product-panel flex items-center justify-between gap-4 border border-border/60 bg-background/82 px-4 py-3 sm:px-5">
-            <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+        <div className="mx-auto max-w-2xl space-y-8">
+          <div className="flex items-center justify-between gap-4 py-3">
+            <span className="wordmark text-primary">
               penKeep
             </span>
             <div className="flex items-center gap-4">
-              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground tabular-nums">
-                0{currentStepIndex + 1} / 0{STEPS.length}
+              <span className="ui-label text-muted-foreground tabular-nums">
+                Step {currentStepIndex + 1} of {STEPS.length}
               </span>
               <div className="flex gap-1">
                 {STEPS.map((item, index) => (
@@ -436,9 +408,9 @@ function WizardInner() {
             </div>
           </div>
 
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+          <div className="space-y-5">
             <section className="min-w-0">
-              <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-6 sm:p-8">
+              <div className="product-panel border border-border/70 bg-card p-6 sm:p-8">
                 {step === "QUESTION_1"
                     ? renderQuestion(
                         "answer1",
@@ -455,24 +427,10 @@ function WizardInner() {
               </div>
             </section>
 
-            <aside className="space-y-4">
-              {sidebarCards.map((card) => (
-                <SidebarPanel key={card.title} {...card} />
-              ))}
-            </aside>
+
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function SidebarPanel({ eyebrow, title, body }: { eyebrow: string; title: string; body: string }) {
-  return (
-    <div className="product-panel border border-border/60 bg-background/82 p-5">
-      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">{eyebrow}</p>
-      <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">{title}</p>
-      <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">{body}</p>
     </div>
   );
 }

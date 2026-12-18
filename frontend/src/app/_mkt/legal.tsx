@@ -24,10 +24,9 @@ export function LegalPage({
       <section style={{ padding: `clamp(50px,8vw,100px) ${pad} clamp(24px,3vw,40px)` }}>
         <div
           style={{
-            fontFamily: mk.mono,
-            fontSize: 11,
-            letterSpacing: "0.14em",
-            textTransform: "uppercase",
+            fontFamily: mk.sans,
+            fontSize: 14,
+            fontWeight: 500,
             color: mk.pencil,
             marginBottom: 14,
           }}
@@ -38,7 +37,7 @@ export function LegalPage({
           style={{
             fontFamily: mk.sans,
             fontWeight: 600,
-            fontSize: "clamp(40px,6.5vw,76px)",
+            fontSize: "clamp(34px,4.5vw,54px)",
             lineHeight: 1.02,
             letterSpacing: "-0.035em",
             margin: 0,
@@ -48,7 +47,7 @@ export function LegalPage({
         </h1>
         <div
           style={{
-            fontFamily: mk.mono,
+            fontFamily: mk.sans,
             fontSize: 12,
             color: mk.pencil,
             marginTop: 20,
@@ -109,7 +108,7 @@ export function LegalSection({
           alignItems: "baseline",
         }}
       >
-        <span style={{ fontFamily: mk.mono, fontSize: 14, color: mk.accent, fontWeight: 500 }}>
+        <span style={{ fontFamily: mk.sans, fontSize: 14, color: mk.accent, fontWeight: 500 }}>
           {n}
         </span>
         <span>{title}</span>
@@ -165,7 +164,7 @@ export function Fill({ children }: { children: React.ReactNode }) {
       style={{
         background: mk.accentSoft,
         color: mk.accentDeep,
-        fontFamily: mk.mono,
+        fontFamily: mk.sans,
         fontSize: "0.86em",
         padding: "1px 6px",
         borderRadius: 4,

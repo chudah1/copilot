@@ -38,7 +38,7 @@ export function DigestCountdown({ nextDigestAt }: { nextDigestAt: string | null 
       <span className="font-sans text-xs text-foreground/78">
         until the next review digest
       </span>
-      <span className="font-mono text-[10px] text-muted-foreground/70">
+      <span className="text-xs text-muted-foreground/70">
         {dateLabel}
       </span>
     </div>

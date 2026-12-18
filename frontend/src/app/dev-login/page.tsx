@@ -72,7 +72,7 @@ function DevLoginInner() {
   if (!localHost) {
     return (
       <main className="flex min-h-screen items-center justify-center">
-        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Dev login is only available locally.
         </p>
       </main>
@@ -82,7 +82,7 @@ function DevLoginInner() {
   if (!email) {
     return (
       <main className="flex min-h-screen items-center justify-center">
-        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+        <p className="ui-label text-muted-foreground">
           Missing email.
         </p>
       </main>
@@ -91,7 +91,7 @@ function DevLoginInner() {
 
   return (
     <main className="flex min-h-screen items-center justify-center">
-      <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+      <p className="ui-label text-muted-foreground">
         {message}
       </p>
     </main>

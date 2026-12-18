@@ -54,24 +54,16 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
         event.preventDefault();
         void handleSubmit();
       }}
-      className="product-panel space-y-4 border border-border/70 bg-background/72 p-4"
+      className="product-panel space-y-4 p-4"
     >
-      <div className="space-y-1.5">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-          Add position
-        </p>
-        <p className="max-w-2xl font-sans text-sm leading-relaxed text-foreground/78">
-          Add one position quickly. PenKeep will refresh the dashboard and pull it into the decision workflow right away.
-        </p>
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-[minmax(11rem,1.6fr)_7rem_8rem_auto]">
+      <div className="grid gap-3 sm:grid-cols-[minmax(10rem,1.6fr)_6rem_7.5rem_auto]">
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Ticker
           </p>
           <div className="min-w-0">
             <TickerSearch
+              autoFocus
               value={ticker}
               onChange={(nextTicker) => {
                 setTicker(nextTicker);
@@ -82,37 +74,39 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
           </div>
         </div>
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Shares
           </p>
           <Input
             type="number"
+            aria-label="Shares"
             placeholder="0"
             min="0.000001"
             step="any"
             value={quantity}
             onChange={(e) => setQuantity(e.target.value)}
-            className="h-9 text-sm"
+
             disabled={loading}
           />
         </div>
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-            Avg cost
+          <p className="ui-label text-muted-foreground">
+            Cost per share
           </p>
           <Input
             type="number"
+            aria-label="Average cost"
             step="0.01"
             min="0.000001"
             placeholder="0.00"
             value={avgCost}
             onChange={(e) => setAvgCost(e.target.value)}
-            className="h-9 text-sm"
+
             disabled={loading}
           />
         </div>
         <div className="flex items-end">
-          <Button type="submit" size="sm" loading={loading} disabled={loading || !ticker || !quantity || !avgCost} className="h-9 w-full lg:w-auto">
+          <Button type="submit" loading={loading} disabled={loading || !ticker || !quantity || !avgCost} className="w-full sm:w-auto">
             {loading ? "Adding" : "Add position"}
           </Button>
         </div>
@@ -130,7 +124,7 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
           </p>
         ) : (
           <p className="font-sans text-xs text-muted-foreground">
-            Add one name at a time. The dashboard will refresh as soon as it lands.
+            Enter the average price you paid per share.
           </p>
         )}
 

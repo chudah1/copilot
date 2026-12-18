@@ -1,6 +1,4 @@
-import Link from "next/link";
 import { LegalPage, LegalSection, P, L, Fill, Strong } from "../../_mkt/legal";
-import { mk } from "../../_mkt/tokens";
 
 export const metadata = {
   title: "Refund & Cancellation Policy · penKeep",
@@ -89,11 +87,7 @@ export default function RefundsPage() {
 
       <LegalSection n="06" title="Questions">
         <P>
-          Anything unclear? Email <Fill>[support@penkeep.io]</Fill>. See also our{" "}
-          <Link href="/terms" style={{ color: mk.accent }}>
-            Terms of Service
-          </Link>
-          .
+          Email <a className="text-primary underline" href="mailto:support@penkeep.io">support@penkeep.io</a> with any questions.
         </P>
       </LegalSection>
     </LegalPage>

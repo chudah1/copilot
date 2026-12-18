@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Cormorant, Instrument_Sans, JetBrains_Mono, Geist, Geist_Mono } from "next/font/google";
+import { Cormorant, JetBrains_Mono, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth";
 
@@ -11,12 +11,6 @@ const cormorant = Cormorant({
   subsets: ["latin"],
   style: ["normal", "italic"],
   variable: "--font-cormorant",
-  display: "swap",
-});
-
-const instrumentSans = Instrument_Sans({
-  subsets: ["latin"],
-  variable: "--font-instrument",
   display: "swap",
 });
 
@@ -62,7 +56,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className={`${cormorant.variable} ${instrumentSans.variable} ${jetbrainsMono.variable} ${geist.variable} ${geistMono.variable} antialiased`}>
+      <body className={`${cormorant.variable} ${jetbrainsMono.variable} ${geist.variable} ${geistMono.variable} antialiased`}>
         <AuthProvider>{children}</AuthProvider>
       </body>
     </html>

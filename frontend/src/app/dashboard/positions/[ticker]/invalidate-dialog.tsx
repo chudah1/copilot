@@ -36,7 +36,7 @@ export function InvalidateDialog({
         showCloseButton={false}
       >
         <DialogHeader className="px-5 pt-5 pr-14 sm:px-6 sm:pt-6 sm:pr-14">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Status change
           </p>
           <DialogTitle className="type-title text-[1.65rem] leading-tight">Close this {noun}</DialogTitle>
@@ -53,7 +53,7 @@ export function InvalidateDialog({
           />
           <aside className="space-y-3 border-t border-border/50 pt-4 lg:border-t-0 lg:pt-0">
             <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Use this when
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/78">
@@ -61,7 +61,7 @@ export function InvalidateDialog({
               </p>
             </div>
             <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+              <p className="ui-label text-muted-foreground">
                 Better alternative
               </p>
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/75">

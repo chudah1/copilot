@@ -29,7 +29,7 @@ export default function LandingPage() {
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
             <h1 id="home-title">Understand a stock<br />before you buy it.</h1>
-            <p>See how a company’s sales, profit and cash flow have changed.<br className="hidden sm:block" /> Explore what could go wrong. No account needed.</p>
+            <p>See how sales, profit and cash flow have changed. No account needed.</p>
             <StressTestSearch />
           </div>
         </section>
@@ -43,7 +43,7 @@ export default function LandingPage() {
           <div className={styles.section}>
             <p className={styles.kicker}>After you buy</p>
             <h2>What would change your mind?</h2>
-            <p className={styles.description}>Write down why you bought a stock. When a filing or news story challenges that reason, penKeep shows you the evidence alongside your original note.</p>
+            <p className={styles.description}>Write down why you invested. If a filing or news story challenges your reason, see it next to your original note.</p>
             <PositionExamples />
             <div className={styles.terms}>
               <span>Decision record <InfoTip label="Decision record" align="center">Your original reason, the evidence you reviewed and what you decided to do, saved together.</InfoTip></span>
@@ -62,7 +62,7 @@ export default function LandingPage() {
           </div>
         </section>
         <section id="signup" className={styles.closing}>
-          <h2>Which company are you curious about?</h2>
+          <h2>Have a company in mind?</h2>
           <a href="#company-search" className={styles.link}>Look up a stock <ArrowRight size={19} /></a>
         </section>
       </main>

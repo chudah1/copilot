@@ -102,9 +102,9 @@ export function OnboardingBanner({ onVisibilityChange }: { onVisibilityChange?: 
       : null;
 
   return (
-    <div className="product-panel flex items-center justify-between gap-4 border border-amber-500/25 bg-[linear-gradient(180deg,rgba(245,158,11,0.10),rgba(255,255,255,0.94))] px-5 py-3">
+    <div className="product-panel flex items-center justify-between gap-4 border border-amber-500/25 bg-card px-5 py-3">
       <div className="min-w-0 space-y-1">
-        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-900/70">
+        <p className="ui-label text-amber-900/70">
           Continue setup
         </p>
         <p className="font-sans text-sm leading-relaxed text-amber-900">{bannerCopy.body ?? message}</p>
@@ -113,7 +113,7 @@ export function OnboardingBanner({ onVisibilityChange }: { onVisibilityChange?: 
         {actionLabel && (
           <Link
             href={actionHref}
-            className="border border-amber-900/20 bg-white/70 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] whitespace-nowrap text-amber-900 transition-colors hover:border-amber-900/40"
+            className="border border-amber-900/20 bg-white/70 px-3 py-2 ui-label rounded-md whitespace-nowrap text-amber-900 transition-colors hover:border-amber-900/40"
           >
             {actionLabel}
           </Link>

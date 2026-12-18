@@ -7,8 +7,6 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/errors";
 
-const inputCls = "w-full border border-border bg-background px-3 py-2 font-sans text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-foreground/30";
-
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
@@ -31,22 +29,13 @@ export default function ForgotPasswordPage() {
 
   return (
     <AuthShell
-      eyebrow={sent ? "Email Sent" : "Password Reset"}
+
       title={sent ? "Check your inbox." : "Reset your password."}
       description={sent
         ? "If the address exists, the reset link is already on its way."
         : "Enter your email and we'll send a reset link if the account exists."}
-      asideHeading="Next"
-      asideBody="Use the newest email."
-      asideItems={[
-        {
-          eyebrow: "Delivery",
-          title: "Check spam if needed.",
-          body: "If nothing shows up soon, request another link.",
-        },
-      ]}
       footer={(
-        <p className="font-mono text-[10px] text-muted-foreground/70 text-center">
+        <p className="text-sm text-muted-foreground text-center">
           <Link href="/login" className="underline underline-offset-2 hover:text-foreground transition-colors">
             Back to sign in
           </Link>
@@ -55,7 +44,7 @@ export default function ForgotPasswordPage() {
     >
       <div className="max-w-sm">
         {sent ? (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <p className="font-sans text-sm text-muted-foreground leading-relaxed">
               If <span className="text-foreground">{email}</span> has an account, a reset link is on its way.
             </p>
@@ -63,7 +52,7 @@ export default function ForgotPasswordPage() {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="email" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
+              <label htmlFor="email" className="text-sm font-medium block">
                 Email
               </label>
               <input
@@ -73,7 +62,7 @@ export default function ForgotPasswordPage() {
                 onChange={(e) => setEmail(e.target.value)}
                 required
                 autoFocus
-                className={inputCls}
+                className="auth-input"
               />
             </div>
 
@@ -81,8 +70,8 @@ export default function ForgotPasswordPage() {
               <p className="font-sans text-sm text-destructive" role="alert">{error}</p>
             )}
 
-            <Button type="submit" className="w-full" loading={loading}>
-              <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Send reset link</span>
+            <Button type="submit" className="h-12 w-full" loading={loading}>
+              <span className="text-sm font-medium">Send reset link</span>
             </Button>
           </form>
         )}

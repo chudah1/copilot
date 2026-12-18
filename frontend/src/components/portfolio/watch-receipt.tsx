@@ -19,38 +19,23 @@ function timeAgo(iso: string): string {
   return `${months}mo ago`;
 }
 
-function stateWords(pulse: HoldingPulse, hasThesis: boolean) {
-  if (!hasThesis) return { text: "nothing written yet", color: "text-muted-foreground/70" };
-  if (pulse.pulse_basis === "case_review") return { text: "refresh due", color: "text-amber-700" };
-  if (pulse.pulse_status === "review") return { text: "review now", color: "text-red-700" };
-  if (pulse.pulse_status === "watch") return { text: "watching closely", color: "text-amber-700" };
-  return { text: "steady", color: "text-emerald-700" };
-}
-
-/**
- * Small always-on line proving the app has been looking, even when nothing
- * fired. Reads: "Checked 2h ago · 4 sources · steady". The whole
- * point is that a quiet dashboard is only reassuring when the user can see
- * the watchfulness — this component is that receipt.
- */
 export function WatchReceipt({ pulse, hasThesis, className = "" }: Props) {
-  const base = "font-mono text-[10px] tracking-[0.08em] leading-relaxed";
-  const muted = "text-muted-foreground/70";
+  const base = "text-xs leading-relaxed";
+  const muted = "text-muted-foreground";
 
   // No thesis → don't offer a fake "checked" reassurance; there's no thesis
   // to check against. The CTA to add one lives elsewhere on the card.
-  if (!hasThesis) return null;
+  if (!hasThesis || !pulse) return null;
 
   // Thesis exists but no pass has run yet — first pulse is in flight.
   if (!pulse?.last_checked_at) {
     return (
       <p className={`${base} ${muted} ${className}`}>
-        First monitoring pass in progress…
+        Waiting for the first check
       </p>
     );
   }
 
-  const state = stateWords(pulse, hasThesis);
   const sources = pulse.sources_count;
 
   return (
@@ -64,8 +49,6 @@ export function WatchReceipt({ pulse, hasThesis, className = "" }: Props) {
           </span>
         </>
       )}
-      <span className="opacity-60 mx-1.5">·</span>
-      <span className={state.color}>{state.text}</span>
     </p>
   );
 }

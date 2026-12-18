@@ -131,7 +131,7 @@ function MetricCard({ metric, period, selected, full, toggle }: {
         {metricValue(metric)}
       </p>
       <div className="mt-2 flex items-center gap-1.5">
-        <p className="font-mono text-[10px] uppercase tracking-[0.13em] text-muted-foreground">{metric.label}</p>
+        <p className="ui-label text-muted-foreground">{metric.label}</p>
         <InfoTip label={metric.label}>{metric.definition}</InfoTip>
       </div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{metricContext(metric, period)}</p>

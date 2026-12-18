@@ -147,12 +147,12 @@ export default function ResearchPage() {
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_17rem]">
               <div className="space-y-4">
                 <div>
-                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-primary">Risk check</p>
+                  <p className="ui-label text-primary">Risk check</p>
                   <h2 className="mt-2 type-title text-[1.7rem] leading-tight">What could go wrong?</h2>
                   <p className="mt-2 text-sm text-muted-foreground">Look for business risks using current information. Add your reason to check what might change your mind.</p>
                 </div>
                 <div>
-                  <label className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground block mb-2">
+                  <label className="ui-label text-muted-foreground block mb-2">
                     Your reason{" "}
                     <span className="normal-case tracking-normal opacity-60">(optional)</span>
                   </label>
@@ -166,7 +166,7 @@ export default function ResearchPage() {
 
                 <div className="flex flex-wrap items-center gap-3">
                   <Button onClick={runStressTest} loading={loading}>
-                      <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Run risk check</span>
+                      <span className="ui-label">Run risk check</span>
                   </Button>
                   <p className="font-sans text-xs leading-relaxed text-muted-foreground">
                     Leave this blank for a general risk check.
@@ -174,7 +174,7 @@ export default function ResearchPage() {
                 </div>
 
                 {!authLoading && !isAuthenticated && (
-                  <p className="font-mono text-[10px] text-muted-foreground/60">
+                  <p className="text-xs text-muted-foreground/60">
                     1 free test per session ·{" "}
                     <button
                       onClick={() => router.push("/login")}
@@ -189,7 +189,7 @@ export default function ResearchPage() {
 
               <aside className="space-y-3">
                 <div className="border border-border/60 bg-background/70 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     What to include
                   </p>
                   <ul className="mt-3 space-y-2">
@@ -199,7 +199,7 @@ export default function ResearchPage() {
                       "What would change your mind",
                     ].map((item, i) => (
                       <li key={item} className="flex gap-2 font-sans text-sm leading-relaxed text-foreground/80">
-                        <span className="font-mono text-[10px] text-muted-foreground/50 mt-0.5">
+                        <span className="text-xs text-muted-foreground/50 mt-0.5">
                           {String(i + 1).padStart(2, "0")}
                         </span>
                         <span>{item}</span>
@@ -209,7 +209,7 @@ export default function ResearchPage() {
                 </div>
 
                 <div className="border border-border/60 bg-background/70 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Result
                   </p>
                   <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
@@ -232,7 +232,7 @@ export default function ResearchPage() {
             exit={{ opacity: 0 }}
             className="space-y-3"
           >
-            <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/60 mb-6 flex items-center gap-2">
+            <div className="ui-label text-muted-foreground mb-6 flex items-center gap-2">
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
               Analysing {ticker}…
             </div>
@@ -256,10 +256,10 @@ export default function ResearchPage() {
             transition={{ duration: 0.3 }}
             className="space-y-4"
           >
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Risk check · Uses current information</p>
+            <p className="ui-label text-muted-foreground">Risk check · Uses current information</p>
             {/* Price line */}
             {result.current_price && (
-              <p className="font-mono text-[11px] text-muted-foreground/70 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <p className="text-xs text-muted-foreground/70 flex flex-wrap items-center gap-x-2 gap-y-1">
                 {ticker} ·{" "}
                 <span className="text-foreground tabular-nums">{formatCurrency(result.current_price, result.currency)}</span>
                 {result.cached && <span className="opacity-50">(cached)</span>}
@@ -269,7 +269,7 @@ export default function ResearchPage() {
             {/* Bear case — lead section, visually prominent */}
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }}>
               <div className="product-panel p-5">
-                <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-muted-foreground/60 mb-3 flex items-center gap-2">
+                <p className="ui-label text-muted-foreground mb-3 flex items-center gap-2">
                   <TrendingDown className="w-3 h-3" />
                   Read this first
                 </p>
@@ -282,7 +282,7 @@ export default function ResearchPage() {
             {/* Risk groups */}
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }}>
               <div className="product-panel p-5">
-                <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-muted-foreground/60 mb-3 flex items-center gap-2">
+                <p className="ui-label text-muted-foreground mb-3 flex items-center gap-2">
                   <AlertTriangle className="w-3 h-3" />
                   What could go wrong
                 </p>
@@ -290,13 +290,13 @@ export default function ResearchPage() {
                   <div className="grid gap-3 md:grid-cols-2">
                     {riskGroups.map((group) => (
                       <div key={group.category} className="border border-border/60 bg-background/70 p-4 space-y-3">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           {group.category}
                         </p>
                         <ul className="space-y-2.5">
                           {group.items.map((risk, i) => (
                             <li key={`${group.category}:${i}`} className="flex gap-3">
-                              <span className="font-mono text-[10px] text-muted-foreground/40 tabular-nums shrink-0 mt-0.5 w-4">
+                              <span className="text-xs text-muted-foreground/40 tabular-nums shrink-0 mt-0.5 w-4">
                                 {String(i + 1).padStart(2, "0")}
                               </span>
                               <span className="font-sans text-sm text-foreground/85 leading-relaxed">{risk}</span>
@@ -317,7 +317,7 @@ export default function ResearchPage() {
             {/* Blind spots */}
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.19 }}>
               <div className="product-panel p-5 border-amber-500/25 bg-amber-500/5">
-                <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-amber-700/70 mb-3 flex items-center gap-2">
+                <p className="ui-label text-amber-700/70 mb-3 flex items-center gap-2">
                   <Eye className="w-3 h-3" />
                   What you may be missing
                 </p>
@@ -325,7 +325,7 @@ export default function ResearchPage() {
                   <ul className="space-y-3">
                     {blindSpots.map((spot, i) => (
                       <li key={i} className="flex gap-3">
-                        <span className="text-amber-600/70 shrink-0 mt-0.5 font-mono text-[10px]">→</span>
+                        <span className="text-amber-600/70 shrink-0 mt-0.5 text-xs">→</span>
                         <span className="font-sans text-sm text-foreground/85 leading-relaxed">{spot}</span>
                       </li>
                     ))}
@@ -341,7 +341,7 @@ export default function ResearchPage() {
             {/* Source notes */}
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.23 }}>
               <div className="product-panel p-5">
-                <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-muted-foreground/60 mb-3">
+                <p className="ui-label text-muted-foreground mb-3">
                   Evidence used
                 </p>
                 {sourceNotes.length > 0 ? (
@@ -349,10 +349,10 @@ export default function ResearchPage() {
                     {(showAllSources ? sourceNotes : sourceNotes.slice(0, 3)).map((note, i) => (
                       <div key={`${note.label}:${i}`} className="border border-border/60 bg-background/70 p-3">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-foreground/75">
+                          <p className="ui-label text-foreground/75">
                             {note.label}
                           </p>
-                          <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground/70">
+                          <span className="ui-label text-muted-foreground">
                             {note.source}
                           </span>
                         </div>
@@ -364,7 +364,7 @@ export default function ResearchPage() {
                             href={note.url}
                             target="_blank"
                             rel="noreferrer"
-                            className="mt-2 inline-block font-mono text-[10px] uppercase tracking-[0.14em] text-primary/70 underline underline-offset-2"
+                            className="mt-2 inline-block ui-label text-primary/70 underline underline-offset-2"
                           >
                             Open source ↗
                           </a>
@@ -374,7 +374,7 @@ export default function ResearchPage() {
                     {sourceNotes.length > 3 && (
                       <button
                         onClick={() => setShowAllSources((current) => !current)}
-                        className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary hover:text-primary/75"
+                        className="ui-label text-primary hover:text-primary/75"
                       >
                         {showAllSources ? "Show less" : `See all ${sourceNotes.length} sources`}
                       </button>
@@ -391,7 +391,7 @@ export default function ResearchPage() {
             {/* What to watch */}
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.26 }}>
               <div className="product-panel p-5">
-                <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-muted-foreground/60 mb-3 flex items-center gap-2">
+                <p className="ui-label text-muted-foreground mb-3 flex items-center gap-2">
                   <Shield className="w-3 h-3" />
                   What to check next
                 </p>
@@ -420,7 +420,7 @@ export default function ResearchPage() {
               className="product-panel p-5 space-y-3 border-primary/25 bg-primary/5"
             >
               <div>
-                <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-primary/70 mb-1">
+                <p className="ui-label text-primary/70 mb-1">
                   Next step
                 </p>
                 <p className="font-sans text-base text-foreground leading-relaxed">
@@ -447,24 +447,24 @@ export default function ResearchPage() {
               <div className="flex gap-2 pt-1">
                 {isAuthenticated ? (
                   <Button onClick={startSaveFlow} className="flex-1">
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Save {ticker} thesis</span>
+                    <span className="ui-label">Save {ticker} thesis</span>
                     <ArrowRight className="w-3.5 h-3.5 ml-2" />
                   </Button>
                 ) : (
                   <Button onClick={() => continueThroughAuth("/register")} className="flex-1">
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Save this stress test</span>
+                    <span className="ui-label">Save this stress test</span>
                     <ArrowRight className="w-3.5 h-3.5 ml-2" />
                   </Button>
                 )}
                 {!isAuthenticated && (
                   <Button variant="outline" onClick={() => continueThroughAuth("/login")} className="flex-1">
-                    <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Sign in</span>
+                    <span className="ui-label">Sign in</span>
                   </Button>
                 )}
               </div>
               <button
                 onClick={() => setResult(null)}
-                className="w-full font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/60 hover:text-muted-foreground transition-colors pt-1"
+                className="w-full ui-label text-muted-foreground hover:text-muted-foreground transition-colors pt-1"
               >
                 Test another ticker →
               </button>
@@ -491,7 +491,7 @@ function GatePage({
         className="product-panel max-w-sm w-full p-7 space-y-4"
       >
         <div>
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground mb-2">
+          <p className="ui-label text-muted-foreground mb-2">
             Free limit reached
           </p>
           <h2 className="type-title text-[1.8rem] leading-tight text-foreground">
@@ -503,11 +503,11 @@ function GatePage({
         </p>
         <div className="space-y-2 pt-1">
           <Button onClick={onRegister} className="w-full">
-            <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Create free account</span>
+            <span className="ui-label">Create free account</span>
             <ArrowRight className="w-3.5 h-3.5 ml-2" />
           </Button>
           <Button variant="outline" onClick={onLogin} className="w-full">
-            <span className="font-mono text-[11px] uppercase tracking-[0.15em]">Sign in</span>
+            <span className="ui-label">Sign in</span>
           </Button>
         </div>
       </motion.div>

@@ -1,9 +1,9 @@
 .report {
   --ink: #1c3027;
   --green: #125338;
-  --subtle: #665f55;
-  --paper: #fffdf8;
-  --rule: #dcd5c7;
+  --subtle: var(--muted-foreground);
+  --paper: var(--card);
+  --rule: var(--border);
   width: min(1120px, 100% - 64px);
   margin: 26px auto 68px;
   color: var(--ink);
@@ -19,18 +19,16 @@
 .report a:hover { text-decoration: underline; text-underline-offset: 4px; }
 .search { grid-column: 1/-1; width: fit-content; font-size: 13px; }
 .eyebrow, .year {
-  font: 500 11px/1.4 var(--font-jetbrains), monospace;
-  letter-spacing: .12em;
+  font: 500 14px/1.5 var(--font-geist), sans-serif;
   color: var(--green);
-  text-transform: uppercase;
 }
 .identity h1, .summary h2, .chart h2, .sheet h2, .readout strong {
-  font-family: var(--font-cormorant), serif;
-  font-weight: 500;
+  font-family: var(--font-geist), sans-serif;
+  font-weight: 600;
   letter-spacing: -.035em;
   line-height: 1.06;
 }
-.identity h1 { font-size: clamp(38px, 4.6vw, 60px); margin: 5px 0 10px; overflow-wrap: anywhere; }
+.identity h1 { font-size: clamp(30px, 3.8vw, 44px); margin: 5px 0 10px; overflow-wrap: anywhere; }
 .description { max-width: 78ch; margin-top: 10px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .description button { color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
 .description span { color: var(--subtle); font-size: 12px; }
@@ -39,7 +37,7 @@
 .meta a svg, .period a svg, .chartFoot svg, .more svg, .watch a svg, .date a svg, .tableWrap svg { width: 15px; height: 15px; }
 .follow { text-align: right; max-width: 320px; scroll-margin-top: 120px; }
 .follow:empty { display: none; }
-.tabs { display: flex; gap: 36px; border-bottom: 1px solid #c8beae; margin: 14px 0 24px; }
+.tabs { display: flex; gap: 36px; border-bottom: 1px solid var(--border); margin: 14px 0 24px; }
 .tabs a { color: var(--subtle); font-size: 15px; padding: 15px 0 13px; margin-bottom: -1px; border-bottom: 3px solid transparent; }
 .tabs a:hover { text-decoration: none; color: var(--green); border-color: #acc0af; }
 .tabs a[aria-current] { font-weight: 600; color: var(--green); border-color: var(--green); }
@@ -48,17 +46,17 @@
 .notice { padding: 14px 18px; background: #f9efd6; border: 1px solid #dfceaa; font-size: 14px; }
 .notice button { text-decoration: underline; text-underline-offset: 3px; }
 .switches, .ranges { display: flex; }
-.switches { padding: 3px; border: 1px solid var(--rule); background: #eee9df; border-radius: 6px; }
+.switches { padding: 3px; border: 1px solid var(--rule); background: var(--muted); border-radius: 6px; }
 .switches button, .ranges button { padding: 8px 13px; color: var(--subtle); font-size: 13px; font-weight: 500; line-height: 1.4; border-radius: 4px; }
 .switches button:hover, .ranges button:hover { background: #ffffff75; color: var(--green); }
 .switches button[aria-pressed=true] { background: var(--paper); color: var(--green); box-shadow: 0 1px 4px #43372425; }
 .ranges button { font-size: 12px; padding: 8px 10px; }
 .ranges button[aria-pressed=true] { background: #e1ede3; color: var(--green); }
-.spread, .sheet { background: var(--paper); border: 1px solid var(--rule); }
+.spread, .sheet { border-radius: 14px; background: var(--paper); border: 1px solid var(--rule); }
 .spread { display: grid; grid-template-columns: 38% minmax(0, 1fr); }
 .summary, .chart, .sheet { padding: clamp(22px, 2.5vw, 36px); }
 .summary { border-right: 1px solid var(--rule); display: flex; flex-direction: column; }
-.summary h2, .sheet h2, .chart h2 { font-size: 32px; }
+.summary h2, .sheet h2, .chart h2 { font-size: 22px; }
 .summary dl { flex: 1; margin: 10px 0 8px; }
 .summary dl div { display: grid; align-items: center; grid-template-columns: 1fr auto; gap: 3px 8px; padding: 14px 0; }
 .summary dl div + div { border-top: 1px solid var(--rule); }
@@ -66,7 +64,7 @@
 .summary dd { font-size: 19px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .summary dd + dd { grid-column: 1/-1; color: var(--subtle); font-size: 13px; line-height: 1.5; font-weight: 400; }
 .more, .watch a { gap: 10px; font-size: 14px; width: fit-content; }
-.watch { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: #e2eade; padding: 24px 32px; border: 1px solid #c6d6c6; border-top: none; }
+.watch { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--accent); padding: 20px 24px; margin-top: 16px; border-radius: 12px; }
 .watch p + p { margin-top: 6px; line-height: 1.5; }
 .watch a { white-space: nowrap; }
 .sources { margin-top: 14px; font-size: 12px; }
@@ -76,7 +74,7 @@
 .chartControls button:hover, .chartControls button[aria-pressed=true] { color: var(--green); border-color: var(--green); }
 .chartControls button[aria-pressed=true] { font-weight: 600; }
 .readout { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin: 24px 0 28px; font-size: 13px; color: var(--subtle); }
-.readout strong { font-size: 42px; color: var(--ink); }
+.readout strong { font-size: 32px; color: var(--ink); }
 .loss { color: #9f3f27; }
 .gain { color: var(--green); }
 .plot, .empty { position: relative; min-height: 168px; flex: 1; margin: 0 0 44px 62px; }
@@ -151,14 +149,14 @@
   .identity { order: 2; width: 100%; }
   .follow { max-width: 100%; }
   .follow form > p:not([role]) { display: none; }
-  .identity h1 { font-size: 38px; }
+  .identity h1 { font-size: 30px; }
   .tabs { margin: 10px 0 16px; }
   .tabs a { font-size: clamp(11px, 3.4vw, 14px); }
   .period { flex-direction: column-reverse; align-items: stretch; font-size: 12px; gap: 12px; }
   .period .switches { flex: 1; }
   .switches button { padding: 9px 4px; flex: auto; font-size: clamp(11px, 3.1vw, 13px); white-space: nowrap; }
   .summary, .sheet, .chart, .watch { padding: 18px 16px; }
-  .summary h2 { font-size: 28px; }
+  .summary h2 { font-size: 21px; }
   .chartControls { gap: 4px 6px; border: 0; }
   .chartControls button { font-size: 12px; padding: 9px 10px; border: 1px solid var(--rule); border-radius: 4px; }
   .chartControls button[aria-pressed=true] { border-color: var(--green); background: #e2eade; }

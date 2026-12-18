@@ -196,10 +196,10 @@ function DonutChart({ breakdown, label, size = 96 }: { breakdown: Record<string,
           WebkitMask: "radial-gradient(circle, transparent 52%, black 53%)",
         }}
       />
-      <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground">{label}</p>
+      <p className="ui-label text-muted-foreground">{label}</p>
       <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
         {sorted.map(([name, val], i) => (
-          <span key={name} className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+          <span key={name} className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: PALETTE[i % PALETTE.length] }} />
             {name} {pct(val)}
           </span>
@@ -354,23 +354,23 @@ export default function SimulatePage() {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 sm:px-8 space-y-5">
-      <Link href="/dashboard" className="inline-block font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground hover:text-primary transition-colors">
+      <Link href="/dashboard" className="inline-block ui-label text-muted-foreground hover:text-primary transition-colors">
         ← Portfolio
       </Link>
 
-      <div className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-6 sm:p-7">
+      <div className="py-3">
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="space-y-3">
-            <h1 className="type-title text-[2.7rem] leading-[1.02] text-foreground">
-              Simulate an add before you size up.
+            <h1 className="type-title text-3xl sm:text-4xl leading-tight text-foreground">
+              Simulate a trade
             </h1>
             <p className="max-w-2xl font-sans text-sm leading-relaxed text-muted-foreground">
-              Check the sizing first. See what the add does to concentration, holdings mix, and whether this position has earned more capital.
+              See how a purchase would change the weight of each holding in your portfolio.
             </p>
           </div>
 
           {summary && (
-            <div className="border border-border/60 bg-background/70 p-4">
+            <div className="lg:text-right">
               <p className="type-figure text-xl leading-tight text-foreground">
                 {formatCurrency(summary.total_value, summary.portfolio_currency)}
               </p>
@@ -386,7 +386,7 @@ export default function SimulatePage() {
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="space-y-1.5">
-              <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground">Quantity</span>
+              <span className="ui-label text-muted-foreground">Quantity</span>
               <input
                 type="number"
                 inputMode="decimal"
@@ -397,7 +397,7 @@ export default function SimulatePage() {
               />
             </label>
             <label className="space-y-1.5">
-              <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground">Holding</span>
+              <span className="ui-label text-muted-foreground">Holding</span>
               <TickerSearch
                 value={ticker}
                 onChange={setTicker}
@@ -406,7 +406,7 @@ export default function SimulatePage() {
               />
             </label>
             <label className="space-y-1.5">
-              <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground">Share price · trading currency</span>
+              <span className="ui-label text-muted-foreground">Share price · trading currency</span>
               <input
                 type="number"
                 inputMode="decimal"
@@ -447,7 +447,7 @@ export default function SimulatePage() {
             <div className="space-y-5">
               <div className="product-panel divide-y divide-border/40 overflow-hidden">
                 <div className="px-5 py-3">
-                  <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Your portfolio right now
                   </p>
                 </div>
@@ -461,7 +461,7 @@ export default function SimulatePage() {
                       <p className={`font-mono text-xl tabular-nums font-medium ${accent ? "text-amber-700" : "text-foreground"}`}>
                         {value}
                       </p>
-                      <p className="font-mono text-[9px] uppercase tracking-[0.15em] text-muted-foreground mt-1">{label}</p>
+                      <p className="ui-label text-muted-foreground mt-1">{label}</p>
                     </div>
                   ))}
                 </div>
@@ -476,7 +476,7 @@ export default function SimulatePage() {
 
                 {topHoldings.length > 0 && (
                   <div className="product-panel px-5 py-5 space-y-3">
-                    <p className="font-mono text-[9px] uppercase tracking-[0.25em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Largest positions
                     </p>
                     <div className="space-y-2.5">
@@ -484,7 +484,7 @@ export default function SimulatePage() {
                         const weight = summary.total_value > 0 ? ((h.current_value ?? 0) / summary.total_value) * 100 : 0;
                         return (
                           <div key={h.id} className="flex items-center gap-3">
-                            <span className="font-mono text-[11px] font-medium text-foreground w-14 shrink-0">
+                            <span className="text-xs font-medium text-foreground w-14 shrink-0">
                               {cleanTicker(h.ticker)}
                             </span>
                             <div className="flex-1 h-px bg-border overflow-hidden">
@@ -493,7 +493,7 @@ export default function SimulatePage() {
                                 style={{ width: `${Math.min(weight * 1.2, 100)}%` }}
                               />
                             </div>
-                            <span className="font-mono text-[10px] text-muted-foreground tabular-nums w-10 text-right shrink-0">
+                            <span className="text-xs text-muted-foreground tabular-nums w-10 text-right shrink-0">
                               {pct(weight)}
                             </span>
                           </div>
@@ -532,7 +532,7 @@ export default function SimulatePage() {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className={`h-2 w-2 rounded-full shrink-0 ${verdict.dot}`} />
-                    <p className={`font-mono text-[10px] uppercase tracking-[0.2em] ${verdict.labelClass}`}>
+                    <p className={`ui-label ${verdict.labelClass}`}>
                       Grade {verdict.grade}
                     </p>
                   </div>
@@ -554,7 +554,7 @@ export default function SimulatePage() {
                     .map((w, i) => (
                       <div key={i} className="product-panel border border-amber-500/20 bg-amber-500/6 p-4">
                         <div className="space-y-1.5">
-                          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-800">
+                          <p className="ui-label text-amber-800">
                             Watch item
                           </p>
                           <p className="font-sans text-sm leading-relaxed text-foreground/82">{w.message}</p>
@@ -569,7 +569,7 @@ export default function SimulatePage() {
                   <div className="px-3 py-2" />
                   {["Before", "After", "Delta"].map((h) => (
                     <div key={h} className="px-3 py-2 text-right">
-                      <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground">{h}</p>
+                      <p className="ui-label text-muted-foreground">{h}</p>
                     </div>
                   ))}
                 </div>
@@ -598,16 +598,16 @@ export default function SimulatePage() {
                 ].map(({ label, before, after, delta, positive }) => (
                   <div key={label} className="grid grid-cols-4 divide-x divide-border/40">
                     <div className="px-3 py-3">
-                      <p className="font-mono text-[10px] text-muted-foreground">{label}</p>
+                      <p className="text-xs text-muted-foreground">{label}</p>
                     </div>
                     <div className="px-3 py-3 text-right">
-                      <p className="font-mono text-[11px] text-muted-foreground/50 line-through decoration-muted-foreground/30 tabular-nums">{before}</p>
+                      <p className="text-xs text-muted-foreground/50 line-through decoration-muted-foreground/30 tabular-nums">{before}</p>
                     </div>
                     <div className="px-3 py-3 text-right">
-                      <p className="font-mono text-[11px] text-foreground tabular-nums font-medium">{after}</p>
+                      <p className="text-xs text-foreground tabular-nums font-medium">{after}</p>
                     </div>
                     <div className="px-3 py-3 text-right">
-                      <p className={`font-mono text-[10px] tabular-nums ${positive ? "text-emerald-700" : "text-amber-700"}`}>{delta}</p>
+                      <p className={`text-xs tabular-nums ${positive ? "text-emerald-700" : "text-amber-700"}`}>{delta}</p>
                     </div>
                   </div>
                 ))}
@@ -615,7 +615,7 @@ export default function SimulatePage() {
 
               {(Object.keys(result.before.sector_breakdown).length > 0 || Object.keys(result.after.sector_breakdown).length > 0) && (
                 <div className="product-panel px-5 py-5 space-y-4">
-                  <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-muted-foreground">
+                  <p className="ui-label text-muted-foreground">
                     Sector shift
                   </p>
                   {([
@@ -626,7 +626,7 @@ export default function SimulatePage() {
                     if (sorted.length === 0) return null;
                     return (
                       <div key={label} className="space-y-1.5">
-                        <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground/60">{label}</p>
+                        <p className="ui-label text-muted-foreground">{label}</p>
                         <div className="flex h-4 w-full overflow-hidden">
                           {sorted.map(([name, val], i) => (
                             <div
@@ -638,7 +638,7 @@ export default function SimulatePage() {
                         </div>
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5">
                           {sorted.map(([name, val], i) => (
-                            <span key={name} className="flex items-center gap-1.5 font-mono text-[9px] text-muted-foreground">
+                            <span key={name} className="flex items-center gap-1.5 text-xs text-muted-foreground">
                               <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: PALETTE[i % PALETTE.length] }} />
                               {name} {pct(val)}
                             </span>
@@ -666,7 +666,7 @@ export default function SimulatePage() {
                   {intervention?.ctaHref ? (
                     <Link
                       href={intervention.ctaHref}
-                      className="flex-1 border border-border px-4 py-3 text-center font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/70 transition-colors hover:border-foreground/40 hover:text-foreground"
+                      className="flex-1 border border-border px-4 py-3 text-center ui-label text-foreground/70 transition-colors hover:border-foreground/40 hover:text-foreground"
                     >
                       {intervention.ctaLabel.replace(" →", "")}
                     </Link>
@@ -677,7 +677,7 @@ export default function SimulatePage() {
                         setCheckpointOpen(false);
                       }}
                       disabled={adding}
-                      className="flex-1 font-mono text-[10px] uppercase tracking-[0.15em] border border-border px-4 py-3 text-foreground/70 transition-colors hover:text-foreground hover:border-foreground/40 disabled:opacity-40"
+                      className="flex-1 ui-label border border-border px-4 py-3 text-foreground/70 transition-colors hover:text-foreground hover:border-foreground/40 disabled:opacity-40"
                     >
                       Rework the add
                     </button>
@@ -689,7 +689,7 @@ export default function SimulatePage() {
             <aside className="space-y-4">
               {intervention && (
                 <div className={`product-panel border p-5 space-y-3 ${intervention.tone}`}>
-                  <p className="font-mono text-[9px] uppercase tracking-[0.25em] opacity-80">
+                  <p className="ui-label opacity-80">
                     {intervention.eyebrow}
                   </p>
                   <div className="space-y-1.5">
@@ -699,7 +699,7 @@ export default function SimulatePage() {
                   {intervention.ctaHref && (
                     <Link
                       href={intervention.ctaHref}
-                      className="inline-flex items-center gap-2 border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-primary transition-colors hover:border-primary/50"
+                      className="inline-flex items-center gap-2 border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/50"
                     >
                       {intervention.ctaLabel}
                     </Link>
@@ -707,7 +707,7 @@ export default function SimulatePage() {
                 </div>
               )}
               <p className="text-center">
-                <Link href="/dashboard" className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground/50 hover:text-primary transition-colors">
+                <Link href="/dashboard" className="ui-label text-muted-foreground hover:text-primary transition-colors">
                   ← Back to portfolio
                 </Link>
               </p>

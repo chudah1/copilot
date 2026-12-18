@@ -177,11 +177,11 @@ function patternPressureContext(args: {
 
   switch (memory.primary_pattern?.kind) {
     case "attention":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to notice the early warning, then leave it unresolved until the pressure compounds.${loopTail}`;
+      return `${ticker} is testing ${assumption}. Your recent pattern is to notice the early warning, then leave the review open.${loopTail}`;
     case "conviction":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to keep holding while the same question stays open, which makes closure more important than another read.${loopTail}`;
+      return `${ticker} is testing ${assumption}. Your recent pattern is to hold without resolving the same question.${loopTail}`;
     case "exit":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to let pressure build until the next move is forced into an exit decision.${loopTail}`;
+      return `${ticker} is testing ${assumption}. Your recent pattern is to wait until several warnings have arrived before selling.${loopTail}`;
     default:
       return `${ticker} is getting tested right now. ${assumption} is the question under stress.${loopTail}`;
   }
@@ -194,12 +194,12 @@ function sharpenCaseContext(
   const ticker = cleanTicker(blindSpot.holding.ticker);
   const caseWord = investorWord(investorProfile);
   if (blindSpot.blind_spot_kind === "missing") {
-    return `${ticker} still has no ${caseWord}. If the market moves first, the price will be visible before your reasoning is.`;
+    return `Write your ${caseWord} so penKeep can check company updates against it.`;
   }
   if (blindSpot.blind_spot_kind === "review_overdue") {
-    return `${ticker} is outside its review cadence. Before the next catalyst lands, refresh what still has to be true and what would break it.`;
+    return `Your scheduled review for ${ticker} is overdue. Does your original ${caseWord} still hold?`;
   }
-  return `${ticker} has a ${caseWord}, but it is still too vague to coach future-you when pressure shows up.`;
+  return `Name a specific change at ${ticker} that would make you reconsider.`;
 }
 
 function blindSpotContextLine(
@@ -296,7 +296,7 @@ export function deriveDashboardCoach(args: {
       },
       eyebrow: "Next move",
       chip: "Pattern showing up",
-      title: `${cleanTicker(topDecision.holding.ticker)} is where your pattern meets the market.`,
+      title: `${cleanTicker(topDecision.holding.ticker)} has new evidence to review.`,
       body: patternPressureContext({ memory, topDecision, openLoops, investorProfile }),
       context: coachMemoryNote(coachMemory, mode) ?? `Seen ${memory.primary_pattern.instances} times across ${memory.resolved_count} tested decision${memory.resolved_count === 1 ? "" : "s"}.`,
       primaryCta: {
@@ -331,7 +331,7 @@ export function deriveDashboardCoach(args: {
       },
       eyebrow: "Next move",
       chip: "Close it out",
-      title: `${cleanTicker(firstLoop.ticker)} still needs closure.`,
+      title: `${cleanTicker(firstLoop.ticker)} has an unfinished review.`,
       body: `${firstLoop.detail}${moreCount > 0 ? ` ${moreCount} more ${moreCount === 1 ? "follow-up is" : "follow-ups are"} waiting behind it.` : ""}`,
       context: coachMemoryNote(coachMemory, mode) ?? (memory.has_pattern
         ? `Your strongest pattern right now: ${memory.primary_pattern?.headline}`
@@ -366,7 +366,9 @@ export function deriveDashboardCoach(args: {
       },
       eyebrow: "Next move",
       chip: `Sharpen the ${caseWord}`,
-      title: `Tighten ${cleanTicker(primaryBlindSpot.holding.ticker)} before it gets tested.`,
+      title: primaryBlindSpot.blind_spot_kind === "missing"
+        ? `Why do you own ${cleanTicker(primaryBlindSpot.holding.ticker)}?`
+        : `Review your ${caseWord} for ${cleanTicker(primaryBlindSpot.holding.ticker)}.`,
       body: sharpenCaseContext(primaryBlindSpot, investorProfile),
       context: coachMemoryNote(coachMemory, mode) ?? blindSpotContextLine(blindSpots, primaryBlindSpot, caseWord),
       primaryCta: {
@@ -374,7 +376,7 @@ export function deriveDashboardCoach(args: {
           primaryBlindSpot.blind_spot_kind === "missing"
             ? positionBlindSpotHref(primaryBlindSpot.holding.ticker)
             : positionThesisEditorHref(primaryBlindSpot.holding.ticker),
-        label: primaryBlindSpot.blind_spot_kind === "missing" ? `Write ${cleanTicker(primaryBlindSpot.holding.ticker)}` : `Tighten ${cleanTicker(primaryBlindSpot.holding.ticker)}`,
+        label: primaryBlindSpot.blind_spot_kind === "missing" ? `Write ${caseWord}` : `Edit ${caseWord}`,
       },
       secondaryCta: {
         href: "/dashboard",
@@ -402,7 +404,7 @@ export function deriveDashboardCoach(args: {
       },
       eyebrow: "Next move",
       chip: "Pattern watch",
-      title: "Your next decision will probably rhyme with the last few.",
+      title: "A pattern in your recent decisions",
       body: memory.primary_pattern.detail,
       context: coachMemoryNote(coachMemory, mode) ?? `PenKeep has ${memory.resolved_count} tested decisions to learn from, and ${memory.open_followups_count} are still open.`,
       primaryCta: {

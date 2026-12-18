@@ -1,25 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { mk } from "./tokens";
 
-// Display-only mirror of the backend catalogue (app/routes/presale.py). The
-// server is authoritative on price; these values only render the cards.
-const TIERS = [
-  {
-    key: "annual",
-    label: "Founding Membership",
-    price: "£99/year",
-    cadence: "price locked while active",
-    blurb: "Unlimited positions, full history, monitoring, and follow-up reviews at the founding rate.",
-  },
-] as const;
-
-type TierKey = (typeof TIERS)[number]["key"];
-
-export function FoundingForm({ dark = false }: { dark?: boolean }) {
+export function FoundingForm() {
   const [email, setEmail] = useState("");
-  const [tier, setTier] = useState<TierKey>("annual");
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [error, setError] = useState("");
   const [seats, setSeats] = useState<{ remaining: number; total: number } | null>(null);
@@ -49,7 +33,7 @@ export function FoundingForm({ dark = false }: { dark?: boolean }) {
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), tier }),
+        body: JSON.stringify({ email: email.trim(), tier: "annual" }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -68,198 +52,35 @@ export function FoundingForm({ dark = false }: { dark?: boolean }) {
   }
 
   const soldOut = seats != null && seats.remaining <= 0;
-  const muted = dark ? mk.creamDim : mk.pencil;
-  const fg = dark ? mk.cream : mk.ink;
-
-  const selectedTier = TIERS.find((t) => t.key === tier);
 
   if (status === "done") {
     return (
-      <div style={{ width: "100%", maxWidth: 520 }}>
-        <p
-          style={{
-            fontFamily: mk.display,
-            fontSize: "clamp(20px,2.4vw,26px)",
-            fontWeight: 500,
-            color: fg,
-            margin: "0 0 10px",
-            lineHeight: 1.3,
-          }}
-        >
-          ✓ Your{" "}
-          <span style={{ color: mk.accent }}>{selectedTier?.label}</span>{" "}
-          seat is reserved.
-        </p>
-        <p style={{ fontFamily: mk.sans, fontSize: 14.5, color: muted, lineHeight: 1.6, margin: 0 }}>
-          No payment now — we&apos;ve locked your founding price. We&apos;ll email you to complete
-          it the moment we open the doors, before the public launch. Check your inbox.
-        </p>
+      <div role="status" className="space-y-2 border-t pt-5">
+        <p className="font-semibold">Your founding membership is reserved.</p>
+        <p className="text-sm text-muted-foreground">No payment was taken. We’ll email you before launch to complete your membership.</p>
       </div>
     );
   }
 
   return (
-    <form onSubmit={submit} style={{ width: "100%", maxWidth: 520 }}>
-      {/* Tier cards */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
-        {TIERS.map((t) => {
-          const active = tier === t.key;
-          return (
-            <button
-              type="button"
-              key={t.key}
-              onClick={() => setTier(t.key)}
-              style={{
-                textAlign: "left",
-                display: "flex",
-                alignItems: "center",
-                gap: 14,
-                padding: "16px 18px",
-                borderRadius: 14,
-                cursor: "pointer",
-                background: active
-                  ? dark
-                    ? "rgba(193,73,42,0.14)"
-                    : mk.accentSoft
-                  : dark
-                    ? "rgba(255,255,255,0.04)"
-                    : mk.card,
-                border: `1.5px solid ${active ? mk.accent : dark ? "rgba(255,255,255,0.12)" : mk.pencilLight}`,
-                transition: "border-color 120ms, background 120ms",
-              }}
-            >
-              <span
-                style={{
-                  width: 18,
-                  height: 18,
-                  borderRadius: 999,
-                  flexShrink: 0,
-                  border: `2px solid ${active ? mk.accent : muted}`,
-                  background: active ? mk.accent : "transparent",
-                  boxShadow: active ? `inset 0 0 0 3px ${dark ? mk.night : mk.card}` : "none",
-                }}
-              />
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontFamily: mk.sans, fontWeight: 600, fontSize: 16, color: fg }}>
-                    {t.label}
-                  </span>
-                  <span style={{ fontFamily: mk.sans, fontWeight: 600, fontSize: 16, color: mk.accent }}>
-                    {t.price}
-                  </span>
-                  <span style={{ fontFamily: mk.mono, fontSize: 11, color: muted }}>
-                    {t.cadence}
-                  </span>
-                </span>
-                <span
-                  style={{
-                    display: "block",
-                    fontFamily: mk.sans,
-                    fontSize: 13,
-                    color: muted,
-                    marginTop: 3,
-                    lineHeight: 1.4,
-                  }}
-                >
-                  {t.blurb}
-                </span>
-              </span>
-            </button>
-          );
-        })}
+    <form onSubmit={submit} className="space-y-3">
+      <label className="block text-sm font-medium">
+        Email address
+        <input type="email" autoComplete="email" required value={email} disabled={soldOut}
+          onChange={(e) => setEmail(e.target.value)} className="auth-input mt-2" />
+      </label>
+      <button type="submit" disabled={status === "loading" || soldOut}
+        className="min-h-12 w-full rounded-md bg-primary px-3 font-medium text-white hover:bg-primary/90 disabled:opacity-60">
+        {soldOut ? "Sold out" : status === "loading"
+          ? (mode === "charge" ? "Opening checkout…" : "Reserving…")
+          : (mode === "charge" ? "Continue to checkout" : "Reserve my seat")}
+      </button>
+      {status === "error" && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="space-y-2 text-[13px] leading-relaxed text-muted-foreground">
+        <p>{mode === "charge" ? "Stripe checkout. Refundable until launch." : "No payment now. Your founding rate stays the same while you’re a member."}</p>
+        {seats && !soldOut && <p>{seats.remaining} of {seats.total} founding seats left</p>}
+        <p>By reserving a seat you agree to our <a className="text-primary underline" href="/refunds">refund policy</a>.</p>
       </div>
-
-      {/* Email + submit */}
-      <div
-        style={{
-          display: "flex",
-          gap: 8,
-          background: dark ? "rgba(255,255,255,0.08)" : mk.card,
-          padding: 6,
-          borderRadius: 999,
-          border: `1px solid ${dark ? "rgba(255,255,255,0.15)" : mk.pencilLight}`,
-        }}
-      >
-        <input
-          type="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@email.com"
-          disabled={soldOut}
-          style={{
-            flex: 1,
-            padding: "12px 18px",
-            background: "transparent",
-            border: "none",
-            outline: "none",
-            fontFamily: mk.sans,
-            fontSize: 15,
-            color: fg,
-            minWidth: 0,
-          }}
-        />
-        <button
-          type="submit"
-          disabled={status === "loading" || soldOut}
-          style={{
-            padding: "12px 22px",
-            background: soldOut ? muted : mk.accent,
-            color: "#fff",
-            border: "none",
-            borderRadius: 999,
-            cursor: status === "loading" || soldOut ? "default" : "pointer",
-            fontFamily: mk.sans,
-            fontWeight: 500,
-            fontSize: 15,
-            whiteSpace: "nowrap",
-            opacity: status === "loading" ? 0.7 : 1,
-          }}
-        >
-          {soldOut
-            ? "Sold out"
-            : status === "loading"
-              ? mode === "charge"
-                ? "Opening checkout…"
-                : "Reserving…"
-              : "Reserve my seat →"}
-        </button>
-      </div>
-
-      {/* Reassurance + scarcity */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          marginTop: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <span style={{ fontFamily: mk.mono, fontSize: 11, color: muted, letterSpacing: "0.03em" }}>
-          {mode === "charge"
-            ? "Secure checkout via Stripe · refundable until launch"
-            : "No payment now · your founding price, locked"}
-        </span>
-        {seats != null && !soldOut && (
-          <span style={{ fontFamily: mk.mono, fontSize: 11, color: mk.accent, letterSpacing: "0.03em" }}>
-            {seats.remaining} of {seats.total} founding seats left
-          </span>
-        )}
-      </div>
-
-      {status === "error" && (
-        <p style={{ fontFamily: mk.sans, fontSize: 13, color: mk.accent, marginTop: 10 }}>{error}</p>
-      )}
-
-      <p style={{ fontFamily: mk.sans, fontSize: 12, color: muted, marginTop: 12, lineHeight: 1.5 }}>
-        By reserving a seat you agree to our{" "}
-        <a href="/refunds" style={{ color: mk.accent, textDecoration: "none" }}>
-          Refund Policy
-        </a>
-        . penKeep is a research tool, not financial advice.
-      </p>
     </form>
   );
 }

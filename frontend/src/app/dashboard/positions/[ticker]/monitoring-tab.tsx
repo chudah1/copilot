@@ -9,12 +9,13 @@ import useSWR from "swr";
 import { fetcher } from "@/lib/api";
 import type {
   MonitoringEvent,
+  HoldingPulse,
+  UpcomingEarnings,
   ReviewedItem,
   SubmitClaimReviewsResponse,
   SupportingItem,
   ThesisCheckIn as ThesisCheckInData,
 } from "@/types";
-import type { getMonitoringCalmState } from "./position-helpers";
 
 interface MonitoringTabProps {
   holdingId: string | null;
@@ -28,11 +29,11 @@ interface MonitoringTabProps {
     breaksIf: string | null;
   };
   investorProfile: "thesis_driven" | "hearsay_driven" | null;
-  events: MonitoringEvent[];
+  pulse: HoldingPulse | null;
   pendingDecisionCount: number;
   activeSignalCount: number;
   hasSignals: boolean;
-  calmState: ReturnType<typeof getMonitoringCalmState>;
+  upcomingEarnings: UpcomingEarnings | null;
   decompositionLoading: boolean;
   emptyCopy: { title: string; body: string; cta: string };
   reviewedItems: ReviewedItem[];
@@ -53,11 +54,11 @@ export function MonitoringTab({
   ticker,
   writtenCase,
   investorProfile,
-  events,
+  pulse,
   pendingDecisionCount,
   activeSignalCount,
   hasSignals,
-  calmState,
+  upcomingEarnings,
   decompositionLoading,
   emptyCopy,
   reviewedItems,
@@ -88,8 +89,8 @@ export function MonitoringTab({
     return (
       <div className="space-y-4">
       {alertContext}
-      <section className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6">
-        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
+      <section className="product-panel border border-border/70 bg-card p-5 sm:p-6">
+        <p className="ui-label text-primary">
           Set up monitoring
         </p>
         <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
@@ -100,7 +101,7 @@ export function MonitoringTab({
         </p>
         <button
           onClick={onWriteThesis}
-          className="mt-5 bg-primary px-5 py-2.5 font-mono text-[10px] uppercase tracking-[0.18em] text-primary-foreground transition-colors hover:bg-primary/90"
+          className="mt-5 bg-primary px-5 py-2.5 ui-label rounded-md text-primary-foreground transition-colors hover:bg-primary/90"
         >
           {emptyCopy.cta}
         </button>
@@ -110,22 +111,21 @@ export function MonitoringTab({
   }
 
   const noDecisionPending = alertCheckIn ? alertCheckIn.needs_review_count === 0 : pendingDecisionCount === 0;
+  const watchSummary = pulse?.pulse_basis === "evidence" && pulse.pulse_status === "watch"
+    ? pulse.latest_event_summary || pulse.assumption_label || pulse.reason : null;
+  const earningsDays = upcomingEarnings?.days_until;
   const monitoringStatus = decompositionLoading
-    ? "Monitoring checks are updating."
-    : hasSignals
-      ? `${activeSignalCount} monitoring check${activeSignalCount === 1 ? " is" : "s are"} active.`
-      : investorProfile === "thesis_driven"
-        ? "The thesis is saved. Confirm the suggested checks to finish setup."
-        : investorProfile === "hearsay_driven"
-          ? "The reason is saved. Confirm the suggested checks to finish setup."
-          : "Your notes are saved. Confirm the suggested checks to finish setup.";
+    ? "Updating your checks…"
+    : hasSignals && activeSignalCount > 0
+      ? `${activeSignalCount} active check${activeSignalCount === 1 ? "" : "s"}`
+      : "Confirm the suggested checks in the Checks tab to finish setup.";
 
   return (
     <div className="space-y-8">
       {alertContext}
-      {noDecisionPending && <section className="product-panel border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6">
+      {noDecisionPending && <section className="product-panel border border-border/70 bg-card p-5 sm:p-6">
         <div className="flex items-center gap-1.5">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-primary">
+          <p className="ui-label text-primary">
             What changed
           </p>
           <InfoTip label="What changed">
@@ -137,17 +137,18 @@ export function MonitoringTab({
           </InfoTip>
         </div>
         <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
-          Nothing new needs your decision.
+          {watchSummary ? "Worth a look" : !pulse ? "Check status unavailable" :
+            !pulse.last_checked_at ? "Waiting for the first check" : "Nothing new needs your decision."}
         </h2>
-        <p className="mt-2 max-w-2xl font-sans text-sm leading-relaxed text-foreground/80">
-          {calmState.body}
+        {watchSummary && <p className="mt-3 max-w-2xl text-sm leading-relaxed">
+          {watchSummary} <span className="text-muted-foreground">No decision needed yet.</span>
+        </p>}
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          {monitoringStatus}
+          {earningsDays != null && earningsDays >= 0 && earningsDays <= 30 && (
+            <span className="ml-2">Earnings {earningsDays === 0 ? "today" : earningsDays === 1 ? "tomorrow" : `in ${earningsDays} days`}.</span>
+          )}
         </p>
-        <div className="mt-4 border-t border-border/60 pt-3">
-          <p className="font-sans text-xs leading-relaxed text-muted-foreground">
-            {monitoringStatus}
-            {` ${calmState.nextCheck}`}
-          </p>
-        </div>
       </section>}
 
       {!noDecisionPending && thesisId && !alertLoading && !waitingForCheckIn && (
@@ -181,20 +182,6 @@ export function MonitoringTab({
         <ReviewedThisWeek items={reviewedItems} />
       )}
 
-      {events.length === 0 &&
-        !decompositionLoading &&
-        supportingItems.length === 0 &&
-        reviewedItems.length === 0 && (
-          <div className="product-panel border border-border/60 bg-background/72 px-4 py-4">
-            <p className="font-sans text-sm leading-relaxed text-muted-foreground">
-              {investorProfile === "thesis_driven"
-                ? "Nothing public is asking you to revisit this thesis yet."
-                : investorProfile === "hearsay_driven"
-                  ? "Nothing public is asking you to revisit this reason yet."
-                  : "Nothing public is asking you to revisit this reason yet."}
-            </p>
-          </div>
-        )}
     </div>
   );
 }

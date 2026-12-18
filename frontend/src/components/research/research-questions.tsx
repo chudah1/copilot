@@ -20,7 +20,7 @@ export function Finding({ item }: { item: ResearchQuestion }) {
 export function ResearchQuestions({ questions }: { questions: ResearchQuestion[] }) {
   if (!questions.length) return null;
   return <section aria-label="Questions from research" className="my-4 space-y-3 border-l-2 border-primary/40 pl-4">
-    <h3 className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">Questions from research</h3>
+    <h3 className="ui-label text-primary">Questions from research</h3>
     {questions.map((item, index) => <div key={index} className="space-y-1">
       <p className="break-words text-sm text-foreground">{item.question}</p>
       <Finding item={item} />

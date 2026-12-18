@@ -83,7 +83,7 @@ function LoadingSkeleton() {
   return (
     <div className="min-h-[calc(100vh-84px)] flex items-center justify-center px-4 py-10 sm:px-8">
       <div className="product-panel w-full max-w-xl border border-border/70 bg-background/82 p-8 text-center">
-        <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-foreground/30 animate-pulse">
+        <p className="ui-label text-foreground/30 animate-pulse">
           Loading review queue…
         </p>
       </div>
@@ -96,9 +96,9 @@ function LoadingSkeleton() {
 function EmptyState() {
   return (
     <div className="min-h-[calc(100vh-84px)] flex items-center justify-center px-4 py-10 sm:px-8">
-      <div className="product-panel w-full max-w-xl border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-8 text-center space-y-6">
+      <div className="product-panel w-full max-w-xl border border-border/70 bg-card p-8 text-center space-y-6">
         <div className="space-y-2">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-foreground/40">
+          <p className="ui-label text-foreground/40">
             Quarterly review
           </p>
           <h2 className="type-title text-[2rem] leading-tight text-foreground">
@@ -110,7 +110,7 @@ function EmptyState() {
         </div>
         <Link
           href="/dashboard"
-          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/70 transition-colors hover:border-border hover:text-foreground"
+          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/70 transition-colors hover:border-border hover:text-foreground"
         >
           Back to dashboard
         </Link>
@@ -128,8 +128,8 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
   return (
     <div className="min-h-[calc(100vh-84px)]">
       <div className="mx-auto max-w-4xl px-4 py-10 sm:px-8 space-y-6">
-        <div className="product-panel border border-emerald-500/20 bg-[linear-gradient(180deg,rgba(16,185,129,0.08),rgba(255,255,255,0.95))] p-6 sm:p-7 space-y-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-foreground/40">
+        <div className="product-panel border border-emerald-500/20 bg-card p-6 sm:p-7 space-y-3">
+          <p className="ui-label text-foreground/40">
             {review.quarter} · {review.completed_count} reviewed
           </p>
           <h1 className="type-title text-[3rem] leading-[1.1] text-foreground">
@@ -147,9 +147,9 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
         <div className="product-panel divide-y divide-border/40 overflow-hidden">
           {/* Ledger header */}
           <div className="grid grid-cols-[1fr_auto_auto] gap-6 px-5 py-3 bg-secondary/40">
-            <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">Position</p>
-            <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground text-right">Age</p>
-            <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground text-right w-28">Answer</p>
+            <p className="ui-label text-muted-foreground">Position</p>
+            <p className="ui-label text-muted-foreground text-right">Age</p>
+            <p className="ui-label text-muted-foreground text-right w-28">Answer</p>
           </div>
 
           {review.holdings.map((h, i) => {
@@ -164,7 +164,7 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
               >
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-2">
-                    <span className="font-mono text-[11px] font-semibold tracking-[0.15em] text-foreground">
+                    <span className="text-xs font-semibold tracking-[0.15em] text-foreground">
                       {cleanTicker(h.ticker)}
                     </span>
                     <span className="font-sans text-xs text-muted-foreground truncate">{h.name}</span>
@@ -175,7 +175,7 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
                     </p>
                   )}
                 </div>
-                <p className="font-mono text-[11px] text-muted-foreground text-right tabular-nums">
+                <p className="text-xs text-muted-foreground text-right tabular-nums">
                   {formatReasonAgeCompact(h.reason_age_days)}
                 </p>
                 <p className={`font-sans text-[12px] font-medium text-right w-28 ${resp?.color ?? "text-muted-foreground"}`}>
@@ -188,7 +188,7 @@ function CompletionState({ review }: { review: QuarterlyReviewCurrent }) {
 
         <Link
           href="/dashboard"
-          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/70 transition-colors hover:border-border hover:text-foreground"
+          className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/70 transition-colors hover:border-border hover:text-foreground"
         >
           Back to dashboard
         </Link>
@@ -272,7 +272,7 @@ export default function QuarterlyReviewPage() {
           <p className="font-sans text-sm text-muted-foreground">{loadError}</p>
           <button
             onClick={() => { setLoading(true); void refreshReview(); }}
-            className="inline-flex items-center justify-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/70 transition-colors hover:border-border hover:text-foreground"
+            className="inline-flex items-center justify-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/70 transition-colors hover:border-border hover:text-foreground"
           >
             Try again
           </button>
@@ -286,15 +286,14 @@ export default function QuarterlyReviewPage() {
 
   const currentIndex = review.completed_count + 1;
   const progressPct = (review.completed_count / review.total_holdings) * 100;
-  const remainingCount = Math.max(0, review.total_holdings - review.completed_count - 1);
 
   return (
     <div className="min-h-[calc(100vh-84px)]">
       <div className="mx-auto max-w-4xl px-4 py-10 sm:px-8 space-y-6">
-        <div className="product-panel overflow-hidden border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.07),rgba(255,255,255,0.96))]">
+        <div className="product-panel overflow-hidden border border-border/70 bg-card">
           <div className="h-1 bg-border/40 w-full">
             <motion.div
-              className="h-full bg-[#5C2018]"
+              className="h-full bg-primary"
               initial={{ width: 0 }}
               animate={{ width: `${progressPct}%` }}
               transition={{ duration: 0.6, ease: "easeOut" }}
@@ -304,43 +303,17 @@ export default function QuarterlyReviewPage() {
             <div className="space-y-2">
               <Link
                 href="/dashboard"
-                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/65 transition-colors hover:border-border hover:text-foreground"
+                className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/65 transition-colors hover:border-border hover:text-foreground"
               >
                 Dashboard
               </Link>
-              <h1 className="type-title text-[2.6rem] leading-[1.05] text-foreground">
+              <h1 className="type-title text-3xl sm:text-4xl leading-tight text-foreground">
                 Would you buy this today?
               </h1>
-              <p className="max-w-xl font-sans text-sm text-muted-foreground leading-relaxed">
-                Treat it like fresh capital. Does this position still deserve a yes today?
-              </p>
             </div>
-            <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-3">
-              <div className="border border-border/60 bg-background/70 p-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Quarter
-                </p>
-                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
-                  {review.quarter}
-                </p>
-              </div>
-              <div className="border border-border/60 bg-background/70 p-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Progress
-                </p>
-                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
-                  {currentIndex} of {review.total_holdings}
-                </p>
-              </div>
-              <div className="border border-border/60 bg-background/70 p-4">
-                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Left after this
-                </p>
-                <p className="mt-2 type-figure text-lg leading-tight text-foreground">
-                  {remainingCount}
-                </p>
-              </div>
-            </div>
+            <p className="text-sm tabular-nums text-muted-foreground">
+              {review.quarter} · Position {currentIndex} of {review.total_holdings}
+            </p>
           </div>
         </div>
 
@@ -357,7 +330,7 @@ export default function QuarterlyReviewPage() {
                 <div className="space-y-6">
                   <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-border/50 pb-5">
                     <div className="space-y-2">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                      <p className="ui-label text-muted-foreground">
                         Current position
                       </p>
                       <div className="flex items-baseline gap-3">
@@ -369,7 +342,7 @@ export default function QuarterlyReviewPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-4 shrink-0">
                       {currentHolding.current_price != null && (
-                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span className="text-xs tabular-nums text-muted-foreground">
                           {formatCurrency(currentHolding.current_price, currentHolding.currency)}
                         </span>
                       )}
@@ -378,14 +351,14 @@ export default function QuarterlyReviewPage() {
                       </span>
                       <Link
                         href={`/dashboard/positions/${currentHolding.ticker}`}
-                        className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-foreground/70 transition-colors hover:border-border hover:text-foreground"
+                        className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-foreground/70 transition-colors hover:border-border hover:text-foreground"
                       >
                         See position
                       </Link>
                     </div>
                   </div>
                   <div className="product-panel border border-border/70 bg-background/65 p-5">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/40 mb-3">
+                    <p className="ui-label text-foreground/40 mb-3">
                       Written view
                     </p>
                     <blockquote className="font-sans text-base leading-[1.65] text-foreground/90">
@@ -396,7 +369,7 @@ export default function QuarterlyReviewPage() {
                   <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_16rem]">
                     <div className="space-y-5">
                       <div>
-                        <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/40 mb-2">
+                        <p className="ui-label text-foreground/40 mb-2">
                           Notes for this review
                         </p>
                         <div className="border border-border/70 bg-background/55 p-4">
@@ -411,7 +384,7 @@ export default function QuarterlyReviewPage() {
                       </div>
 
                       <div className="space-y-2">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/40">
+                        <p className="ui-label text-foreground/40">
                           Your answer
                         </p>
                         {RESPONSE_OPTIONS.map((option) => {
@@ -432,7 +405,7 @@ export default function QuarterlyReviewPage() {
                                   {option.description}
                                 </p>
                               </div>
-                              <span className="font-mono text-[10px] text-foreground/25 shrink-0 transition-colors group-hover:text-foreground/50">
+                              <span className="text-xs text-foreground/25 shrink-0 transition-colors group-hover:text-foreground/50">
                                 {isLoading ? "…" : "→"}
                               </span>
                             </button>
@@ -446,7 +419,7 @@ export default function QuarterlyReviewPage() {
                           animate={{ opacity: 1, y: 0 }}
                           className="product-panel border border-amber-400/40 bg-amber-500/8 px-4 py-3"
                         >
-                          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-800">
+                          <p className="ui-label text-amber-800">
                             Keep this on your radar
                           </p>
                           <p className="mt-1 font-sans text-[12px] leading-relaxed text-foreground/82">
@@ -457,7 +430,7 @@ export default function QuarterlyReviewPage() {
                       )}
 
                       {pendingHoldings.length > 1 && (
-                        <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/30 text-center">
+                        <p className="ui-label text-foreground/30 text-center">
                           {pendingHoldings.length - 1} left after this
                         </p>
                       )}
@@ -465,7 +438,7 @@ export default function QuarterlyReviewPage() {
 
                     <aside className="space-y-3">
                       <div className="product-panel border border-border/60 bg-background/72 p-4 sm:p-5">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           Review lens
                         </p>
                         <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
@@ -473,7 +446,7 @@ export default function QuarterlyReviewPage() {
                         </p>
                       </div>
                       <div className="product-panel border border-border/60 bg-background/72 p-4 sm:p-5">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                        <p className="ui-label text-muted-foreground">
                           What a no means
                         </p>
                         <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/76">
@@ -490,14 +463,6 @@ export default function QuarterlyReviewPage() {
           <aside className="space-y-5 xl:sticky xl:top-[96px]">
             <div className="hidden xl:block">
               <DecisionPatterns selectedKind={selectedPattern} variant="compact" />
-            </div>
-            <div className="product-panel p-4 sm:p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                Why this page matters
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                Quarterly review is where you decide whether this position still deserves fresh capital. The pattern beside it shows the part of your behavior that tends to reappear when conviction gets tested.
-              </p>
             </div>
           </aside>
         </div>

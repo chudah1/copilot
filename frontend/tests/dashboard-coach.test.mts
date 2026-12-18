@@ -197,3 +197,17 @@ test("falls back to closing the oldest open loop when there is no live pressure"
   assert.equal(plan.primaryCta.label, "Finish claim review");
   assert.match(plan.title, /META/);
 });
+
+test("a missing reason leads to a specific question and the matching editor", () => {
+  const plan = deriveDashboardCoach({
+    workspace: workspace({
+      top_decision: null,
+      blind_spots: [blindSpot({ blind_spot_kind: "missing" })],
+    }),
+    openLoops: [],
+  });
+
+  assert.equal(plan.title, "Why do you own TSLA?");
+  assert.equal(plan.primaryCta.label, "Write thesis");
+  assert.equal(plan.primaryCta.href, "/dashboard/positions/TSLA?source=dashboard_blind_spot");
+});

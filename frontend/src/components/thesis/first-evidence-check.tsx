@@ -36,7 +36,7 @@ export function FirstEvidenceCheck({
   return (
     <section id="first-evidence-check" aria-labelledby="first-evidence-heading" className="product-panel border border-border/70 bg-background/85 p-5 sm:p-7">
       <div>
-        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">Reason saved</p>
+        <p className="ui-label text-primary">Reason saved</p>
         <h2 id="first-evidence-heading" className="mt-2 type-title text-3xl text-foreground">Your first evidence check</h2>
       </div>
 

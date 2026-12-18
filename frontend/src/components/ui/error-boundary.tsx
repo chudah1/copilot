@@ -16,7 +16,7 @@ export class ErrorBoundary extends Component<Props, State> {
     hasError: false,
   };
 
-  public static getDerivedStateFromError(_: Error): State {
+  public static getDerivedStateFromError(): State {
     return { hasError: true };
   }
 
@@ -28,8 +28,8 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         this.props.fallback || (
-          <div className="product-panel my-4 border border-red-500/20 bg-[linear-gradient(180deg,rgba(239,68,68,0.08),rgba(255,255,255,0.95))] p-4 text-center">
-            <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-red-600">
+          <div className="product-panel my-4 border border-red-500/20 bg-card p-4 text-center">
+            <p className="font-semibold ui-label text-red-600">
               Section Unavailable
             </p>
             <p className="mt-1 font-sans text-[11px] leading-relaxed text-foreground/72">

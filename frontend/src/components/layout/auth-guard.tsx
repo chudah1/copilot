@@ -8,7 +8,7 @@ import { useEffect } from "react";
 function GuardScreen({ label }: { label: string }) {
   return (
     <div className="flex min-h-screen items-center justify-center">
-      <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+      <p className="ui-label text-muted-foreground">
         {label}
       </p>
     </div>

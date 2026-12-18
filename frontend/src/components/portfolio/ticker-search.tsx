@@ -11,6 +11,7 @@ interface TickerSearchProps {
   onSelect: (ticker: string, name: string) => void;
   onChange?: (value: string) => void;
   placeholder?: string;
+  autoFocus?: boolean;
 }
 
 interface MenuPosition {
@@ -21,7 +22,7 @@ interface MenuPosition {
   maxHeight: number;
 }
 
-export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or Nvidia" }: TickerSearchProps) {
+export function TickerSearch({ value, onSelect, onChange, autoFocus, placeholder = "NVDA or Nvidia" }: TickerSearchProps) {
   const [results, setResults] = useState<TickerResult[]>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -131,6 +132,8 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
   return (
     <div ref={containerRef} className="relative w-full">
       <Input
+        autoFocus={autoFocus}
+        aria-label="Company name or ticker"
         placeholder={placeholder}
         value={value}
         onChange={(e) => {
@@ -146,7 +149,7 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
       {open && menuPosition && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
-          className="fixed z-[100] overflow-hidden border border-border/70 bg-background shadow-[0_20px_50px_rgba(33,24,17,0.12)]"
+          className="fixed z-[100] overflow-hidden rounded-md border bg-card shadow-[0_20px_50px_rgba(33,24,17,0.12)]"
           style={{
             top: menuPosition.top,
             bottom: menuPosition.bottom,
@@ -156,7 +159,7 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
           }}
         >
           <div className="border-b border-border/60 px-4 py-2">
-            <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted-foreground/70">
+            <p className="ui-label text-muted-foreground">
               Top matches
             </p>
           </div>
@@ -172,14 +175,14 @@ export function TickerSearch({ value, onSelect, onChange, placeholder = "NVDA or
                 onMouseDown={(e) => { e.preventDefault(); select(result); }}
                 onMouseEnter={() => setActiveIndex(i)}
               >
-                <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-foreground">
+                <span className="font-semibold ui-label text-foreground">
                   {result.ticker}
                 </span>
                 <span className="min-w-0 truncate text-sm text-muted-foreground">
                   {result.name}
                 </span>
                 {result.exchange ? (
-                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground/60">
+                  <span className="shrink-0 text-xs text-muted-foreground/60">
                     {result.exchange}
                   </span>
                 ) : (

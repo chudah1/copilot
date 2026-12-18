@@ -74,8 +74,8 @@ function Toggle({
 
 function Section({ label, children, disabled }: { label: string; children: React.ReactNode; disabled?: boolean }) {
   return (
-    <section inert={disabled} className={`grid gap-3 border-t border-border py-6 sm:grid-cols-[30%_1fr] sm:gap-8 ${disabled ? "opacity-60" : ""}`}>
-      <h2 className="font-display text-[26px] font-medium leading-tight tracking-tight">{label}</h2>
+    <section inert={disabled} className={`grid gap-4 border-t border-border py-8 sm:grid-cols-[30%_1fr] sm:gap-8 ${disabled ? "opacity-60" : ""}`}>
+      <h2 className="text-lg font-semibold tracking-tight">{label}</h2>
       <div className="min-w-0">{children}</div>
     </section>
   );
@@ -130,7 +130,7 @@ export default function SettingsPage() {
   return (
     <AppShell>
       <div className="mx-auto max-w-4xl px-5 py-8 sm:px-8">
-        <h1 className="mb-7 font-display text-5xl font-medium tracking-tight">Settings</h1>
+        <h1 className="mb-7 type-title text-3xl sm:text-4xl">Settings</h1>
 
         <Section label="Name">
           <div className="space-y-3">
@@ -140,10 +140,10 @@ export default function SettingsPage() {
               onChange={(e) => set("display_name", e.target.value)}
               aria-label="Name" placeholder="First name or nickname"
               maxLength={40}
-              className="flex h-10 w-full sm:w-72 border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-11 w-full sm:w-72 rounded-md border border-input bg-card px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <p className="max-w-xl font-sans text-xs leading-relaxed text-muted-foreground">
-              Used to greet you on the dashboard. Leave blank to keep things anonymous.
+              Shown above your portfolio value. Leave blank to hide your name.
             </p>
           </div>
         </Section>
@@ -197,7 +197,7 @@ export default function SettingsPage() {
         <Section label="Digest schedule" disabled={!prefs.email_enabled}>
           <div className="space-y-4">
             <div className="space-y-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground/70">Frequency</p>
+              <p className="ui-label text-muted-foreground">Frequency</p>
               <Select
                 value={prefs.digest_frequency}
                 onValueChange={(v) => v && set("digest_frequency", v)}

@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowRight,
   BellRing,
+  Upload,
   CalendarClock,
 } from "lucide-react";
 import useSWR from "swr";
@@ -14,7 +15,9 @@ import { api, fetcher } from "@/lib/api";
 import { formatAssumptionLabel } from "@/lib/assumption-label";
 import { getErrorMessage } from "@/lib/errors";
 import { buildDecisionInbox } from "@/lib/decision-inbox";
-import { formatPercent } from "@/lib/utils";
+import { Allocation } from "@/components/portfolio/allocation";
+import { StressTestSearch } from "@/app/_mkt/stress-test-search";
+import { formatCurrency, formatPercent } from "@/lib/utils";
 import { OnboardingBanner } from "@/components/onboarding/onboarding-banner";
 import { BehavioralMemoryStrip } from "@/components/dashboard/behavioral-memory-strip";
 import { QuickAddHolding } from "@/components/portfolio/quick-add-holding";
@@ -51,18 +54,11 @@ import type {
   UserPreferences,
 } from "@/types";
 
-function greetingForHour(hour: number) {
-  if (hour < 5) return "Working late";
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
-}
-
 interface RecentReviewBannerState {
   ticker: string;
-  action: "reaffirmed" | "ignored" | "lowered_confidence" | "invalidated" | "not_relevant";
+  action: "check_in" | "keep_lowered" | "invalidate" | "rewrite" | "invalidated";
   assumption_label: string | null;
-  resolved_all: boolean;
+  resolved_all: boolean | null;
   thesis_status: Thesis["status"];
   saved_at: string;
 }
@@ -87,50 +83,7 @@ function isRecentIsoHours(value: string | null | undefined, hours: number) {
 function daysUntilLabel(days: number) {
   if (days === 0) return "today";
   if (days === 1) return "tomorrow";
-  return `${days} days`;
-}
-
-function activationBannerCopy(args: {
-  investorProfile: "thesis_driven" | "hearsay_driven" | null;
-  count: number;
-  tickers: string[];
-}) {
-  const { investorProfile, count, tickers } = args;
-  const joinedTickers = tickers.length > 0 ? tickers.join(", ") : "your positions";
-
-  if (investorProfile === "hearsay_driven") {
-    return {
-      eyebrow: "Portfolio activated",
-      title:
-        count === 1
-          ? `Monitoring is live for ${joinedTickers}.`
-          : `Monitoring is live for ${joinedTickers}.`,
-      body:
-        "We'll stay quiet unless the reason gets tested.",
-    };
-  }
-
-  if (investorProfile === "thesis_driven") {
-    return {
-      eyebrow: "Portfolio activated",
-      title:
-        count === 1
-          ? `Monitoring is live for ${joinedTickers}.`
-          : `Monitoring is live for ${joinedTickers}.`,
-      body:
-        "We'll stay quiet unless an assumption gets tested.",
-    };
-  }
-
-  return {
-    eyebrow: "Portfolio activated",
-    title:
-      count === 1
-        ? `Monitoring is live for ${joinedTickers}.`
-        : `Monitoring is live for ${joinedTickers}.`,
-    body:
-      "We'll stay quiet unless something important changes.",
-  };
+  return `in ${days} days`;
 }
 
 function recentReviewBannerCopy(
@@ -145,27 +98,25 @@ function recentReviewBannerCopy(
 
   if (review.action === "invalidated" || review.thesis_status === "invalidated") {
     return {
-      eyebrow: "Reviewed just now",
+      eyebrow: "Review saved",
       title: `${target} was marked as no longer holding for ${ticker}.`,
       body:
         investorProfile === "hearsay_driven"
           ? "That position now needs a clearer reason or an exit decision."
           : "That position now needs a clearer thesis or an exit decision.",
       href: `/dashboard/positions/${review.ticker}`,
-      cta: investorProfile === "hearsay_driven" ? "Rewrite →" : "Rewrite →",
+      cta: "Rewrite →",
     };
   }
 
   return {
-    eyebrow: "Reviewed just now",
-    title: `${target} was reviewed for ${ticker}.`,
-    body: review.resolved_all
-      ? (investorProfile === "hearsay_driven"
-          ? "That reason is back to quiet unless it gets tested again."
-          : "That thesis is back to quiet unless it gets tested again.")
-      : "That review is saved. Other items are still in play.",
-    href: `/dashboard/positions/${review.ticker}`,
-    cta: "See position →",
+    eyebrow: "Review saved",
+    title: review.assumption_label ? `${target} was reviewed for ${ticker}.` : `You reviewed ${ticker}.`,
+    body: review.resolved_all == null ? "Open the position to check for any remaining reviews." : review.resolved_all
+      ? "No other evidence needs a decision for this position."
+      : "There’s more evidence to review for this position.",
+    href: `/dashboard/positions/${review.ticker}${review.resolved_all ? "" : "?tab=monitoring"}`,
+    cta: review.resolved_all ? "See position →" : "Continue review →",
   };
 }
 
@@ -175,6 +126,7 @@ function DashboardInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [showAddForm, setShowAddForm] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const [peekHoldingId, setPeekHoldingId] = useState<string | null>(null);
   const [activationBannerDismissed, setActivationBannerDismissed] = useState(() => {
     if (typeof window === "undefined") return false;
@@ -213,7 +165,6 @@ function DashboardInner() {
   const { data: userPrefs = null } = useSWR<UserPreferences>("/api/settings", fetcher);
   const investorProfile = workspace?.investor_profile ?? onboardingState?.investor_profile ?? null;
   const displayName = userPrefs?.display_name?.trim() || null;
-  const greeting = greetingForHour(new Date().getHours());
   const presentedCoachAdviceRef = useRef<string | null>(null);
   const [dismissedCoachAdviceKey, setDismissedCoachAdviceKey] = useState<string | null>(null);
 
@@ -253,7 +204,7 @@ function DashboardInner() {
   const hasLivePrices = Object.keys(livePrices).length > 0;
   const liveTotalValue = useMemo(() => {
     if (!holdings || !hasLivePrices) return null;
-    return holdings.reduce((sum, h) => sum + (livePrices[h.ticker]?.current_value ?? h.current_value ?? 0), 0);
+    return holdings.reduce((sum, h) => sum + (livePrices[h.ticker]?.current_value ?? h.current_value ?? h.quantity * h.average_cost_basis), 0);
   }, [holdings, livePrices, hasLivePrices]);
 
   const displayTotalValue = liveTotalValue ?? summary?.total_value ?? 0;
@@ -268,23 +219,18 @@ function DashboardInner() {
   const missingThesisCount = decisionInbox.counts.needsWrittenCase;
   const nearTermEarnings = decisionInbox.nearTermEarnings;
   const visibleEarnings = decisionInbox.visibleEarnings;
-  const caseQualityStats = decisionInbox.caseQualityCounts;
-  const weakestHolding = decisionInbox.weakestCaseEntry?.holding ?? null;
-  const weakestQuality = decisionInbox.weakestCaseEntry?.caseQuality ?? null;
   const coachPlan = useMemo(
     () => (workspace ? deriveDashboardCoach({ workspace, openLoops, coachMemory }) : null),
     [workspace, openLoops, coachMemory],
   );
-  const visibleCoachPlan = coachPlan && coachPlan.adviceKey !== dismissedCoachAdviceKey ? coachPlan : null;
+  // A new account has no decision history yet. Only the due-date queue
+  // should invite the user to start a quarterly review.
+  const visibleCoachPlan = coachPlan && coachPlan.mode !== "learning"
+    && coachPlan.adviceKey !== dismissedCoachAdviceKey ? coachPlan : null;
   const liveCaseCount = workspace?.summary_metrics.monitored_count ?? summary?.theses_active ?? 0;
-  const blindSpotCount = workspace?.blind_spots.length
-    ?? (caseQualityStats.missing + caseQualityStats.weak + caseQualityStats.review_overdue);
-  const snapshotStats = [
-    { label: "Monitored", value: String(liveCaseCount) },
-    { label: "Reviews waiting", value: String(openLoops.length) },
-    { label: "Needs attention", value: String(blindSpotCount) },
-  ];
-
+  const atCost = holdings?.some(h => livePrices[h.ticker]?.current_value == null && h.current_value == null);
+  const gain = livePnl ?? summary?.total_pnl;
+  const gainPct = livePnlPct ?? summary?.total_pnl_pct;
   const latestDigest = digests[0] ?? null;
   const weeklyDigestReady = Boolean(
     latestDigest &&
@@ -300,6 +246,14 @@ function DashboardInner() {
     coachPlan: visibleCoachPlan,
   });
 
+  // Keep the full list available when there are several gaps. A single
+  // suggestion already in the task list doesn't need its own second panel.
+  const blindSpots = workspace?.blind_spots ?? [];
+  const singleGap = blindSpots.length === 1 ? blindSpots[0].holding.id : null;
+  const gapInTasks = singleGap && dashboardActions.some(action =>
+    (action.kind === "setup" && action.key.endsWith(":" + singleGap))
+    || (action.coachTarget && visibleCoachPlan?.mode === "sharpen_case" && visibleCoachPlan.feedback.holdingId === singleGap),
+  );
   const sortedHoldings = decisionInbox.entries.map((entry) => entry.holding);
 
   const recentActivation = isRecentIsoDate(onboardingState?.wizard_completed_at, 7) || isRecentIsoDate(onboardingState?.drafts_reviewed_at, 7);
@@ -318,17 +272,8 @@ function DashboardInner() {
       .filter((ticker): ticker is string => Boolean(ticker));
   }, [currentTheses, holdings]);
   const showActivationBanner = (recentActivation || forcedActivationContext) && !activationBannerDismissed && (currentTheses?.length ?? 0) > 0;
-  const activationCopy = activationBannerCopy({
-    investorProfile: onboardingState?.investor_profile ?? null,
-    count: currentTheses?.length ?? 0,
-    tickers: activatedTickers,
-  });
   useEffect(() => {
-    if (showActivationBanner) {
-      window.localStorage.setItem("dashboard_activation_banner_dismissed", "1");
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- persist once-shown; behavior predates this change
-      setActivationBannerDismissed(true);
-    }
+    if (showActivationBanner) window.localStorage.setItem("dashboard_activation_banner_dismissed", "1");
   }, [showActivationBanner]);
 
   useEffect(() => {
@@ -396,11 +341,15 @@ function DashboardInner() {
       .catch(() => undefined);
   };
 
+  const reviewedPosition = pulse?.pulses.find(item => item.ticker === recentReviewBanner?.ticker);
   const showRecentReviewBanner = Boolean(
-    recentReviewBanner && isRecentIsoHours(recentReviewBanner.saved_at, 2),
+    recentReviewBanner && reviewedPosition && isRecentIsoHours(recentReviewBanner.saved_at, 2),
   );
   const recentReviewCopy = recentReviewBanner
-    ? recentReviewBannerCopy(recentReviewBanner, onboardingState?.investor_profile ?? null)
+    ? recentReviewBannerCopy({
+        ...recentReviewBanner,
+        resolved_all: reviewedPosition ? reviewedPosition.unresolved_event_count === 0 : recentReviewBanner.resolved_all,
+      }, investorProfile)
     : null;
   const shouldRenderOnboardingBanner = missingThesisCount === 0;
 
@@ -419,7 +368,7 @@ function DashboardInner() {
       <div className="flex min-h-[calc(100vh-84px)] items-center justify-center px-6 py-10">
         <div className="product-panel w-full max-w-xl border border-border/70 bg-background/82 p-8 text-center">
           <div className="space-y-3">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               Dashboard unavailable
             </p>
             <h1 className="type-title text-[2rem] leading-tight text-foreground">
@@ -432,7 +381,7 @@ function DashboardInner() {
           <div className="mt-6 flex justify-center">
             <button
               onClick={() => void refresh()}
-              className="border border-primary/30 bg-background/72 px-4 py-2 font-mono text-[10px] uppercase tracking-[0.2em] text-primary transition-colors hover:border-primary/55"
+              className="border border-primary/30 bg-background/72 px-4 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/55"
             >
               Retry load
             </button>
@@ -445,93 +394,56 @@ function DashboardInner() {
   // Empty state
   if (!holdings || holdings.length === 0) {
     return (
-      <div className="flex min-h-[calc(100vh-84px)] items-center justify-center px-6 py-10">
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-          className="product-panel w-full max-w-2xl border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-8 text-center"
-        >
-          <FollowingList />
-          <div className="mx-auto mt-5 max-w-xl space-y-4">
-            <div className="space-y-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-                Portfolio
-              </p>
-              <p className="type-title text-3xl leading-tight text-foreground">
-                Research first or add what you own.
-              </p>
-            </div>
-            <p className="font-sans text-sm leading-relaxed text-foreground/78">
-              You can follow companies without entering a share count or connecting a broker.
-            </p>
+      <div className="mx-auto max-w-6xl space-y-10 px-4 py-6 sm:px-8 sm:py-10">
+        <header className="relative isolate rounded-2xl border border-[#deddd0] bg-[#fcf6e8] px-3 pb-[clamp(6rem,15vw,12rem)] pt-10 text-center sm:px-8 sm:pt-16">
+          <div aria-hidden className="absolute inset-0 -z-10 rounded-[inherit] bg-[url('/harbour.webp')] bg-size-[100%_auto] bg-bottom bg-no-repeat [mask-image:linear-gradient(to_top,black_18%,transparent_65%)]" />
+          <h1 className="type-title text-3xl sm:text-4xl">Which company are you curious about?</h1>
+          <p className="mx-auto mb-6 mt-3 max-w-md text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
+            Look up a business and follow the numbers you care about. You don’t need to own shares.
+          </p>
+          <div className="[--forest:#12533d] [--muted:#525f56] [--rule:#dcdace]">
+            <StressTestSearch showExamples={false} />
           </div>
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.4, delay: 0.2 }}
-            className="mt-7 flex flex-col items-center gap-4"
-          >
-            <Link href="/research" className="bg-primary px-5 py-2.5 text-sm text-primary-foreground">Research a company</Link>
-            <Link href="/connect" className="font-medium text-primary underline underline-offset-4">Add position</Link>
-            <p className="font-sans text-xs leading-relaxed text-muted-foreground">
-              Manual entry, CSV import, and broker sync all start from the same flow.
-            </p>
-          </motion.div>
-        </motion.div>
+          <Link href="/connect" className="mt-3 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary hover:underline">
+            Add or import holdings <ArrowRight size={16} />
+          </Link>
+        </header>
+        <FollowingList />
       </div>
     );
   }
 
   // ── Main dashboard ───────────────────────────────────────────────────
   return (
-    <div className="min-h-[calc(100vh-84px)] flex flex-col pb-8">
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.35 }}
-        className="relative order-2 border-b border-border/80 px-4 py-5 sm:px-8 sm:py-7"
-      >
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(121,83,48,0.18),transparent_30%),linear-gradient(180deg,rgba(255,255,255,0.35),transparent_80%)]"
-        />
-        <div className="relative">
-          <section
-            id="dashboard-overview"
-            className="product-panel overflow-hidden border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.05),rgba(255,255,255,0.96))] p-5 sm:p-6 scroll-mt-24"
-          >
-            <div className="space-y-5">
-              <div className="space-y-4">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
-                      Portfolio command center
-                    </p>
-                    <InfoTip label="Command center" align="center">
-                      One prioritized queue for your weekly review, decisions, and follow-through.
-                    </InfoTip>
-                  </div>
-                  <h1 className="mt-2 type-title text-[2rem] leading-tight text-foreground sm:text-[2.5rem]">
-                    {displayName ? `${greeting}, ${displayName}.` : `${greeting}.`}
-                    <span className="block text-foreground/60 text-[0.72em] mt-1">
-                      Here&apos;s where the portfolio needs you.
-                    </span>
-                  </h1>
-                </div>
-
-                <p className="max-w-2xl font-sans text-sm leading-relaxed text-foreground/72">
-                  Start with the highest-priority action, then move through the rest when you are ready.
-                </p>
-              </div>
-
-            </div>
-          </section>
+    <div className="mx-auto flex max-w-7xl flex-col pb-12">
+      <header id="dashboard-overview" className="flex scroll-mt-24 flex-col gap-5 px-4 pt-7 sm:flex-row sm:items-center sm:justify-between sm:gap-10 sm:px-8 sm:pt-10">
+        <div className="min-w-0 sm:max-w-[48%]">
+          <h1 className="break-words text-sm font-medium text-muted-foreground">{displayName ? `${displayName}’s portfolio` : "Portfolio value"}</h1>
+          <div className="mt-2">
+            {summary || liveTotalValue != null ? (
+              <AnimatedCurrency
+                value={displayTotalValue}
+                currency={summary?.portfolio_currency ?? holdings[0].portfolio_currency ?? "GBP"}
+                className="type-figure text-[2.15rem] leading-none text-foreground sm:text-[2.65rem]"
+              />
+            ) : <span className="text-muted-foreground">{summaryError ? "Value unavailable" : "Loading value…"}</span>}
+          </div>
+          {gain != null && Number.isFinite(gain) && (
+            <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-sm tabular-nums">
+              <span className={`font-medium ${gain >= 0 ? "text-emerald-800" : "text-red-700"}`}>
+                {gain > 0 ? "+" : ""}{formatCurrency(gain, summary?.portfolio_currency)}
+                {gainPct != null && summary?.total_cost !== 0 && ` (${formatPercent(gainPct)})`}
+              </span>
+              <span className="text-muted-foreground">since purchase</span>
+            </p>
+          )}
+          {atCost && <p className="mt-1 text-xs text-muted-foreground">Positions without a price use your purchase cost.</p>}
         </div>
-      </motion.div>
+        <Allocation holdings={holdings} prices={livePrices} total={displayTotalValue} onPeek={setPeekHoldingId} />
+      </header>
 
       {dashboardActions.length > 0 && (
-        <div className="order-4 px-4 pt-4 sm:px-8">
+        <div className="px-4 pt-6 sm:px-8">
           <DashboardActionCenter
             actions={dashboardActions}
             onCoachAct={handleCoachAct}
@@ -548,20 +460,15 @@ function DashboardInner() {
       )}
 
       {/* ── Banners ─────────────────────────────────────────────────── */}
-      <div className="order-5 px-4 pt-3 sm:px-8 space-y-2 empty:hidden">
+      <div className="px-4 pt-3 sm:px-8 space-y-2 empty:hidden">
         {/* Only one contextual banner at a time — recent review takes priority over activation */}
         {showActivationBanner && !showRecentReviewBanner && (
-          <div className="product-panel flex items-start justify-between gap-4 border border-emerald-500/20 bg-[linear-gradient(180deg,rgba(16,185,129,0.08),rgba(255,255,255,0.94))] px-5 py-4">
+          <div className="product-panel flex items-start justify-between gap-4 border border-emerald-500/20 bg-card px-5 py-4">
             <div className="space-y-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-emerald-700">
-                {activationCopy.eyebrow}
+              <p className="text-sm font-medium">
+                {investorProfile === "thesis_driven" ? "Thesis" : "Reason"} saved{activatedTickers.length ? ` for ${activatedTickers.join(", ")}` : ""}.
               </p>
-              <p className="font-sans text-sm leading-relaxed text-foreground/85">
-                {activationCopy.title}
-              </p>
-              <p className="font-sans text-xs leading-relaxed text-foreground/78">
-                {activationCopy.body}
-              </p>
+              <p className="text-sm text-muted-foreground">Open Changes on a position to see what penKeep has checked.</p>
             </div>
             <button
               onClick={() => {
@@ -579,9 +486,9 @@ function DashboardInner() {
         )}
 
         {showRecentReviewBanner && recentReviewCopy && (
-          <div className="product-panel flex items-start justify-between gap-4 border border-sky-500/25 bg-[linear-gradient(180deg,rgba(14,165,233,0.08),rgba(255,255,255,0.94))] px-5 py-4">
+          <div className="product-panel flex items-start justify-between gap-4 border border-sky-500/25 bg-card px-5 py-4">
             <div className="space-y-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-sky-700">
+              <p className="ui-label text-sky-700">
                 {recentReviewCopy.eyebrow}
               </p>
               <p className="font-sans text-sm leading-relaxed text-foreground/85">
@@ -592,7 +499,7 @@ function DashboardInner() {
               </p>
               <Link
                 href={recentReviewCopy.href}
-                className="inline-flex items-center border border-primary/25 bg-background/72 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.15em] text-primary transition-colors hover:border-primary/45"
+                className="inline-flex items-center border border-primary/25 bg-background/72 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/45"
               >
                 {recentReviewCopy.cta}
               </Link>
@@ -621,7 +528,7 @@ function DashboardInner() {
       </div>
 
       {workspace && (
-        <div className="order-6 px-4 pt-4 sm:px-8">
+        <div className="order-6 empty:hidden px-4 pt-4 sm:px-8">
           <BehavioralMemoryStrip
             workspace={workspace}
             coachMemory={coachMemory}
@@ -637,13 +544,13 @@ function DashboardInner() {
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3, delay: 0.1 }}
-            className="order-4 px-4 sm:px-8 pt-5 scroll-mt-24"
+            className="px-4 sm:px-8 pt-5 scroll-mt-24"
           >
             <div className="product-panel p-4 sm:p-5">
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-1.5">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       What changed
                     </p>
                     <InfoTip label="What changed" align="center">
@@ -654,7 +561,7 @@ function DashboardInner() {
                     Evidence tied to something you already wrote down.
                   </p>
                 </div>
-                <span className="border border-primary/20 bg-primary/6 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-primary/75">
+                <span className="border border-primary/20 bg-primary/6 px-2 py-1 ui-label text-primary/75">
                   {needsAttention.length} need your read
                 </span>
               </div>
@@ -668,7 +575,7 @@ function DashboardInner() {
                         key={p.holding_id}
                         holding={holding}
                         pulse={p}
-                        investorProfile={onboardingState?.investor_profile ?? null}
+                        investorProfile={investorProfile}
                         index={i}
                       />
                     );
@@ -680,34 +587,23 @@ function DashboardInner() {
         )}
       </AnimatePresence>
 
-      {/* ── Positions grid ───────────────────────────────────────────── */}
-      <div className="order-2 px-4 sm:px-8 empty:hidden"><FollowingList /></div>
-      <div id="positions" className="order-1 px-4 sm:px-8 pt-6 pb-8 flex-1 scroll-mt-24">
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        {/* Scrolls internally on large screens so the whole portfolio stays one
-            view with the snapshot always visible beside it. */}
-        <div className="product-panel p-4 sm:p-5 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto">
-          <div className="mb-4 flex items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                  Positions
-                </p>
-                <span className="font-mono text-[10px] text-primary/50">({holdings.length})</span>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => setShowAddForm((v) => !v)}
-                className={`px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] transition-colors ${
-                  showAddForm
-                    ? "border border-border/80 bg-background/70 text-muted-foreground hover:text-foreground"
-                    : "border border-primary/30 bg-primary/5 text-primary hover:border-primary/60"
-                }`}
-              >
-                {showAddForm ? "Cancel" : "+ Add"}
-              </button>
-            </div>
+      {/* ── Positions list ───────────────────────────────────────────── */}
+      <div id="positions" className="order-1 px-4 sm:px-8 pt-6 pb-8 scroll-mt-24">
+        <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <section className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="mr-auto text-xl font-semibold tracking-tight">Positions <span className="ml-1 text-sm font-normal tabular-nums text-muted-foreground">{holdings.length}</span></h2>
+            <Link href="/connect?return=dashboard" aria-label="Import holdings" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary hover:underline">
+              <Upload size={16} aria-hidden /> <span className="hidden min-[370px]:inline">Import</span>
+            </Link>
+            <button
+              ref={addButton}
+              onClick={() => setShowAddForm((v) => !v)}
+              aria-expanded={showAddForm}
+              className={`min-h-11 rounded-md border px-3 text-sm font-medium ${dashboardActions.length ? "bg-card text-primary hover:border-primary/50" : "bg-primary text-white hover:bg-primary/90"}`}
+            >
+              {showAddForm ? "Cancel" : "+ Add position"}
+            </button>
           </div>
 
           <AnimatePresence>
@@ -719,15 +615,17 @@ function DashboardInner() {
                 transition={{ duration: 0.2 }}
                 className="overflow-hidden mb-4"
               >
-                <QuickAddHolding onAdd={() => { setShowAddForm(false); void refresh(); }} />
+                <QuickAddHolding onAdd={() => { setShowAddForm(false); addButton.current?.focus(); void refresh(); }} />
               </motion.div>
             )}
           </AnimatePresence>
 
-          <div className={`grid grid-cols-1 gap-3 ${
-            sortedHoldings.length === 1 ? "" : "sm:grid-cols-2 xl:grid-cols-3"
-          }`}>
-            {sortedHoldings.map((h, i) => (
+          <div className="product-panel overflow-hidden">
+            <div aria-hidden="true" className="hidden grid-cols-[minmax(0,1fr)_9rem_5rem_11rem] gap-4 border-b px-6 py-3 text-[13px] text-muted-foreground sm:grid">
+              <span>Company</span><span>Status</span><span className="text-right">Weight</span><span className="text-right">Value / Return</span>
+            </div>
+            <ul className="divide-y">
+            {sortedHoldings.map((h) => (
               <PositionCard
                 key={h.id}
                 holding={h}
@@ -737,52 +635,22 @@ function DashboardInner() {
                 livePrice={livePrices[h.ticker]}
                 totalValue={displayTotalValue}
                 onPeek={() => setPeekHoldingId(h.id)}
-                investorProfile={onboardingState?.investor_profile ?? null}
-                index={i}
-                featured={sortedHoldings.length === 1}
+                investorProfile={investorProfile}
               />
             ))}
+            </ul>
           </div>
-        </div>
+        </section>
 
         <aside className="self-start space-y-5 lg:sticky lg:top-[96px]">
           <div className="product-panel p-4 sm:p-5">
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-              At a glance
+            <h2 className="font-semibold">At a glance</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {workspace || summary ? `Monitoring ${liveCaseCount} of ${holdings.length} position${holdings.length === 1 ? "" : "s"}` : "Monitoring status unavailable"}
             </p>
-            <div className="mt-3 flex flex-wrap items-baseline gap-2">
-              <AnimatedCurrency
-                value={displayTotalValue}
-                currency={summary?.portfolio_currency ?? "GBP"}
-                className="type-figure text-[1.75rem] leading-none text-foreground"
-              />
-              {(livePnlPct != null ? livePnlPct : summary?.total_pnl_pct) != null && (
-                <span className={`font-mono text-[10px] tabular-nums ${
-                  (livePnl ?? summary?.total_pnl ?? 0) >= 0 ? "text-emerald-700" : "text-red-600"
-                }`}>
-                  {formatPercent(livePnlPct ?? summary?.total_pnl_pct ?? 0)}
-                </span>
-              )}
-            </div>
-            <p className="mt-2 font-sans text-xs text-muted-foreground">
-              {holdings.length} position{holdings.length === 1 ? "" : "s"}
-              {hasLivePrices ? " · prices refreshed recently" : ""}
-            </p>
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              {snapshotStats.map((stat) => (
-                <div key={stat.label} className="border border-border/60 bg-background/55 px-3 py-2">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                    {stat.label}
-                  </p>
-                  <p className="mt-1 font-sans text-lg leading-none text-foreground">
-                    {stat.value}
-                  </p>
-                </div>
-              ))}
-            </div>
             {summary?.fx_unavailable && (
               <div className="mt-3 border border-amber-500/20 bg-amber-500/6 px-3 py-2.5">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-amber-800">
+                <p className="ui-label text-amber-800">
                   FX unavailable
                 </p>
                 <p className="mt-1 font-sans text-xs leading-relaxed text-foreground/78">
@@ -805,7 +673,7 @@ function DashboardInner() {
                 <div className="flex items-start gap-3 border-t border-border/60 pt-3">
                   <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
                   <div className="space-y-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <p className="ui-label text-muted-foreground">
                       Next digest
                     </p>
                     <DigestCountdown nextDigestAt={pulse.next_digest_at} />
@@ -814,65 +682,19 @@ function DashboardInner() {
               )}
             </div>
 
-            <div className="mt-5 space-y-3 border-t border-border/60 pt-4">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                Next steps
-              </p>
-              <div className="grid gap-2">
-                <Link href="/dashboard/simulate" className="flex items-center justify-between border border-border/80 bg-background/72 px-3 py-3 transition-colors hover:border-foreground/20">
-                  <div>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary/80">
-                      Preview an add
-                    </p>
-                    <p className="mt-1 font-sans text-xs leading-relaxed text-foreground/72">
-                      Check sizing, concentration, and fit before you commit capital.
-                    </p>
-                  </div>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                </Link>
-                <Link href="/connect?return=dashboard" className="flex items-center justify-between border border-border/80 bg-background/72 px-3 py-3 transition-colors hover:border-foreground/20">
-                  <div>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary/80">
-                      Import another account
-                    </p>
-                    <p className="mt-1 font-sans text-xs leading-relaxed text-foreground/72">
-                      Import another broker or refresh coverage.
-                    </p>
-                  </div>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                </Link>
-              </div>
-            </div>
+            <Link href="/dashboard/simulate" className="mt-5 flex items-center justify-between border-t pt-4 text-sm font-medium text-primary hover:underline">
+              Simulate a trade <ArrowRight size={16} />
+            </Link>
           </div>
 
-          {workspace && (
-            <BlindSpotsSection blindSpots={workspace.blind_spots} investorProfile={investorProfile} />
-          )}
-          {!workspace && weakestHolding && weakestQuality && (
-            <div className="product-panel p-4 sm:p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                Needs attention
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/85">
-                {caseQualityStats.missing > 0
-                  ? investorProfile === "hearsay_driven"
-                    ? `${cleanTicker(weakestHolding.ticker)} has no reason yet.`
-                    : `${cleanTicker(weakestHolding.ticker)} has no thesis yet.`
-                  : caseQualityStats.weak > 0
-                    ? investorProfile === "hearsay_driven"
-                      ? `${cleanTicker(weakestHolding.ticker)} needs a clearer reason.`
-                      : investorProfile === "thesis_driven"
-                        ? `${cleanTicker(weakestHolding.ticker)} needs a clearer thesis.`
-                        : `${cleanTicker(weakestHolding.ticker)} needs a clearer reason.`
-                    : caseQualityStats.review_overdue > 0
-                      ? `${cleanTicker(weakestHolding.ticker)} is due for review.`
-                      : `${cleanTicker(weakestHolding.ticker)} can be made more specific.`}
-              </p>
-            </div>
+          {!gapInTasks && (
+            <BlindSpotsSection blindSpots={blindSpots} investorProfile={investorProfile} />
           )}
         </aside>
         </div>
       </div>
+
+      <div className="order-2 px-4 sm:px-8 empty:hidden"><FollowingList /></div>
 
       {/* ── Position peek (slide-over) ───────────────────────────────── */}
       {(() => {
@@ -885,7 +707,7 @@ function DashboardInner() {
             earnings={peeked ? earningsByHolding[peeked.id] : undefined}
             livePrice={peeked ? livePrices[peeked.ticker] : undefined}
             totalValue={displayTotalValue}
-            investorProfile={onboardingState?.investor_profile ?? null}
+            investorProfile={investorProfile}
             onClose={() => setPeekHoldingId(null)}
           />
         );
@@ -897,7 +719,7 @@ function DashboardInner() {
           <div className="order-5 px-4 sm:px-8">
             <div className="product-panel mb-2 px-4 py-3 sm:px-5">
               <div className="flex flex-wrap items-center gap-3 overflow-x-auto">
-                <p className="shrink-0 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                <p className="shrink-0 ui-label text-muted-foreground">
                   Upcoming earnings
                 </p>
                 <div className="flex items-center gap-2">
@@ -907,10 +729,10 @@ function DashboardInner() {
                       href={`/dashboard/positions/${e.ticker}`}
                       className="group flex items-center gap-2 shrink-0 border border-border/70 bg-background/72 px-2.5 py-1.5 transition-colors hover:border-foreground/20"
                     >
-                      <span className="font-mono text-[10px] font-medium text-primary/70 transition-colors group-hover:text-primary">
+                      <span className="text-xs font-medium text-primary/70 transition-colors group-hover:text-primary">
                         {cleanTicker(e.ticker)}
                       </span>
-                      <span className="font-mono text-[10px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         {e.days_until === 0 ? "today" : e.days_until === 1 ? "tomorrow" : `${e.days_until}d`}
                       </span>
                     </Link>

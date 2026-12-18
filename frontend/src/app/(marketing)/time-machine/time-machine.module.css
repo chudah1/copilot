@@ -18,28 +18,28 @@
 .page button:disabled { cursor: default; opacity: .55; }
 .page :is(a, button) { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--pine); font-size: 15px; font-weight: 500; }
 .page :is(a, button):not(.primary):hover, .accounts summary:hover { text-decoration: underline; text-underline-offset: 4px; }
-.page .primary { background: var(--pine); color: white; padding: 13px 20px; justify-content: center; border-radius: 5px; }
+.page .primary { background: var(--pine); color: white; padding: 13px 20px; justify-content: center; border-radius: 9px; }
 .primary:enabled:hover { background: #113c2a; }
 .page h1, .page h2, .call legend { font: 500 clamp(40px, 4.6vw, 65px)/1 var(--serif); letter-spacing: -.04em; text-wrap: balance; }
 .page h1 { margin: 18px 0 22px; }
 .page h2, .call legend { font-size: clamp(30px, 3vw, 36px); }
 .cover, .spread, .call, .finish { display: grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); align-items: center; gap: 6%; }
 .cover, .spread { padding: clamp(32px, 5vw, 74px) 0; }
-.cover { border-block: 1px solid var(--line); }
-.cover h1 { font-size: clamp(64px,7.6vw,108px); letter-spacing: -.06em; }
+.cover { border-bottom: 1px solid var(--line); }
+.cover h1 { font-size: clamp(58px,6.5vw,88px); letter-spacing: -.06em; }
 .spread h2 { margin-bottom: 8px; font: 550 clamp(19px, 1.7vw, 24px)/1.3 var(--font-geist), sans-serif; letter-spacing: -.02em; }
 .cover > svg { width: 100%; color: var(--pine); }
 .cover h1 + p, .spread :is(h1, h2) + p { font-size: clamp(17px,1.5vw,20px); line-height: 1.55; max-width: 46ch; text-wrap: pretty; color: #39463d; }
-.kicker, .log span { font: 500 12px/1.6 var(--font-jetbrains), monospace; color: var(--pine); text-transform: uppercase; letter-spacing: .09em; }
+.kicker, .log span { font: 550 14px/1.6 var(--font-geist), sans-serif; color: var(--pine); }
 .actions, .sources, .bar, .bar ol, .call fieldset div { display: flex; align-items: center; gap: 10px 24px; flex-wrap: wrap; }
 .lookup { margin-top: 24px; }
 .lookup > div { margin: 0; max-width: 100%; }
 .lookup form { border-radius: 9px; padding-block: 6px; }
-.lookup form button[type="submit"] { color: white; border-radius: 5px; }
+.lookup form button[type="submit"] { color: white; border-radius: 9px; }
 .actions { margin-top: 10px; }
 .actions button:first-child { text-decoration: underline; text-underline-offset: 4px; }
 .year { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 14px; }
-.year select { min-height: 44px; padding: 0 10px; font-size: 16px; color: var(--pine); background: #faf7ef; border: 1px solid var(--line); }
+.year select { min-height: 44px; padding: 0 10px; font-size: 16px; color: var(--pine); border-radius: 8px; background: #fff; border: 1px solid var(--line); }
 .year + .spread { padding-top: 24px; }
 .spread h1, .kicker { overflow-wrap: anywhere; }
 .investment { margin-top: 20px; }
@@ -69,7 +69,7 @@
 .call, .finish { border-top: 1px solid var(--line); padding-top: 30px; align-items: start; }
 .call fieldset { min-width: 0; }
 .call fieldset div { margin-top: 18px; gap: 8px; }
-.call fieldset label { padding: 12px 15px; display: flex; align-items: center; gap: 8px; font-size: 15px; border: 1px solid #acae9e; border-radius: 5px; }
+.call fieldset label { padding: 12px 15px; display: flex; align-items: center; gap: 8px; font-size: 15px; border: 1px solid #acae9e; border-radius: 9px; }
 .call label:has(:checked) { border-color: var(--pine); background: #d6e5d8; }
 .call input { width: 16px; height: 16px; accent-color: var(--pine); }
 .call textarea { display: block; width: 100%; margin: 8px 0 16px; padding: 12px; background: #faf7ef; border: 1px solid var(--line); border-radius: 4px; font-size: 16px; resize: vertical; }

@@ -139,12 +139,12 @@ export function PriceSparkline({
         />
       </div>
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="font-mono text-[9px] uppercase tracking-[0.12em] text-muted-foreground/70">
+        <p className="ui-label text-muted-foreground">
           {data.thesis_anchored
             ? `Price since you wrote this ${writtenNoun} · ${formatDate(data.start_date)}`
             : "Price · last 30 days"}
         </p>
-        <p className="font-mono text-[9px] tabular-nums text-muted-foreground/70">
+        <p className="text-xs tabular-nums text-muted-foreground/70">
           {formatCurrency(firstClose, data.currency)} → {formatCurrency(lastClose, data.currency)}
         </p>
       </div>
@@ -166,7 +166,7 @@ export function PriceSparkline({
       )}
       {activeEvent && (
         <div role="status" className="mt-2 border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2">
-          <p className="font-mono text-[9px] uppercase tracking-[0.12em] text-muted-foreground">
+          <p className="ui-label text-muted-foreground">
             Evidence reviewed · {formatDate(activeEvent.date)}
           </p>
           <p className="mt-0.5 line-clamp-2 font-sans text-[11px] leading-relaxed text-foreground/85">

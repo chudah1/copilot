@@ -3,7 +3,6 @@ import type {
   MonitoringEvent,
   Thesis,
   ThesisDecompositionEnvelope,
-  UpcomingEarnings,
 } from "@/types";
 import { describeWatchHint as baseDescribeWatchHint } from "@/lib/watch-hints";
 import { aiAssistWeakMessaging } from "@/lib/ai-assisted-thesis";
@@ -290,13 +289,9 @@ export function getThesisHandoffPrompt(args: {
 
   if (!hasSignals) {
     return {
-      title:
-        investorProfile === "hearsay_driven"
-          ? "The reason is written. Next, define what would really test it."
-          : "The thesis is written. Next, define what would really test it.",
-      body:
-        "Build the first set of checks so future alerts stay tied to what matters.",
-      ctaLabel: "Define the first checks →",
+      title: "What should penKeep watch?",
+      body: "We’ll suggest checks based on what you wrote. You choose which ones to keep.",
+      ctaLabel: "Suggest checks",
       action: "generate_signals" as const,
     };
   }
@@ -343,52 +338,6 @@ export function getBlindSpotArrivalCopy(investorProfile: "thesis_driven" | "hear
     title: "This position still has no reason.",
     body: "Write the reason so new evidence can be judged against something real.",
     cta: "Write the reason now →",
-  };
-}
-
-export function getMonitoringCalmState(args: {
-  hasReviewedEvents: boolean;
-  lastReviewedEventAgeDays: number | null;
-  upcomingEarnings: UpcomingEarnings | null;
-  monitoringPreviewItems: Array<{ key: string; label: string; detail: string }>;
-  watchHints: string[];
-  activeSignalCount: number;
-  investorProfile: "thesis_driven" | "hearsay_driven" | null;
-}) {
-  const {
-    hasReviewedEvents,
-    lastReviewedEventAgeDays,
-    upcomingEarnings,
-    monitoringPreviewItems,
-    watchHints,
-    activeSignalCount,
-    investorProfile,
-  } = args;
-
-  const title =
-    investorProfile === "hearsay_driven"
-      ? "Reason intact. Calm right now."
-      : "Thesis intact. Calm right now.";
-
-  const body = hasReviewedEvents
-    ? `Everything reviewed so far is saved in the decision trail${lastReviewedEventAgeDays != null ? ` and the last decision was ${lastReviewedEventAgeDays} day${lastReviewedEventAgeDays === 1 ? "" : "s"} ago` : ""}.`
-    : investorProfile === "hearsay_driven"
-      ? `Watching ${activeSignalCount > 0 ? `${activeSignalCount} check${activeSignalCount === 1 ? "" : "s"}` : "your first checks"} against your reason.`
-      : `Watching ${activeSignalCount > 0 ? `${activeSignalCount} check${activeSignalCount === 1 ? "" : "s"}` : "your first checks"} against your thesis.`;
-
-  const nextCheck =
-    upcomingEarnings && upcomingEarnings.days_until >= 0 && upcomingEarnings.days_until <= 30
-      ? `Next checkpoint: earnings ${upcomingEarnings.days_until === 0 ? "today" : upcomingEarnings.days_until === 1 ? "tomorrow" : `in ${upcomingEarnings.days_until} days`}.`
-      : activeSignalCount > 0
-        ? `Watching ${activeSignalCount} live check${activeSignalCount === 1 ? "" : "s"} on this position.`
-        : "Waiting for evidence that touches one of your assumptions.";
-
-  return {
-    title,
-    body,
-    nextCheck,
-    previewItems: monitoringPreviewItems,
-    fallbackHints: watchHints.slice(0, 2),
   };
 }
 
@@ -522,24 +471,6 @@ export function buildPostConfirmationNotice(args: {
         ? `It is now checking ${signalText}, and it will only pull you back when a real change tests the reason you wrote down.`
         : `It is now checking ${signalText}, and it will only pull you back when a real change tests the thesis you wrote down.`,
     ctaLabel: "See active checks →",
-    action: "monitoring",
-  };
-}
-
-export function buildPostReviewClearNotice(
-  investorProfile: "thesis_driven" | "hearsay_driven" | null,
-): NextStepNotice {
-  return {
-    eyebrow: "Decision logged",
-      title:
-        investorProfile === "hearsay_driven"
-        ? "The reason is back to quiet."
-        : "The thesis is back to quiet.",
-      body:
-        investorProfile === "hearsay_driven"
-        ? "Nothing else needs attention right now. The next meaningful change will show up here."
-        : "Nothing else needs attention right now. The next meaningful change will show up here.",
-    ctaLabel: "Stay on monitoring →",
     action: "monitoring",
   };
 }

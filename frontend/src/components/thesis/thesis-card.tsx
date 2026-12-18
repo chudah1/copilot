@@ -265,65 +265,12 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
   const hasGaps = uniqueSources.length > 0;
 
   return (
-    <div className="border border-border bg-card divide-y divide-border/40">
-
-      {/* ── Header: status strip + actions ── */}
-      <div className="flex items-center justify-between px-5 py-3 gap-4 flex-wrap">
-        <div className="flex items-center gap-3 flex-wrap min-w-0">
-          {/* Status */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[thesis.status] ?? "bg-border"}`} />
-            {hasGaps && (
-              <span
-                title={`Monitoring gaps in last 24h: ${uniqueSources.join(", ")}`}
-                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-100 text-amber-600 text-[10px] font-bold cursor-help"
-              >
-                !
-              </span>
-            )}
-            <span className={`font-mono text-[10px] uppercase tracking-[0.2em] ${STATUS_TEXT[thesis.status] ?? "text-muted-foreground"}`}>
-              {thesis.status.replace("_", " ")}
-            </span>
-          </div>
-
-          <span className="text-border/60 text-xs">·</span>
-
-          {/* Confidence */}
-          <span className={`font-mono text-[10px] uppercase tracking-[0.12em] ${CONFIDENCE_TEXT[thesis.confidence] ?? "text-muted-foreground"}`}>
-            {thesis.confidence} confidence
-          </span>
-
-          <span className="text-border/60 text-xs">·</span>
-
-          {/* Source */}
-          <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground/60">
-            {thesis.source === "ai_assisted" ? "Assisted" : "Manual"}
-          </span>
-
-        </div>
-
-        {/* Actions */}
-        <div className="flex items-center gap-4 shrink-0">
-          <button
-            onClick={onEdit}
-            className="border border-border/60 bg-background/72 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-foreground/72 transition-colors hover:border-border hover:text-foreground"
-          >
-            {copy.edit}
-          </button>
-          {thesis.status !== "invalidated" && (
-            <button
-              onClick={onInvalidate}
-              className="border border-red-500/20 bg-red-500/5 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] text-red-700/75 transition-colors hover:border-red-500/35 hover:text-red-800"
-            >
-              {copy.invalidate}
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="product-panel divide-y divide-border/60">
 
       {/* ── Bull case — hero ── */}
       <div className="px-5 py-6 space-y-4">
-        <div className="product-panel border border-border/60 bg-background/72 px-4 py-4">
+        <div className="space-y-2">
+          <h2 className="ui-label text-muted-foreground">Why you own it</h2>
           <p className="font-sans text-base leading-relaxed text-foreground/90">
             {thesis.why_own_it}
           </p>
@@ -335,7 +282,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
             {labels.map((label) => (
               <span
                 key={label}
-                className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground/70 border border-border/50 px-1.5 py-0.5"
+                className="ui-label text-muted-foreground border border-border/50 px-1.5 py-0.5"
               >
                 {label}
               </span>
@@ -344,102 +291,12 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
         )}
       </div>
 
-      <div className="grid gap-0 border-t border-border/40 lg:grid-cols-[minmax(0,1.15fr)_minmax(16rem,20rem)]">
-        <div className="px-5 py-5">
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-                {copy.qualityRead}
-              </p>
-              <InfoTip label={copy.qualityRead}>
-                {`A check of how specific, current, and testable this ${subject} is. It rates the quality of your reasoning, not the investment.`}
-              </InfoTip>
-            </div>
-            <div className="space-y-1">
-              <p className={`font-sans font-medium text-base leading-snug ${QUALITY_TONE[qualityState]}`}>
-                {qualityHeadline}
-              </p>
-              <p className="font-sans text-sm leading-relaxed text-foreground/80">
-                {copy.qualitySummary}
-              </p>
-            </div>
-          </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <div className="flex min-w-0 items-start gap-1.5">
-                <p className="min-w-0 font-mono text-[10px] uppercase leading-snug tracking-[0.16em] text-muted-foreground">
-                  Monitorability
-                </p>
-                <InfoTip label="Monitorability">
-                  {`How easily this ${subject} can be checked against public evidence. Specific conditions are easier to monitor than broad opinions.`}
-                </InfoTip>
-              </div>
-              <p className={`mt-2 font-sans font-medium text-base ${MONITORABILITY_TEXT[quality.monitorability ?? "medium"] ?? "text-muted-foreground"}`}>
-                {quality.monitorability ?? "medium"}
-              </p>
-            </div>
-            <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <div className="flex min-w-0 items-start gap-1.5">
-                <p className="min-w-0 font-mono text-[10px] uppercase leading-snug tracking-[0.16em] text-muted-foreground">
-                  Review cadence
-                </p>
-                <InfoTip label="Review cadence">
-                  {`How often PenKeep asks you to revisit this ${subject} even when no evidence triggers an alert.`}
-                </InfoTip>
-              </div>
-              <p className="mt-2 type-figure text-lg text-foreground">
-                {quality.cadenceDays} days
-              </p>
-            </div>
-            <div className="min-w-0 border border-border/60 bg-background/70 p-3">
-              <div className="flex min-w-0 items-start gap-1.5">
-                <p className="min-w-0 font-mono text-[10px] uppercase leading-snug tracking-[0.16em] text-muted-foreground">
-                  Monitoring checks
-                </p>
-                <InfoTip label="Monitoring checks">
-                  {`The number of active evidence checks tied to this ${subject}. A check is not a buy or sell instruction.`}
-                </InfoTip>
-              </div>
-              <p className="mt-2 type-figure text-lg text-foreground">
-                {activeSignals.length}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <aside className="border-t border-border/40 bg-background/82 px-5 py-5 lg:border-t-0">
-          <div className="space-y-3">
-            <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                {copy.qualityRead}
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/78">
-                {`These checks show whether this ${subject} is specific enough to trust when evidence lands.`}
-              </p>
-            </div>
-            {qualityChecks.map((item) => (
-              <div key={item.label} className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-                <div className="flex items-center gap-1">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    {item.label}
-                  </p>
-                  <InfoTip label={item.label}>{item.help}</InfoTip>
-                </div>
-                <p className={`mt-2 font-sans text-sm leading-relaxed ${item.tone}`}>
-                  {item.detail}
-                </p>
-              </div>
-            ))}
-          </div>
-        </aside>
-      </div>
-
       {/* ── Must remain true + Exit trigger ── */}
       <div className="grid md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border/40">
         {/* Must remain true */}
-        <div className={`relative px-5 py-5 ${thesis.must_remain_true ? "bg-emerald-500/[0.035]" : "bg-amber-500/[0.035]"}`}>
+        <div className="px-5 py-5">
           <div className="mb-2 flex items-center gap-1">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               {copy.stillTrue}
             </p>
             <InfoTip label={copy.stillTrue}>
@@ -458,9 +315,9 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
         </div>
 
         {/* Exit trigger */}
-        <div className={`relative px-5 py-5 ${thesis.what_would_change_my_mind ? "bg-red-500/[0.03]" : "bg-background/55"}`}>
+        <div className="px-5 py-5">
           <div className="mb-2 flex items-center gap-1">
-            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               {copy.breaks}
             </p>
             <InfoTip label={copy.breaks} align="end">
@@ -479,11 +336,152 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
         </div>
       </div>
 
+      {/* ── Status and actions ── */}
+      <div className="flex items-center justify-between px-5 py-3 gap-4 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
+          {/* Status */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[thesis.status] ?? "bg-border"}`} />
+            {hasGaps && (
+              <span
+                title={`Monitoring gaps in last 24h: ${uniqueSources.join(", ")}`}
+                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-100 text-amber-600 text-[10px] font-bold cursor-help"
+              >
+                !
+              </span>
+            )}
+            <span className={`ui-label ${STATUS_TEXT[thesis.status] ?? "text-muted-foreground"}`}>
+              {thesis.status.replace("_", " ")}
+            </span>
+          </div>
+
+          <span className="text-border/60 text-xs">·</span>
+
+          {/* Confidence */}
+          <span className={`text-xs ${CONFIDENCE_TEXT[thesis.confidence] ?? "text-muted-foreground"}`}>
+            {thesis.confidence} confidence
+          </span>
+
+          <span className="text-border/60 text-xs">·</span>
+
+          {/* Source */}
+          <span className="ui-label text-muted-foreground">
+            {thesis.source === "ai_assisted" ? "Assisted" : "Manual"}
+          </span>
+
+        </div>
+
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-4">
+          <button
+            onClick={onEdit}
+            className="min-h-10 ui-label text-primary hover:underline"
+          >
+            {copy.edit}
+          </button>
+          {thesis.status !== "invalidated" && (
+            <button
+              onClick={onInvalidate}
+              className="min-h-10 ui-label text-muted-foreground hover:text-destructive hover:underline"
+            >
+              {copy.invalidate}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <details>
+        <summary className="px-5 py-4 text-sm font-medium text-primary hover:underline">
+          How easy is this {subject} to check?
+        </summary>
+        <div className="grid gap-0 border-t border-border/40 lg:grid-cols-[minmax(0,1.15fr)_minmax(16rem,20rem)]">
+          <div className="px-5 py-5">
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5">
+                <p className="ui-label text-muted-foreground">
+                  {copy.qualityRead}
+                </p>
+                <InfoTip label={copy.qualityRead}>
+                  {`A check of how specific, current, and testable this ${subject} is. It rates the quality of your reasoning, not the investment.`}
+                </InfoTip>
+              </div>
+              <div className="space-y-1">
+                <p className={`font-sans font-medium text-base leading-snug ${QUALITY_TONE[qualityState]}`}>
+                  {qualityHeadline}
+                </p>
+                <p className="font-sans text-sm leading-relaxed text-foreground/80">
+                  {copy.qualitySummary}
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="min-w-0 py-2">
+                <div className="flex min-w-0 items-start gap-1.5">
+                  <p className="min-w-0 ui-label text-muted-foreground">
+                    Monitorability
+                  </p>
+                  <InfoTip label="Monitorability">
+                    {`How easily this ${subject} can be checked against public evidence. Specific conditions are easier to monitor than broad opinions.`}
+                  </InfoTip>
+                </div>
+                <p className={`mt-2 font-sans font-medium text-base ${MONITORABILITY_TEXT[quality.monitorability ?? "medium"] ?? "text-muted-foreground"}`}>
+                  {quality.monitorability ?? "medium"}
+                </p>
+              </div>
+              <div className="min-w-0 py-2">
+                <div className="flex min-w-0 items-start gap-1.5">
+                  <p className="min-w-0 ui-label text-muted-foreground">
+                    Review cadence
+                  </p>
+                  <InfoTip label="Review cadence">
+                    {`How often PenKeep asks you to revisit this ${subject} even when no evidence triggers an alert.`}
+                  </InfoTip>
+                </div>
+                <p className="mt-2 type-figure text-lg text-foreground">
+                  {quality.cadenceDays} days
+                </p>
+              </div>
+              <div className="min-w-0 py-2">
+                <div className="flex min-w-0 items-start gap-1.5">
+                  <p className="min-w-0 ui-label text-muted-foreground">
+                    Monitoring checks
+                  </p>
+                  <InfoTip label="Monitoring checks">
+                    {`The number of active evidence checks tied to this ${subject}. A check is not a buy or sell instruction.`}
+                  </InfoTip>
+                </div>
+                <p className="mt-2 type-figure text-lg text-foreground">
+                  {activeSignals.length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <aside className="border-t border-border/40 bg-background/82 px-5 py-5 lg:border-t-0">
+            <div className="space-y-3">
+              {qualityChecks.map((item) => (
+                <div key={item.label} className="py-2">
+                  <div className="flex items-center gap-1">
+                    <p className="ui-label text-muted-foreground">
+                      {item.label}
+                    </p>
+                    <InfoTip label={item.label}>{item.help}</InfoTip>
+                  </div>
+                  <p className={`mt-2 font-sans text-sm leading-relaxed ${item.tone}`}>
+                    {item.detail}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </aside>
+        </div>
+      </details>
+
       {/* ── Active signals or watch hints ── */}
       {showMonitoringDetails && (activeSignals.length > 0 || watchDescriptions.length > 0) && (
         <div className="px-5 py-4 space-y-3">
           <div className="flex items-center gap-1.5">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+            <p className="ui-label text-muted-foreground">
               {activeSignals.length > 0 ? "Monitoring checks" : copy.watching}
             </p>
             <InfoTip label={activeSignals.length > 0 ? "Monitoring checks" : "Watching for"}>
@@ -498,12 +496,12 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                     key={signal.id}
                     className="flex items-start gap-3 py-2.5 border-b border-border/20 last:border-b-0"
                   >
-                    <span className="font-mono text-[10px] text-emerald-600 mt-0.5 shrink-0">●</span>
+                    <span className="text-xs text-emerald-600 mt-0.5 shrink-0">●</span>
                     <div className="space-y-0.5 min-w-0">
                       <p className="font-sans text-[13px] text-foreground leading-tight">
                         {signal.label}
                         {signal.entityTicker && (
-                          <span className="font-mono text-[10px] text-muted-foreground/60 ml-2">
+                          <span className="text-xs text-muted-foreground/60 ml-2">
                             ({signal.entityTicker})
                           </span>
                         )}
@@ -521,7 +519,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
                     key={i}
                     className="flex items-start gap-3 py-2.5 border-b border-border/20 last:border-b-0"
                   >
-                    <span className="font-mono text-[10px] text-muted-foreground/35 mt-0.5 shrink-0">○</span>
+                    <span className="text-xs text-muted-foreground/35 mt-0.5 shrink-0">○</span>
                     <p className="font-sans text-[13px] text-muted-foreground leading-tight">{desc}</p>
                   </div>
                 ))}
@@ -536,7 +534,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
           <div className="relative overflow-hidden bg-[#17150F] border border-[#332F24] px-4 py-4">
             <div aria-hidden className="absolute top-0 left-4 right-4 h-[2px] bg-emerald-600/70" />
             <div className="flex items-center gap-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#A8A293]">
+              <p className="ui-label text-[#A8A293]">
                 penKeep&apos;s read
               </p>
               <InfoTip label="penKeep's read" iconClassName="text-[#A8A293] hover:text-[#ECE7DB]">
@@ -559,7 +557,7 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
         ) : (
           <span />
         )}
-        <p className="font-mono text-[10px] text-muted-foreground/50 whitespace-nowrap ml-auto">
+        <p className="text-xs text-muted-foreground/50 whitespace-nowrap ml-auto">
           Created {formatDate(thesis.created_at)} · Updated {formatDate(thesis.updated_at)}
         </p>
       </div>
