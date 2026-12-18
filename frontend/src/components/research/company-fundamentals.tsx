@@ -382,6 +382,9 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
       </div>}
       {section === "history" && <div className={styles.sheet}>
         <h2>Financial history</h2>
+        {!historical && history.length >= 4 && <Link className={styles.more} href={`/time-machine?company=${encodeURIComponent(ticker)}`}>
+          Replay three years of {ticker} in Time Machine <ArrowRight />
+        </Link>}
         <p className="mt-2 text-sm text-muted-foreground">Pick a date to see what the company had reported by then. The date applies across the report.</p>
         <form className={styles.date} key={appliedDate} onSubmit={event => {
           event.preventDefault();

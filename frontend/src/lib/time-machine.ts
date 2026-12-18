@@ -110,4 +110,8 @@ export function round(item: Scenario, step: "opening" | "next" | "final", myster
     priorEnd: step === "opening" ? item.priorEnd : opening.end,
   };
 }
-export type Round = ReturnType<typeof round>;
+export type Round = ReturnType<typeof round> & {
+  // Search replays use the opening filing date as the id. Curated cases use opaque ids.
+  starts?: string[];
+  revenueLabel?: string;
+};

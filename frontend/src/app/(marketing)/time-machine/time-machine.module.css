@@ -1,6 +1,8 @@
 .page {
   --ink: #182d23;
   --pine: #174e37;
+  --forest: var(--pine);
+  --rule: var(--line);
   --muted: #555b50;
   --line: #c6c6b6;
   --serif: var(--font-cormorant), Georgia, serif;
@@ -30,7 +32,19 @@
 .cover h1 + p, .spread :is(h1, h2) + p { font-size: clamp(17px,1.5vw,20px); line-height: 1.55; max-width: 46ch; text-wrap: pretty; color: #39463d; }
 .kicker, .log span { font: 500 12px/1.6 var(--font-jetbrains), monospace; color: var(--pine); text-transform: uppercase; letter-spacing: .09em; }
 .actions, .sources, .bar, .bar ol, .call fieldset div { display: flex; align-items: center; gap: 10px 24px; flex-wrap: wrap; }
-.actions { margin-top: 32px; }
+.lookup { margin-top: 24px; }
+.lookup > div { margin: 0; max-width: 100%; }
+.lookup form { border-radius: 9px; padding-block: 6px; }
+.lookup form button[type="submit"] { color: white; border-radius: 5px; }
+.actions { margin-top: 10px; }
+.actions button:first-child { text-decoration: underline; text-underline-offset: 4px; }
+.year { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 14px; }
+.year select { min-height: 44px; padding: 0 10px; font-size: 16px; color: var(--pine); background: #faf7ef; border: 1px solid var(--line); }
+.year + .spread { padding-top: 24px; }
+.spread h1, .kicker { overflow-wrap: anywhere; }
+.investment { margin-top: 20px; }
+.investment h2 { font-size: clamp(27px, 3vw, 36px); font-variant-numeric: lining-nums; }
+.investment p { margin-top: 10px; font-size: 14px; line-height: 1.6; color: var(--muted); max-width: 72ch; }
 .fine, .accounts details, .sources, .call label span { color: var(--muted); font-size: 14px; line-height: 1.6; }
 .fine { margin-top: 18px; }
 .status:not(:empty) { margin-top: 12px; font-size: 14px; }
@@ -81,8 +95,9 @@
   .page { width: calc(100% - 36px); padding-top: 14px; }
   .page h1 { margin: 10px 0 16px; }
   .cover > svg { max-height: 21vh; }
-  .actions { margin-top: 22px; gap: 6px; }
-  .actions button, .call button { width: 100%; justify-content: center; }
+  .actions { gap: 0 16px; }
+  .actions button { font-size: 14px; }
+  .call button { width: 100%; justify-content: center; }
   .bar ol, .bar li { gap: 6px; font-size: 12px; }
   .bar li + li::before { width: 14px; }
   .kicker, .log span { font-size: 11px; }

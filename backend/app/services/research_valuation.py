@@ -10,10 +10,12 @@ import httpx
 
 from app.config import settings
 from app.services.company_research import _facts, _pick, _source, build_company_research
-from app.services.market_data import _cached_request, _CACHE_TTL_LONG
+from app.services.market_data import _alpha_vantage_request, _cached_request, _CACHE_TTL_LONG
+from app.services.reasoning.simple_cache import TTLCache
 
 SHARES_TAG = ("EntityCommonStockSharesOutstanding",)
 EQUITY_TAG = ("StockholdersEquity",)
+_replay_prices = TTLCache(ttl_seconds=_CACHE_TTL_LONG, max_items=48)
 
 
 def _positive(value: Any) -> float | None:
@@ -59,24 +61,71 @@ def _raw_quote(payload: dict, cutoff: date, shares_date: date) -> dict | None:
     return {"price": price, "date": day, "source": "Alpha Vantage", "split_basis_verified": split_basis_verified}
 
 
-async def fetch_research_quote(ticker: str, cutoff: date, shares_date: date) -> dict | None:
+async def _daily_series(ticker: str, *, full: bool = False) -> dict | None:
     if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
         return None
     symbol = ticker.upper().removesuffix("_US_EQ")
+    if full and (cached := _replay_prices.get(symbol)):
+        return cached
     try:
         async with asyncio.timeout(12):
             async with httpx.AsyncClient() as client:
-                payload = await _cached_request(
-                    client, "TIME_SERIES_DAILY_ADJUSTED", _CACHE_TTL_LONG,
-                    symbol=symbol, outputsize="compact",
-                )
+                if full:
+                    payload = await _alpha_vantage_request(
+                        client, "TIME_SERIES_DAILY_ADJUSTED", symbol=symbol, outputsize="full",
+                    )
+                else:
+                    payload = await _cached_request(
+                        client, "TIME_SERIES_DAILY_ADJUSTED", _CACHE_TTL_LONG, symbol=symbol, outputsize="compact",
+                    )
         metadata = payload.get("Meta Data") if isinstance(payload, dict) else None
         if not isinstance(metadata, dict) or metadata.get("2. Symbol") != symbol:
             return None
-        return _raw_quote(payload, cutoff, shares_date)
+        if full:
+            # Keep only the field used by replays, not decades of OHLCV records.
+            payload = {key: _positive(row.get("5. adjusted close")) if isinstance(row, dict) else None
+                       for key, row in payload["Time Series (Daily)"].items()}
+            if payload:
+                _replay_prices.set(symbol, payload)
+        return payload
     except Exception:
         # No quote is preferable to a silently substituted price.
         return None
+
+
+async def fetch_research_quote(ticker: str, cutoff: date, shares_date: date) -> dict | None:
+    payload = await _daily_series(ticker)
+    return _raw_quote(payload, cutoff, shares_date) if payload else None
+
+
+async def replay_return(ticker: str, opening: date, final: date) -> dict | None:
+    """Adjusted closes, never raw quotes or same-day/pre-filing prices."""
+    series = await _daily_series(ticker, full=True)
+    if not series:
+        return None
+    prices = []
+    for key, value in series.items():
+        try:
+            day = date.fromisoformat(key)
+        except (ValueError, TypeError):
+            continue
+        if opening < day and (day - final).days <= 7:
+            if value is None:
+                return None
+            prices.append((day, value))
+    prices.sort()
+    if not prices or (prices[0][0] - opening).days > 7:
+        return None
+    start, initial = prices[0]
+    for (prior, _), (day, value) in zip(prices, prices[1:]):
+        if (day - prior).days > 7:
+            return None
+        if day > final:
+            multiple = _positive(value / initial)
+            if multiple and isfinite(multiple * 1000):
+                return {"start": start, "end": day, "multiple": multiple}
+            break
+    return None
 
 
 def build_valuation_inputs(ticker: str, cik: str, data: dict, cutoff: date, *, single_class: bool) -> dict:

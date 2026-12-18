@@ -16,7 +16,8 @@ from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts, get_company_profile
-from app.services.research_valuation import attach_market_quote, build_valuation_inputs, fetch_research_quote
+from app.services.research_valuation import attach_market_quote, build_valuation_inputs, fetch_research_quote, replay_return
+from app.services.time_machine import archive_for, stage
 from app.config import settings
 from app.limiter import limiter
 from app.schemas.thesis import StressTestRequest, StressTestResponse
@@ -140,6 +141,49 @@ async def company_profile(request: Request, ticker: str):
         raise HTTPException(503, "Company profile temporarily unavailable.") from None
 
 
+def _single_listing(profile: dict | None, symbol: str) -> bool:
+    return bool(
+        profile
+        and profile.get("listed_symbols") == [symbol.removesuffix("_US_EQ").replace(".", "-")]
+        and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
+    )
+
+
+@router.get("/companies/{ticker}/replay")
+@limiter.limit("30/minute")
+async def company_replay(request: Request, ticker: str, step: Literal["opening", "next", "final", "return"] = "opening",
+                         start: date | None = None):
+    symbol = ticker.strip().upper().removesuffix("_US_EQ")
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,19}", symbol):
+        raise HTTPException(400, "Invalid ticker")
+    if step != "opening" and not start:
+        raise HTTPException(400, "Choose a starting report.")
+    if step == "return" and not (settings.research_quotes_enabled and settings.alpha_vantage_api_key):
+        return None
+    try:
+        archive = await archive_for(symbol, datetime.now(timezone.utc).date())
+    except Exception:
+        logger.exception("Time Machine unavailable for %s", symbol)
+        raise HTTPException(503, "We couldn’t load the filings. Please try again.") from None
+    if not archive or not archive[2]:
+        raise HTTPException(404, f"No replay for {symbol} yet. We need four comparable US annual reports with sales, profit and cash flow.")
+    cik, name, windows = archive
+    replay = windows.get(start or max(windows))
+    if replay is None:
+        raise HTTPException(404, "That starting report is unavailable. Choose another year.")
+    if step == "return":
+        try:
+            if _single_listing(await get_company_profile(symbol), symbol):
+                return await replay_return(symbol, replay.opening.revenue.filed, replay.final.revenue.filed)
+        except Exception:
+            logger.warning("Time Machine price history unavailable for %s", symbol)
+        return None
+    result = stage(symbol, cik, name, replay, step)
+    if step == "opening":
+        result["starts"] = sorted(windows, reverse=True)
+    return result
+
+
 @router.get("/companies/{ticker}/valuation", response_model=ResearchValuationResponse)
 @limiter.limit("15/minute")
 async def company_valuation(request: Request, ticker: str, as_of: date | None = None):
@@ -164,11 +208,7 @@ async def company_valuation(request: Request, ticker: str, as_of: date | None = 
                 profile = await get_company_profile(symbol)
             except Exception:
                 logger.warning("Could not verify listing for %s", symbol)
-        single_class = bool(
-            profile
-            and profile.get("listed_symbols") == [symbol.removesuffix("_US_EQ").replace(".", "-")]
-            and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
-        )
+        single_class = _single_listing(profile, symbol)
         inputs = build_valuation_inputs(symbol, cik, data, cutoff, single_class=single_class)
         inputs["quote_mode"] = "manual"
         if single_class and inputs["shares_date"] and inputs["status"] == "available":

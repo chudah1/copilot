@@ -96,6 +96,28 @@ The existing valuation module handles position values and FX, not business valua
   market capitalizations remain disabled until time-correct share-class
   identity and a corporate-action-aware security universe are available.
 
+## Time Machine: company replays
+
+- Search or open `/time-machine?company=NVDA`. The five curated mystery
+  cases still work without the research API. Searches use the SEC client,
+  not an LLM. Only the requested stage is sent to the browser.
+- `GET /api/research/companies/{ticker}/replay` starts with the latest
+  eligible opening filing. Pass its ISO filing date as `start` for
+  `step=next` or `step=final`. The dates in `starts` are filing dates,
+  not fiscal year ends. Each worker caches the archive for one hour.
+- Each replay needs four consecutive original US GAAP/USD 10-Ks with
+  comparable revenue, net income and operating cash flow. The opening
+  comparison comes from that filing, not from today's restated chart.
+  The archive covers current SEC tickers; it isn't a historical stock
+  universe or a backtest.
+- `step=return` is optional. Leave `RESEARCH_QUOTES_ENABLED=false` unless
+  the Alpha Vantage plan permits public display and full daily adjusted
+  history. With that flag and `ALPHA_VANTAGE_API_KEY`, a matching single
+  US listing can show a hypothetical $1,000 outcome using adjusted closes
+  strictly after the opening and final filings. No same-day prices,
+  raw-price fallback or extrapolation across gaps longer than a week.
+  Symbol matching cannot guarantee historical listing continuity.
+
 ## Phase 4 research to written case
 
 - Pick up to three filing-backed figures per save and edit the questions to

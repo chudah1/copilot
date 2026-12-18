@@ -15,7 +15,11 @@ const examples = [
   { ticker: "MSFT", name: "Microsoft" },
 ];
 
-export function StressTestSearch({ showExamples = true }: { showExamples?: boolean } = {}) {
+export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
+  showExamples?: boolean;
+  onSelect?: (ticker: string) => void;
+  disabled?: boolean;
+} = {}) {
   const router = useRouter();
   const field = useRef<HTMLInputElement>(null);
   const request = useRef(0);
@@ -38,8 +42,13 @@ export function StressTestSearch({ showExamples = true }: { showExamples?: boole
   }
 
   function go(ticker: string) {
-    startResearch();
     close();
+    if (onSelect) {
+      setQuery(ticker);
+      onSelect(ticker);
+      return;
+    }
+    startResearch();
     router.push(`/research/${encodeURIComponent(ticker)}`);
   }
 
@@ -53,7 +62,7 @@ export function StressTestSearch({ showExamples = true }: { showExamples?: boole
     setOpen(Boolean(term));
     setStatus(term ? "loading" : "idle");
     if (!term) return;
-    startResearch();
+    if (!onSelect) startResearch();
     timer.current = setTimeout(async () => {
       try {
         const results = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(term)}`);
@@ -80,11 +89,11 @@ export function StressTestSearch({ showExamples = true }: { showExamples?: boole
   }
 
   return <div className={styles.search}>
-    <form role="search" aria-label="Free company research" onSubmit={e => { e.preventDefault(); submitSearch(); }}
+    <form role="search" aria-label={onSelect ? "Company replay" : "Free company research"} onSubmit={e => { e.preventDefault(); submitSearch(); }}
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
       onKeyDown={e => { if (e.key === "Escape") { close(); field.current?.focus(); } }}>
       <Search aria-hidden size={23} strokeWidth={1.6} />
-      <input id="company-search" ref={field} role="combobox" aria-label="Search for a company or ticker"
+      <input id="company-search" ref={field} disabled={disabled} role="combobox" aria-label="Search for a company or ticker"
         aria-expanded={show} aria-controls={show ? "company-matches" : undefined} aria-autocomplete="list"
         aria-activedescendant={show && index >= 0 ? "match-" + index : undefined}
         placeholder="Search a company or ticker" autoComplete="off" autoCapitalize="none" spellCheck={false}
@@ -99,9 +108,9 @@ export function StressTestSearch({ showExamples = true }: { showExamples?: boole
           setIndex(next);
           document.getElementById("match-" + next)?.scrollIntoView({ block: "nearest" });
         }} />
-      {query && <button type="button" className={styles.clear} aria-label="Clear search"
+      {query && <button type="button" disabled={disabled} className={styles.clear} aria-label="Clear search"
         onClick={() => { field.current?.focus(); setQuery(""); lookup(""); }}><X size={18} /></button>}
-      <button type="submit" className={styles.submit} aria-label="Search" onMouseDown={e => e.preventDefault()}>
+      <button type="submit" disabled={disabled} className={styles.submit} aria-label="Search" onMouseDown={e => e.preventDefault()}>
         <span>Search</span>{show && status === "loading" ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
       </button>
       {show && <div className={styles.dropdown}>

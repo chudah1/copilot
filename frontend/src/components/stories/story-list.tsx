@@ -32,7 +32,7 @@ export function TimeMachineLink() {
   return <Link href="/time-machine" className={styles.invite}>
     <ArchiveClock />
     <span><span className={styles.label}>Time Machine</span>
-      <span className={styles.title}>Would you invest if we hid the name?</span></span>
-    <span>Play a case <ArrowRight size={17} /></span>
+      <span className={styles.title}>Would you have invested back then?</span></span>
+    <span>Pick a company <ArrowRight size={17} /></span>
   </Link>;
 }
