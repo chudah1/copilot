@@ -11,7 +11,7 @@ class ApiClient {
       ...(options.headers as Record<string, string>),
     };
 
-    const response = await fetch(`${apiUrl}${path}`, {
+    let response = await fetch(`${apiUrl}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -31,7 +31,7 @@ class ApiClient {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         const retryAccessToken = getStoredAccessToken();
-        const retry = await fetch(`${apiUrl}${path}`, {
+        response = await fetch(`${apiUrl}${path}`, {
           ...options,
           headers: {
             ...headers,
@@ -39,13 +39,12 @@ class ApiClient {
           },
           credentials: "include",
         });
-        if (!retry.ok) throw new Error("Something went wrong. Please try again.");
-        return retry.json();
+      } else {
+        if (typeof window !== "undefined") {
+          window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+        }
+        throw new Error("Session expired");
       }
-      if (typeof window !== "undefined") {
-        window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
-      }
-      throw new Error("Session expired");
     }
 
     if (!response.ok) {

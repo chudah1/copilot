@@ -15,7 +15,7 @@ const examples = [
   { ticker: "MSFT", name: "Microsoft" },
 ];
 
-export function StressTestSearch() {
+export function StressTestSearch({ showExamples = true }: { showExamples?: boolean } = {}) {
   const router = useRouter();
   const field = useRef<HTMLInputElement>(null);
   const request = useRef(0);
@@ -117,8 +117,8 @@ export function StressTestSearch() {
         </ul>
       </div>}
     </form>
-    <div className={styles.examples}><span>Try</span>
+    {showExamples && <div className={styles.examples}><span>Try</span>
       {examples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onClick={startResearch}>{name}</Link>)}
-    </div>
+    </div>}
   </div>;
 }

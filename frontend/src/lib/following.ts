@@ -18,6 +18,33 @@ export function changedFigures(row: Follow) {
   });
 }
 
+export function followingFeed(rows: Follow[]) {
+  const entries = rows.map(row => ({ row, changes: changedFigures(row) }));
+  const updates = entries.filter(item => item.changes.length > 0);
+  const quiet = entries.filter(item => !item.changes.length);
+  return { updates, all: [...updates, ...quiet] };
+}
+
+export function figureUpdate(prior: ResearchQuestion, latest: ResearchQuestion) {
+  if (prior.period_end === latest.period_end) return "Revised figure";
+  if (prior.value === latest.value) return "New period · unchanged";
+  return latest.period === "quarterly" ? "New quarter" : latest.period === "annual" ? "New financial year" : "New 12-month period";
+}
+
+export function comparedValues(prior: ResearchQuestion, latest: ResearchQuestion) {
+  const labels = [metricValue(prior), metricValue(latest)];
+  if (prior.value === latest.value || labels[0] !== labels[1]) return labels;
+  // Use more precision only when the usual rounding would hide a revision.
+  return [prior, latest].map(q => {
+    const number = q.value.toLocaleString("en-US", {
+      maximumSignificantDigits: 17,
+      ...(q.unit === "USD" ? { style: "currency", currency: "USD" } : {}),
+      signDisplay: q.key === "revenue_growth" ? "exceptZero" : "auto",
+    });
+    return number + (q.unit === "percent" ? "%" : q.unit === "ratio" ? "×" : "");
+  });
+}
+
 export function reasonStarter(ticker: string, questions: ResearchQuestion[]) {
   const observations = questions.map(q => {
     const period = q.period === "ttm" ? "12 months" : q.period === "quarterly" ? "quarter" : "year";

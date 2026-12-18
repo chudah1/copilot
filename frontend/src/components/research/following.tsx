@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Check, ChevronDown, Plus, X } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, Plus, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
@@ -9,10 +9,11 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { changedFigures, finishFollow, pendingFollow, prepareFollow, type Follow } from "@/lib/following";
+import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, type Follow } from "@/lib/following";
 import { metricValue, questionId, saveResearch, type ResearchQuestion } from "@/lib/research-intent";
 import { Button } from "@/components/ui/button";
 import { ResearchQuestions } from "./research-questions";
+import styles from "./following.module.css";
 import { recordMilestone } from "@/lib/research-timing";
 
 const endpoint = "/api/research/following";
@@ -24,23 +25,70 @@ export function useFollowing() {
   });
 }
 
-function FollowCard({ row, inline = false }: { row: Follow; inline?: boolean }) {
+type Change = ReturnType<typeof changedFigures>[number];
+
+function dateText(value: string) {
+  return new Date(value.length === 10 ? value + "T00:00:00Z" : value)
+    .toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+}
+
+function FilingLinks({ item, label }: { item: ResearchQuestion; label: string }) {
+  const sources = new Map(item.sources.map(source => [source.url, source]));
+  return <div className={styles.links}>
+    {Array.from(sources.values(), (source, i) =>
+      <a key={source.url} href={source.url} target="_blank" rel="noreferrer" aria-label={`${label} filing ${i + 1}, filed ${dateText(source.filed_at)}`}>
+        Filed {dateText(source.filed_at)} <ArrowUpRight size={13} />
+      </a>)}
+  </div>;
+}
+
+function ComparedFigure({ prior, latest }: Change) {
+  const period = { quarterly: "Quarter", ttm: "12 months", annual: "Year" }[latest.period];
+  const values = comparedValues(prior, latest);
+  return <div className={styles.figure}>
+    <div className={styles.caption}><span>{latest.label}</span><span>{figureUpdate(prior, latest)}</span></div>
+    <p>{latest.question}</p>
+    <div className={styles.pair}>
+      {[prior, latest].map((item, index) => <div key={index}>
+        <span>{index ? "Latest" : "Previous"}</span>
+        <strong>{values[index]}</strong>
+        <span>{["current_ratio", "deposits"].includes(item.key) ? "As of" : period + " ended"} {dateText(item.period_end)}</span>
+        <FilingLinks item={item} label={index ? "Latest" : "Previous"} />
+      </div>)}
+      <ArrowRight size={17} aria-hidden="true" />
+    </div>
+  </div>;
+}
+
+function FollowCard({ row, changes, inline = false }: { row: Follow; changes: Change[]; inline?: boolean }) {
   const router = useRouter();
   const { mutate } = useFollowing();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const changes = changedFigures(row);
+  const [open, setOpen] = useState(false);
+  const missing = row.latest.includes(null);
+  const expanded = inline || open;
   const path = endpoint + "/" + encodeURIComponent(row.ticker);
+  const reportPath = "/research/" + encodeURIComponent(row.ticker);
   async function update(remove: boolean) {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
-      if (remove) await api.delete(path);
-      else await api.post(path + "/review", { checked_at: row.checked_at });
-      await mutate();
+      if (remove) {
+        await api.delete(path);
+        await mutate(rows => rows?.filter(item => item.ticker !== row.ticker), { revalidate: false });
+      } else {
+        const saved = await api.post<Follow>(path + "/review", { checked_at: row.checked_at });
+        await mutate(rows => rows?.map(item =>
+          item.ticker === row.ticker && item.checked_at === row.checked_at ? saved : item
+        ), { revalidate: false });
+        setOpen(false);
+      }
     } catch (cause) {
       setError(getErrorMessage(cause, "Couldn’t update this company. Try again."));
+      await mutate();
     } finally { setBusy(false); }
   }
   function addPosition() {
@@ -50,51 +98,86 @@ function FollowCard({ row, inline = false }: { row: Follow; inline?: boolean }) 
     }
     router.push("/connect?" + new URLSearchParams({ source: "research", ticker: row.ticker }));
   }
-  return <article className="space-y-3 border border-border/70 bg-background/75 p-4 text-left">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      {inline ? <span role="status" className="text-sm font-medium text-primary">Following {row.ticker} · Checking filings daily</span>
-        : <Link className="font-medium text-primary underline underline-offset-4" href={`/research/${row.ticker}`}>{row.ticker} · {row.company_name}</Link>}
-      <span className="text-xs text-muted-foreground">Checked {new Date(row.checked_at).toLocaleDateString("en-GB", { dateStyle: "medium" })}</span>
-    </div>
-    {changes.length ? <div className="space-y-2 text-sm">
-      <h3 className="font-medium">Since your last review</h3>
-      {changes.map(({ prior, latest }, i) => <div key={i}>
-        <p>{latest.question}</p>
-        <p>{latest.label}: {metricValue(prior)} ({prior.period_end}) → {metricValue(latest)} ({latest.period_end}){prior.value === latest.value && " · Unchanged in the new period"}</p>
-        <div className="flex flex-wrap gap-x-3 text-xs text-primary">
-          {[prior, latest].map((q, j) => q.sources.map((s, k) => <a key={k} href={s.url} target="_blank" rel="noreferrer" className="underline">
-            {j ? "Latest" : "Previous"} filing · {s.filed_at} ↗
-          </a>))}
+  return <article className={styles.card} aria-label={row.ticker} data-inline={inline}>
+    {inline ? <p className={styles.inlineTitle} role="status">Following {row.ticker} · Checking filings daily</p> :
+      <div className={styles.row}>
+        <Link href={reportPath} className={styles.company} prefetch={false}>
+          <strong>{row.ticker} <ArrowUpRight size={14} /></strong><span>{row.company_name}</span>
+        </Link>
+        <div className={styles.preview}>
+          {changes.length ? changes.map(({ prior, latest }, i) => {
+            const [before, after] = comparedValues(prior, latest);
+            return <div key={i}>
+              <span>{latest.label}</span>
+              <span>{before} <ArrowRight size={14} /> <strong>{after}</strong></span>
+              <small>{figureUpdate(prior, latest)}</small>
+            </div>;
+          }) : <span>{missing ? "No comparable update" : "No new figures"}</span>}
         </div>
+        <div className={styles.rowAction}>
+          <span>Checked {dateText(row.checked_at)}</span>
+          <button aria-expanded={expanded} aria-label={(expanded ? "Close" : changes.length ? "See updates" : "Details") + " for " + row.ticker}
+            data-update={changes.length > 0} onClick={() => { setOpen(!open); setConfirm(false); }}>
+            {expanded ? "Close" : changes.length ? "See updates" : "Details"} <ChevronDown size={15} />
+          </button>
+        </div>
+      </div>}
+    {expanded && <div className={styles.details}>
+      {changes.length ? <>
+        <h3>New filing updates</h3>
+        {changes.map((change, index) => <ComparedFigure key={index} {...change} />)}
+        <Button size="lg" disabled={busy} onClick={() => void update(false)}><Check /> Mark as read</Button>
+      </> : !missing && <p>No unread updates.</p>}
+      {row.latest.map((q, index) => q && !changes.some(change => change.latest === q) && <div key={index}>
+        <div className={styles.current}><span>{q.label} · {dateText(q.period_end)}</span><strong>{metricValue(q)}</strong></div>
+        <FilingLinks item={q} label={q.label} />
       </div>)}
-      <Button variant="outline" disabled={busy} onClick={() => void update(false)}>Mark reviewed</Button>
-    </div> : !row.latest.includes(null) && <p className="text-sm text-muted-foreground">No changes to your figures at the last check.</p>}
-    {row.latest.map((q, index) => !q && <p key={index} className="text-sm">No comparable update for {row.questions[index].label.toLowerCase()}.</p>)}
-    <details>
-      <summary className="cursor-pointer text-sm text-primary">Original questions and filings ({row.questions.length})</summary>
-      <ResearchQuestions questions={row.questions} />
-    </details>
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-      <button className="py-2 text-primary underline" onClick={addPosition}>I own {row.ticker} · Use this research</button>
-      {confirm ? <>
-        <span>Remove from Following, including these questions?</span>
-        <button className="py-2 text-destructive underline" disabled={busy} onClick={() => void update(true)}>Remove</button>
-        <button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
-      </> : <button className="py-2 text-muted-foreground underline" onClick={() => setConfirm(true)}>Unfollow</button>}
-    </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {row.latest.map((q, index) => !q && <p key={index}>No comparable update for {row.questions[index].label.toLowerCase()}.</p>)}
+      <details>
+        <summary>Original questions and filings ({row.questions.length})</summary>
+        <ResearchQuestions questions={row.questions} />
+      </details>
+      <div className={styles.actions}>
+        {!inline && <Link href={reportPath}>Open report <ArrowRight size={14} /></Link>}
+        <button onClick={addPosition}>I own {row.ticker} · Use this research</button>
+        {confirm ? <div className={styles.confirm}>
+          <span>Remove {row.ticker} and its questions from Following?</span>
+          <button disabled={busy} onClick={() => void update(true)}>Remove</button>
+          <button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
+        </div> : <button disabled={busy} onClick={() => setConfirm(true)}>Unfollow</button>}
+      </div>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+    </div>}
   </article>;
 }
 
-export function FollowingList() {
-  const { data, error, mutate } = useFollowing();
+export function FollowingList({ full = false }: { full?: boolean }) {
+  const { data, error, mutate, isLoading } = useFollowing();
+  const [onlyUpdates, setOnlyUpdates] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   if (error) return <Button variant="link" onClick={() => void mutate()}>Couldn’t load Following. Retry</Button>;
-  if (!data?.length) return null;
-  return <section className="space-y-3 text-left" aria-label="Following">
-    <h2 className="font-display text-2xl italic">Following · {data.length}</h2>
-    <p className="text-sm text-muted-foreground">We check filings daily. Changes appear here, separate from your portfolio.</p>
-    {data.slice().sort((a, b) => changedFigures(b).length - changedFigures(a).length)
-      .map(row => <FollowCard key={row.ticker} row={row} />)}
+  if (!data?.length) return isLoading && full ? <p role="status">Loading companies…</p> : null;
+  const { all, updates } = followingFeed(data);
+  const filtered = onlyUpdates ? updates : all;
+  const visible = full || showAll ? filtered : filtered.slice(0, 3);
+  return <section className={styles.feed} aria-label="Following">
+    <div className={styles.header}>
+      <div>
+        <h2>Following <span>{data.length}</span></h2>
+        <p role="status">{updates.length ? `${updates.length} ${updates.length === 1 ? "company has" : "companies have"} unread updates.` : "No unread updates."} We check filings daily.</p>
+      </div>
+      <div className={styles.filters} role="group" aria-label="Filter followed companies">
+        <button aria-pressed={!onlyUpdates} onClick={() => setOnlyUpdates(false)}>All ({all.length})</button>
+        <button aria-pressed={onlyUpdates} onClick={() => setOnlyUpdates(true)}>Updates ({updates.length})</button>
+      </div>
+    </div>
+    <div className={styles.list}>
+      {visible.map(({row, changes}) => <FollowCard key={row.ticker + row.checked_at} row={row} changes={changes} />)}
+      {!visible.length && <button className={styles.more} onClick={() => setOnlyUpdates(false)}>Show all followed companies <ArrowRight size={15} /></button>}
+      {!full && filtered.length > 3 && <button className={styles.more} onClick={() => setShowAll(!showAll)}>
+        {showAll ? "Show fewer" : `Show ${filtered.length - 3} more`} <ChevronDown size={16} />
+      </button>}
+    </div>
   </section>;
 }
 
@@ -137,6 +220,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
         window.history.replaceState(null, "", url);
       }
     } catch (cause) {
+      if (intent && !replace) restoreQuestions(selected);
       setError(getErrorMessage(cause, "We couldn’t save this company. Try again."));
     } finally { setBusy(false); }
   }, [isAuthenticated, intent, mutate, params, restoreQuestions, router, ticker]);
@@ -169,15 +253,15 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
             <h2 className="font-display text-2xl italic">Your questions</h2>
             <Button variant="ghost" size="icon" aria-label="Close" popoverTarget="following-details" popoverTargetAction="hide"><X /></Button>
           </div>
-          <FollowCard row={row} inline />
+          <FollowCard row={row} changes={changedFigures(row)} inline />
         </div>
-        {changedFigures(row).length > 0 && <button popoverTarget="following-details" className="block text-sm text-primary underline">Review changes</button>}
+        {changedFigures(row).length > 0 && <button popoverTarget="following-details" className="block text-sm text-primary underline">See updates</button>}
       </>}
   </div>;
   if (!defaults.length && !intent && !questions.length) return null;
   return <form id="follow-research" className="space-y-2" onSubmit={event => {
     event.preventDefault();
-    if (!busy && !isLoading) void follow((intent && pendingFollow(ticker, intent)) || (questions.length ? questions : defaults));
+    if (!busy && !isLoading) void follow(questions.length ? questions : defaults);
   }}>
     <Button type="submit" size="lg" className="h-11 px-4" loading={busy} disabled={isLoading || questions.some(q => !q.question.trim())}>
       {!busy && <Plus />} Follow {ticker}
