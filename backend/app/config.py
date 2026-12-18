@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # frontend shows the waitlist form instead of a signup form. Flip back to
     # True (+ redeploy) once real access is ready to open up.
     enable_public_registration: bool = True
+    google_client_id: str = ""
     # Shared secret that gates the global relevance-metrics endpoint
     # (GET /api/monitoring/relevance). Empty disables the endpoint entirely.
     metrics_token: str = ""

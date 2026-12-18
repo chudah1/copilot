@@ -7,6 +7,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
+import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { safeAuthRedirect } from "@/lib/auth-redirect";
@@ -24,6 +25,8 @@ function LoginPageInner() {
   const [showPassword, setShowPassword] = useState(false);
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/dashboard") : null;
+  const followTicker = redirectTo?.match(/^\/research\/([A-Z0-9._-]+)\?follow=/)?.[1];
+  const destination = followTicker ? "Returning to research" : "Opening dashboard";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,20 +46,20 @@ function LoginPageInner() {
   return (
     <AuthShell
       eyebrow="Sign In"
-      title="Welcome back."
-      description="Pick up where you left off."
+      title={followTicker ? `Follow ${followTicker}` : "Welcome back."}
+      description={followTicker ? "Sign in to save this company. No shares needed." : "Pick up where you left off."}
       asideHeading="Inside"
       asideBody="What needs attention shows up first."
       asideItems={[
         {
           eyebrow: "Review",
-          title: "Judgment first.",
-          body: "Review items surface before quiet holdings.",
+          title: "What changed?",
+          body: "Compare the latest filings with the figures you saved.",
         },
         {
           eyebrow: "History",
-          title: "Record intact.",
-          body: "Theses, reviews, and notes stay with the position.",
+          title: "Why did you invest?",
+          body: "Your reasons, reviews and notes stay with each position.",
         },
       ]}
       footer={(
@@ -71,7 +74,8 @@ function LoginPageInner() {
         </p>
       )}
     >
-      <div className="max-w-sm">
+      <div className="w-full max-w-sm">
+        <GoogleSignIn next={redirectTo} />
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="email" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
@@ -80,6 +84,7 @@ function LoginPageInner() {
             <input
               id="email"
               type="email"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -103,6 +108,7 @@ function LoginPageInner() {
             <div className="relative">
               <input
                 id="password"
+                autoComplete="current-password"
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -136,11 +142,11 @@ function LoginPageInner() {
               aria-live="polite"
             >
               <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-primary">
-                {handoff ? "Opening dashboard" : "Signing you in"}
+                {handoff ? destination : "Signing you in"}
               </p>
               <p className="mt-1 font-sans text-sm leading-relaxed text-foreground/72">
                 {handoff
-                  ? "Your session is live. Bringing your portfolio and decision inbox into view now."
+                  ? followTicker ? `Opening your ${followTicker} report.` : "Your session is live. Bringing your portfolio and decision inbox into view now."
                   : "Checking your email and password. This usually only takes a moment."}
               </p>
             </div>
@@ -148,7 +154,7 @@ function LoginPageInner() {
 
           <Button type="submit" className="w-full" loading={loading || handoff}>
             <span className="font-mono text-[11px] uppercase tracking-[0.15em]">
-              {handoff ? "Opening dashboard" : loading ? "Signing in" : "Sign in"}
+              {handoff ? destination : loading ? "Signing in" : "Sign in"}
             </span>
           </Button>
         </form>

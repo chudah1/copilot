@@ -15,6 +15,7 @@ from app.jobs.signal_label_refresh import run_signal_label_refresh
 from app.jobs.edgar_watch import run_edgar_watch
 from app.jobs.monitoring_soak_report import run_monitoring_soak_report
 from app.services.decision_resolution import run_decision_resolution
+from app.services.research_follows import refresh_follows
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ def _on_job_missed(event):
 def setup_scheduler():
     scheduler.add_job(run_portfolio_sync, "interval", hours=4, id="portfolio_sync")
     scheduler.add_job(run_monitoring, "cron", hour=6, minute=0, id="monitoring_run")
+    scheduler.add_job(refresh_follows, "cron", hour=6, minute=30, id="research_follows", max_instances=1)
     scheduler.add_job(run_digest_builder, "cron", day_of_week="sun", hour=18, minute=0, id="digest_builder")
     scheduler.add_job(
         run_quarterly_review_prep,
@@ -87,11 +89,7 @@ def setup_scheduler():
     scheduler.add_listener(_on_job_error, EVENT_JOB_ERROR)
     scheduler.add_listener(_on_job_missed, EVENT_JOB_MISSED)
     scheduler.start()
-    logger.info(
-        "Scheduler started with 12 jobs: portfolio_sync, monitoring_run, digest_builder, "
-        "quarterly_review_prep, earnings_refresh, post_earnings_eval, "
-        "onboarding_drip, reengagement, signal_label_refresh, decision_resolution, edgar_watch, monitoring_soak_report"
-    )
+    logger.info("Scheduler started: %s", ", ".join(job.id for job in scheduler.get_jobs()))
 
 
 def shutdown_scheduler():

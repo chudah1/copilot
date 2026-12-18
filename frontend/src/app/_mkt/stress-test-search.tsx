@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
 import { mk } from "./tokens";
+import { startResearch } from "@/lib/research-timing";
 
 export function StressTestSearch() {
   const router = useRouter();
@@ -45,7 +46,7 @@ export function StressTestSearch() {
       </p>
       <TickerSearch
         value={query}
-        onChange={setQuery}
+        onChange={value => { startResearch(); setQuery(value); }}
         onSelect={(ticker) => router.push(`/research/${encodeURIComponent(ticker)}`)}
         placeholder="Search NVDA, Tesla or Rolls-Royce"
       />

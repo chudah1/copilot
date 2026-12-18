@@ -1,4 +1,5 @@
-from app.models.user import User
+from app.models.user import GoogleIdentity, User
+from app.models.research_follow import ResearchFollow
 from app.models.broker_connection import BrokerConnection
 from app.models.holding import Holding
 from app.models.thesis import Thesis
@@ -28,6 +29,8 @@ from app.models.dashboard_coach_advice import DashboardCoachAdvice
 from app.models.open_loop_dismissal import OpenLoopDismissal
 
 __all__ = [
+    "GoogleIdentity",
+    "ResearchFollow",
     "User",
     "BrokerConnection",
     "Holding",

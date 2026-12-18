@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -30,6 +30,30 @@ class ResearchQuestion(BaseModel):
 class CaseResearch(BaseModel):
     ticker: str = Field(pattern=r"^[A-Z0-9][A-Z0-9._-]{0,19}$")
     questions: list[ResearchQuestion] = Field(min_length=1, max_length=3)
+
+
+class FollowRequest(BaseModel):
+    ticker: str = Field(pattern=r"^[A-Z0-9][A-Z0-9._-]{0,19}$")
+    research: CaseResearch | None = None
+
+
+class FollowReview(BaseModel):
+    checked_at: datetime
+
+
+class ResearchTiming(BaseModel):
+    stage: Literal["report", "following"]
+    elapsed_ms: int = Field(ge=0, le=3_600_000)
+
+
+class FollowResponse(BaseModel):
+    ticker: str
+    company_name: str
+    questions: list[dict]
+    reviewed: list[dict]
+    latest: list[dict | None]
+    checked_at: datetime
+    created_at: datetime
 
 
 class FinancialMetric(BaseModel):

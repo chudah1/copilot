@@ -11,8 +11,10 @@ import type { TokenResponse } from "@/types";
 interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
+  sessionVersion: number;
   login: (email: string, password: string, redirectTo?: string | null) => Promise<void>;
   register: (email: string, password: string, redirectTo?: string | null) => Promise<void>;
+  googleLogin: (credential: string, redirectTo?: string | null) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -30,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return Boolean(getStoredAccessToken());
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [sessionVersion, setSessionVersion] = useState(0);
   const router = useRouter();
 
   useEffect(() => {
@@ -96,7 +99,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const tokens = await api.post<TokenResponse>("/api/auth/register", { email, password });
     storeTokens(tokens);
     setIsAuthenticated(true);
-    router.push(safeAuthRedirect(redirectTo, "/connect"));
+    router.push(safeAuthRedirect(redirectTo, "/research"));
+  };
+
+  const googleLogin = async (credential: string, redirectTo?: string | null) => {
+    const tokens = await api.post<TokenResponse>("/api/auth/google", { credential });
+    storeTokens(tokens);
+    setIsAuthenticated(true);
+    router.push(safeAuthRedirect(redirectTo, "/dashboard"));
   };
 
   const logout = async () => {
@@ -105,12 +115,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await fetch(`${apiUrl}/api/auth/logout`, { method: "POST", credentials: "include" });
     } catch { /* ignore — clear local state regardless */ }
     clearStoredTokens();
+    setSessionVersion(version => version + 1);
     setIsAuthenticated(false);
     router.push("/login");
   };
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, isLoading, login, register, logout }}>
+    <AuthContext.Provider value={{ isAuthenticated, isLoading, sessionVersion, login, register, googleLogin, logout }}>
       {children}
     </AuthContext.Provider>
   );

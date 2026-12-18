@@ -235,7 +235,7 @@ export function Navbar() {
     </nav>
     {showAuthenticatedNav && (
       <>
-        <div aria-hidden className="h-[4.5rem] sm:hidden" />
+        {!pathname.startsWith("/research") && <div aria-hidden className="h-[4.5rem] sm:hidden" />}
         <div className="fixed inset-x-0 bottom-0 z-50 border-t border-border/80 bg-background/94 px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl sm:hidden">
           <div className="mx-auto grid max-w-md grid-cols-4">
             {mobileLinks.map(({ href, label, icon: Icon, count }) => {

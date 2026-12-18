@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
+import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { safeAuthRedirect } from "@/lib/auth-redirect";
@@ -21,7 +22,8 @@ function RegisterPageInner() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const next = searchParams.get("next");
-  const redirectTo = next ? safeAuthRedirect(next, "/connect") : null;
+  const redirectTo = next ? safeAuthRedirect(next, "/research") : null;
+  const followTicker = redirectTo?.match(/^\/research\/([A-Z0-9._-]+)\?follow=/)?.[1];
 
   const passwordOk = password.length >= 8;
 
@@ -81,20 +83,20 @@ function RegisterPageInner() {
   return (
     <AuthShell
       eyebrow="Create Account"
-      title="Create your account."
-      description="Start with a few positions and write down why you own them."
-      asideHeading="Start"
-      asideBody="One to three names is enough."
+      title={followTicker ? `Follow ${followTicker}` : "Create your account."}
+      description="Save companies and see what changes in their filings. No portfolio needed."
+      asideHeading="Following"
+      asideBody="Keep your research in one place."
       asideItems={[
         {
           eyebrow: "First step",
-          title: "Add a few names.",
-          body: "You do not need a full import to feel the product.",
+          title: "Follow a company.",
+          body: "Pick the figures you care about or start with the main results.",
         },
         {
           eyebrow: "Outcome",
-          title: "Make the case explicit.",
-          body: "Write what must stay true and what would break it.",
+          title: "Compare the next report.",
+          body: "See the previous figure, the latest one and the filings behind both.",
         },
       ]}
       footer={(
@@ -109,7 +111,8 @@ function RegisterPageInner() {
         </p>
       )}
     >
-      <div className="max-w-sm">
+      <div className="w-full max-w-sm">
+        <GoogleSignIn next={redirectTo ?? "/research"} />
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="email" className="font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground block">
@@ -118,6 +121,7 @@ function RegisterPageInner() {
             <input
               id="email"
               type="email"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -132,6 +136,7 @@ function RegisterPageInner() {
             <input
               id="password"
               type="password"
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required

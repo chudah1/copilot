@@ -38,7 +38,9 @@ The existing valuation module handles position values and FX, not business valua
 4. **Research to written case.** Let users select findings to save as questions,
    create their own reason, and carry the sources into monitoring. Reuse signup
    continuation, the first evidence check and the existing decision trail.
-5. **Validate any quantitative strategy before publishing results.** Freeze
+5. **Shorten the path to useful research.** Show results before signup, save
+   a company without a holding and show what changed when the user returns.
+6. **Validate any quantitative strategy before publishing results.** Freeze
    methodology before testing, use time-correct constituents and filing dates,
    include delisted securities, correct for splits/dividends, compare to benchmarks
    and account for trading assumptions. Hold out periods and record live forward
@@ -107,6 +109,36 @@ The existing valuation module handles position values and FX, not business valua
 - Verify the selected period, value and filings on the server before saving.
   Store the snapshot on the decision trail and show the current case's questions
   in Monitoring. These are reference points, not alerts or new evidence.
+
+## Phase 5: first report and first follow
+
+- Open a report without signing in. Follow up to three figures for a company
+  from the report's date and period, or pick and edit questions individually.
+  Sign in or register in the same tab within an hour to complete the save.
+  Signing in to an existing follow never silently replaces its questions.
+- Following is separate from holdings. It does not change portfolio totals,
+  send trade alerts or require a broker, share count or written case. If the
+  user owns shares, carry the saved figures into the existing case workflow.
+- The daily job fetches filings once per ticker and compares like periods.
+  Research and Portfolio show changes since the last review, with filing links.
+  Marking a change reviewed preserves the original questions and figures.
+  Historical reports link to current updates instead of mixing them in.
+- Targets to test with users: under 30 seconds to see a report and under 90
+  seconds to follow a company. The first successful report and follow in a
+  one-hour tab session log `research_timing` with stage and elapsed milliseconds.
+  These events do not measure abandonment or whether the user understood the report.
+
+### Deployment
+
+- Run `alembic upgrade head` (already in the Docker launch command). Enable
+  `ENABLE_SCHEDULER=true` on the scheduler instance for daily checks.
+- Keep `ENABLE_PUBLIC_REGISTRATION` and `NEXT_PUBLIC_REGISTRATION_OPEN` aligned.
+  Email registration works independently of Google.
+- For optional Google sign-in, register each frontend origin on a Google Web
+  OAuth client. Set the same client ID in `GOOGLE_CLIENT_ID` on the backend and
+  `NEXT_PUBLIC_GOOGLE_CLIENT_ID` at frontend build time. Do not use a client
+  secret. Use same-site frontend and API hosts for the sign-in challenge cookie.
+  Existing email accounts sign in with their password; they are not auto-linked.
 
 ## Boundaries and validation
 

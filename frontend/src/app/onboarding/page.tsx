@@ -9,6 +9,7 @@ import { getErrorMessage } from "@/lib/errors";
 import { formatCurrency } from "@/lib/utils";
 import { readResearch, clearResearch, editQuestionsHref } from "@/lib/research-intent";
 import { ResearchQuestions } from "@/components/research/research-questions";
+import { reasonStarter } from "@/lib/following";
 import Link from "next/link";
 import {
   clearPendingStressTest,
@@ -109,7 +110,9 @@ function WizardInner() {
     : initialState;
 
   const [step, setStep] = useState<Step>(() =>
-    source === "stress-test" ? "QUESTION_1" : inferInitialStep(resumedInitialState));
+    source === "stress-test" ? "QUESTION_1" :
+      research && resumedInitialState.answer1.trim() === reasonStarter(research.ticker, research.questions).trim()
+        ? "QUESTION_1" : inferInitialStep(resumedInitialState));
   const [wizardState, setWizardState] = useState<WizardState>(resumedInitialState);
   const [holding, setHolding] = useState<HoldingContext | null>(null);
   const [error, setError] = useState("");
@@ -301,6 +304,12 @@ function WizardInner() {
 
       {research && <div>
         <ResearchQuestions questions={research.questions} />
+        {key === "answer1" && !wizardState.answer1.trim() && (
+          <Button type="button" className="mb-3 block" variant="outline" onClick={() =>
+            setWizardState(previous => ({ ...previous, answer1: reasonStarter(research.ticker, research.questions) }))}>
+            Start with these figures
+          </Button>
+        )}
         {!saving && !openingCheck && <Link href={editQuestionsHref(research)} className="text-sm text-primary underline">Edit questions in the report</Link>}
       </div>}
       <div className="border border-border/70 bg-background/55 p-4 sm:p-5">
@@ -340,7 +349,8 @@ function WizardInner() {
           {research && key === "answer2" && <Button type="button" variant="outline" disabled={saving || openingCheck} onClick={() => goTo("QUESTION_1")}>Back</Button>}
           <Button
             type="submit"
-            disabled={openingCheck || !holding || wizardState[key].trim().length < 5}
+            disabled={openingCheck || !holding || wizardState[key].trim().length < 5 ||
+              Boolean(research && key === "answer1" && wizardState.answer1.trim() === reasonStarter(research.ticker, research.questions).trim())}
             loading={key === "answer2" && saving}
           >
             {key === "answer2"

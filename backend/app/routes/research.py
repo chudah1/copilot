@@ -3,7 +3,16 @@ import logging
 import re
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models.research_follow import ResearchFollow
+from app.models.user import User
+from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
+from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts, get_company_profile
@@ -16,6 +25,80 @@ from app.services.market_data import fetch_company_data, detect_native_currency
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 logger = logging.getLogger(__name__)
+
+
+@router.post("/timing", status_code=204)
+@limiter.limit("20/minute")
+async def research_timing(request: Request, body: ResearchTiming):
+    logging.getLogger("uvicorn.error").info("research_timing stage=%s elapsed_ms=%d", body.stage, body.elapsed_ms)
+
+
+@router.get("/following", response_model=list[FollowResponse])
+async def following(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return list(await db.scalars(select(ResearchFollow).where(
+        ResearchFollow.user_id == user.id
+    ).order_by(ResearchFollow.created_at.desc())))
+
+
+@router.post("/following", response_model=FollowResponse)
+@limiter.limit("20/minute")
+async def follow(request: Request, body: FollowRequest, user: User = Depends(get_current_user),
+                 db: AsyncSession = Depends(get_db)):
+    key = (user.id, body.ticker)
+    existing = await db.get(ResearchFollow, key)
+    if existing:
+        return existing
+    row = await create_follow(user.id, body)
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.get(ResearchFollow, key)
+        if existing:
+            return existing
+        raise
+    await db.refresh(row)
+    return row
+
+
+@router.put("/following/{ticker}", response_model=FollowResponse)
+@limiter.limit("20/minute")
+async def change_questions(request: Request, ticker: str, body: FollowRequest,
+                           user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    if not body.research or body.ticker != ticker:
+        raise HTTPException(422, "Choose questions for this company.")
+    replacement = await create_follow(user.id, body)
+    row = await db.get(ResearchFollow, (user.id, ticker), with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Company not followed.")
+    row.questions = replacement.questions
+    row.latest = replacement.latest
+    row.reviewed = replacement.reviewed
+    row.checked_at = replacement.checked_at
+    await db.commit()
+    return row
+
+
+@router.post("/following/{ticker}/review", response_model=FollowResponse)
+async def review_follow(ticker: str, body: FollowReview, user: User = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)):
+    row = await db.get(ResearchFollow, (user.id, ticker), with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Company not followed.")
+    if row.checked_at != body.checked_at:
+        raise HTTPException(409, "A new check finished. Refresh to review the latest figures.")
+    row.reviewed = [new or old for new, old in zip(row.latest, row.reviewed, strict=True)]
+    await db.commit()
+    return row
+
+
+@router.delete("/following/{ticker}", status_code=204)
+async def unfollow(ticker: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    row = await db.get(ResearchFollow, (user.id, ticker))
+    if row:
+        await db.delete(row)
+        await db.commit()
 
 
 @router.get("/companies/{ticker}", response_model=CompanyResearchResponse)

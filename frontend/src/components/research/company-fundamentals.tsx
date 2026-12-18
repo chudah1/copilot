@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
 import { CompanyValuation } from "@/components/research/research-valuation";
 import { Finding } from "@/components/research/research-questions";
+import { FollowCompany, useFollowing } from "@/components/research/following";
+import { startResearch, recordMilestone } from "@/lib/research-timing";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { metricValue, questionId, readResearch, saveResearch, type FinancialSource, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
@@ -138,6 +140,8 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
   const router = useRouter();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [questions, setQuestions] = useState<ResearchQuestion[]>([]);
+  const { data: follows } = useFollowing();
+  const followed = follows?.some(item => item.ticker === ticker);
   const [storageError, setStorageError] = useState(false);
   function continueWithResearch(auth?: "login" | "register") {
     if (!saveResearch({ ticker, questions })) {
@@ -167,12 +171,22 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
     dedupingInterval: 60_000,
   });
   const historical = Boolean(appliedDate && appliedDate < today);
+  useEffect(() => { startResearch(); }, []);
+  useEffect(() => {
+    if (data?.status === "available" && !error) recordMilestone("report");
+  }, [data, error]);
   const { data: profile } = useSWR<CompanyProfile | null>(
     !historical && data?.status !== "unsupported" ? `/api/research/companies/${encodeURIComponent(ticker)}/profile` : null,
     fetcher,
     { revalidateOnFocus: false, shouldRetryOnError: false, dedupingInterval: 60_000 },
   );
   const reportedPeriod = data?.period ?? period;
+  const defaults = data?.status === "available" && !error
+    ? ["revenue_growth", "net_income", "operating_cash_flow", "revenue"].flatMap(key => {
+      const metric = data.metrics.find(m => m.key === key);
+      if (!metric || metric.value === null || !metric.sources.length || !data.period_end) return [];
+      return [{ ...metric, value: metric.value, period: reportedPeriod, period_end: data.period_end, as_of: data.as_of }];
+    }).slice(0, 3) : [];
   const periodLabel = reportedPeriod === "quarterly" ? "Quarter ended" : reportedPeriod === "ttm" ? "12 months ended" : "FY ended";
   const history = data?.history ?? [];
   const historyScale = Math.max(1, ...history.map((point) => Math.abs(point.revenue)));
@@ -189,9 +203,6 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
               {profile.exchange && <span>{profile.exchange}</span>}
               <a href={profile.filings_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline underline-offset-2">Company filings <ArrowUpRight className="size-3" /></a>
             </div>}
-            <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              Understand the business through its reported financial results.
-            </p>
           </div>
           <form className="space-y-2 sm:min-w-52" onSubmit={(event) => { event.preventDefault(); applyDate(selectedDate); }}>
             <label htmlFor="research-date" className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
@@ -204,6 +215,26 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
             </div>
             {appliedDate && <button type="button" onClick={() => { setSelectedDate(""); applyDate(""); }} className="text-xs text-primary underline underline-offset-2">Back to latest filings</button>}
           </form>
+        </div>
+        {data?.status === "available" && !error && <div className="mt-4 space-y-2">
+          <p className="text-xs text-muted-foreground">{periodLabel} {data.period_end && dateLabel(data.period_end)} · As of {dateLabel(data.as_of)}</p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {["revenue", "revenue_growth", "net_income", "operating_cash_flow"].map(key => {
+              const metric = data.metrics.find(m => m.key === key);
+              return metric && <div key={key} className="border-l-2 border-primary/40 pl-3">
+                <p className="text-xs text-muted-foreground">{metric.label}</p>
+                <p className="text-lg tabular-nums">{metricValue(metric)}</p>
+              </div>;
+            })}
+          </div>
+          <p className="text-sm leading-relaxed">{data.metrics.filter(m => m.value !== null &&
+            (m.key === "revenue_growth" || (m.key === "net_income" && m.value < 0) ||
+              (m.key === "operating_cash_flow" && m.value < 0 && !m.question.startsWith("How much cash moved"))))
+            .map(m => metricContext(m, reportedPeriod)).join(" ")}</p>
+        </div>}
+        <div id="follow-company" className="mt-4 scroll-mt-28">
+          <FollowCompany ticker={ticker} defaults={defaults} historical={historical}
+            questions={questions} restoreQuestions={setQuestions} />
         </div>
         <div className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="Financial period">
           {PERIODS.map((option) => <button key={option.key} type="button" aria-pressed={period === option.key} onClick={() => setPeriod(option.key)} className={`border px-3 py-2 text-xs transition-colors ${period === option.key ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground hover:text-foreground"}`}>{option.label}</button>)}
@@ -231,7 +262,7 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
               {data.source_url && data.filed_at && <a href={data.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs text-primary underline underline-offset-2">Filed {dateLabel(data.filed_at)} <ArrowUpRight className="size-3.5" /></a>}
             </div>
             {historical && <p className="text-xs leading-relaxed text-muted-foreground">Only filings published by the selected date are shown. Later results and stock performance are excluded from this snapshot. The company name and ticker identify the company today.</p>}
-            <p className="text-sm text-muted-foreground">Pick up to three questions to revisit with your position. You can edit them below.</p>
+            <p className="text-sm text-muted-foreground">Choose up to three figures to follow. You can edit the questions below.</p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{data.metrics.map(metric => {
               const id = questionId({ key: metric.key, period: reportedPeriod, as_of: data.as_of });
               const selected = questions.some(q => questionId(q) === id);
@@ -248,7 +279,7 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
         )}
         {questions.length > 0 && <section id="research-questions" className="scroll-mt-24 space-y-4 border border-primary/30 bg-primary/5 p-4 sm:p-5">
           <h3 className="font-display text-2xl italic">Questions to revisit · {questions.length}/3</h3>
-          <p className="text-sm text-muted-foreground">Keep these figures and filings with your reason for owning {ticker}. They won’t trigger alerts on their own.</p>
+          <p className="text-sm text-muted-foreground">Follow these figures before buying, or save them with a position you own.</p>
           {questions.map((item, index) => <div key={questionId(item)} className="space-y-2 border-t border-border/60 pt-3">
             <Finding item={item} />
             <div className="flex items-center gap-3">
@@ -259,11 +290,13 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
             </div>
           </div>)}
           <div className="flex flex-wrap items-center gap-4">
-            <Button disabled={authLoading || questions.some(q => !q.question.trim())}
-              onClick={() => continueWithResearch(isAuthenticated ? undefined : REGISTRATION_OPEN ? "register" : "login")}>
-              {isAuthenticated ? `Continue with ${ticker}` : REGISTRATION_OPEN ? "Create account to continue" : "Sign in to continue"}
+            <Button type="submit" form="follow-research" disabled={authLoading || questions.some(q => !q.question.trim())}>
+              {followed ? "Replace followed questions" : `Follow ${ticker} with these questions`}
             </Button>
-            {!isAuthenticated && REGISTRATION_OPEN && <Button variant="link" disabled={authLoading || questions.some(q => !q.question.trim())} onClick={() => continueWithResearch("login")}>Sign in</Button>}
+            <Button variant="outline" disabled={authLoading || questions.some(q => !q.question.trim())}
+              onClick={() => continueWithResearch(isAuthenticated ? undefined : REGISTRATION_OPEN ? "register" : "login")}>
+              I own {ticker}
+            </Button>
           </div>
           {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
         </section>}
@@ -282,7 +315,9 @@ function FinancialReport({ ticker, appliedDate, today }: { ticker: string; appli
           </div>
         </section>}
       </div>
-      {data?.status !== "unsupported" && <CompanyValuation key={ticker} ticker={ticker} cutoff={appliedDate} />}
+      <div id="valuation" className="scroll-mt-24">
+        {data?.status !== "unsupported" ? <CompanyValuation key={ticker} ticker={ticker} cutoff={appliedDate} /> : <p className="p-5 text-sm">Valuation isn’t available for this company.</p>}
+      </div>
     </section>
   );
 }

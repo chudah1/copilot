@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { AlertTriangle, Eye, Shield, TrendingDown, ArrowRight, CheckCircle } from "lucide-react";
 import { api } from "@/lib/api";
@@ -127,48 +128,21 @@ export default function ResearchPage() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-84px)] px-4 py-10 sm:px-8">
+    <div className="min-h-[calc(100vh-84px)] px-4 py-5 sm:px-8 sm:py-8">
       <div className="mx-auto max-w-4xl space-y-5">
 
-        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-          <div className="product-panel product-panel-muted overflow-hidden p-5 sm:p-6">
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)]">
-              <div className="space-y-2">
-                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                  Research
-                </p>
-                <h1 className="font-display italic text-[2.8rem] leading-none text-foreground">
-                  {ticker}
-                </h1>
-                <p className="font-sans text-sm text-muted-foreground">
-                  Understand the business, its financial results and risks.
-                </p>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                <div className="border border-border/60 bg-background/70 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    You get
-                  </p>
-                  <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                  Reported financial figures, their sources and an optional deeper risk check.
-                  </p>
-                </div>
-                <div className="border border-border/60 bg-background/70 p-4">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                    Explore before
-                  </p>
-                  <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                    Buying or adding more.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-display text-4xl italic">{ticker}</h1>
+          <nav className="flex flex-wrap gap-4 text-sm text-primary">
+            <a href="#valuation" className="underline underline-offset-4">Valuation</a>
+            <a href="#risks" className="underline underline-offset-4">Risk check</a>
+            <Link href="/research" className="underline underline-offset-4">Search again</Link>
+          </nav>
+        </header>
 
       <CompanyFundamentals key={ticker} ticker={ticker} />
 
+      <div id="risks" className="scroll-mt-24" />
       {showGate && !isAuthenticated && <GatePage
         onLogin={() => continueThroughAuth("/login")}
         onRegister={() => continueThroughAuth("/register")}

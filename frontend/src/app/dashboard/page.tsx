@@ -29,6 +29,7 @@ import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { InfoTip } from "@/components/ui/info-tip";
 import { BlindSpotsSection } from "@/components/dashboard/blind-spots-section";
 import { DashboardActionCenter } from "@/components/dashboard/dashboard-action-center";
+import { FollowingList } from "@/components/research/following";
 import { deriveDashboardCoach } from "@/lib/dashboard-coach";
 import { buildDashboardActionQueue, type DashboardAction } from "@/lib/dashboard-action-queue";
 import { toast } from "sonner";
@@ -68,38 +69,6 @@ interface RecentReviewBannerState {
 
 // Extracted PositionCard and AttentionCard to src/components/portfolio/
 
-function dashboardCopy(investorProfile: "thesis_driven" | "hearsay_driven" | null) {
-  if (investorProfile === "thesis_driven") {
-    return {
-      emptyBody:
-        "The market will test your assumptions. Add your positions below and write down exactly why you own them so you can tell when the thesis changes.",
-      draftBanner:
-        "Drafts are ready for {count}. Review them before monitoring goes live.",
-      quarterly:
-        "Quarterly review ready for {count} position{plural}.",
-    };
-  }
-
-  if (investorProfile === "hearsay_driven") {
-    return {
-      emptyBody:
-        "The market will test the reason. Add your positions below and write down why you own them so you can tell signal from noise when things move fast.",
-      draftBanner:
-        "Drafts are ready for {count}. Review them before monitoring goes live.",
-      quarterly:
-        "Quarterly review ready for {count} position{plural}.",
-    };
-  }
-
-  return {
-    emptyBody:
-      "The market will test you. Add your positions below and write down exactly why you own them so you can make steadier calls when things move fast.",
-    draftBanner:
-      "Drafts are ready for {count}. Review them before monitoring goes live.",
-    quarterly:
-      "Quarterly review ready for {count} position{plural}.",
-  };
-}
 
 function isRecentIsoDate(value: string | null | undefined, days: number) {
   if (!value) return false;
@@ -243,7 +212,6 @@ function DashboardInner() {
   const { data: onboardingState = null } = useSWR<OnboardingState>("/api/onboarding/state", fetcher);
   const { data: userPrefs = null } = useSWR<UserPreferences>("/api/settings", fetcher);
   const investorProfile = workspace?.investor_profile ?? onboardingState?.investor_profile ?? null;
-  const copy = dashboardCopy(investorProfile);
   const displayName = userPrefs?.display_name?.trim() || null;
   const greeting = greetingForHour(new Date().getHours());
   const presentedCoachAdviceRef = useRef<string | null>(null);
@@ -484,17 +452,18 @@ function DashboardInner() {
           transition={{ duration: 0.5 }}
           className="product-panel w-full max-w-2xl border border-border/70 bg-[linear-gradient(180deg,rgba(163,126,79,0.06),rgba(255,255,255,0.96))] p-8 text-center"
         >
-          <div className="mx-auto max-w-xl space-y-4">
+          <FollowingList />
+          <div className="mx-auto mt-5 max-w-xl space-y-4">
             <div className="space-y-2">
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-                Start the portfolio
+                Portfolio
               </p>
               <p className="font-display italic text-3xl leading-tight text-foreground">
-                Give the portfolio its first position.
+                Research first or add what you own.
               </p>
             </div>
             <p className="font-sans text-sm leading-relaxed text-foreground/78">
-              {copy.emptyBody}
+              You can follow companies without entering a share count or connecting a broker.
             </p>
           </div>
           <motion.div
@@ -503,15 +472,8 @@ function DashboardInner() {
             transition={{ duration: 0.4, delay: 0.2 }}
             className="mt-7 flex flex-col items-center gap-4"
           >
-            {/* Single CTA — /connect already presents Manual, CSV, and
-                Trading 212 as tabs (Manual is the default), so a "Connect
-                broker" label plus a broken "Add manually" split button was
-                both incorrect and confusing. */}
-            <Link href="/connect">
-              <button className="bg-primary px-5 py-2.5 font-mono text-[11px] uppercase tracking-[0.15em] text-primary-foreground transition-colors hover:bg-primary/90">
-                Add position
-              </button>
-            </Link>
+            <Link href="/research" className="bg-primary px-5 py-2.5 text-sm text-primary-foreground">Research a company</Link>
+            <Link href="/connect" className="font-medium text-primary underline underline-offset-4">Add position</Link>
             <p className="font-sans text-xs leading-relaxed text-muted-foreground">
               Manual entry, CSV import, and broker sync all start from the same flow.
             </p>
@@ -719,6 +681,7 @@ function DashboardInner() {
       </AnimatePresence>
 
       {/* ── Positions grid ───────────────────────────────────────────── */}
+      <div className="order-2 px-4 sm:px-8 empty:hidden"><FollowingList /></div>
       <div id="positions" className="order-1 px-4 sm:px-8 pt-6 pb-8 flex-1 scroll-mt-24">
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
         {/* Scrolls internally on large screens so the whole portfolio stays one

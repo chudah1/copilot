@@ -1,6 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { FollowingList, useFollowing } from "@/components/research/following";
+import { startResearch } from "@/lib/research-timing";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
@@ -15,6 +18,9 @@ const BULLETS = [
 export default function ResearchLandingPage() {
   const router = useRouter();
   const [query, setQuery] = useState("");
+  const { data: follows } = useFollowing();
+  const returning = Boolean(follows?.length);
+  useEffect(() => { startResearch(); }, []);
 
   return (
     <div className="min-h-[calc(100vh-84px)] px-4 py-12 sm:px-8">
@@ -25,18 +31,18 @@ export default function ResearchLandingPage() {
         className="mx-auto w-full max-w-4xl space-y-6"
       >
         <div className="product-panel product-panel-muted relative z-20 overflow-visible p-6 sm:p-8">
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,22rem)]">
+          <div className={returning ? "" : "grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,22rem)]"}>
             <div className="space-y-4">
               <div className="space-y-2">
                 <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
                   Company research
                 </p>
                 <h1 className="font-display italic text-[2.5rem] leading-tight text-foreground sm:text-[3rem]">
-                  Understand the business before you invest.
+                  {returning ? "Look up a company." : "Understand the business before you invest."}
                 </h1>
-                <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
-                  Search a company to see its financial results explained in plain English. Explore the numbers and the risks without having to write an investment thesis first.
-                </p>
+                {!returning && <p className="max-w-xl font-sans text-sm leading-relaxed text-muted-foreground">
+                  See how sales, profit and cash flow have changed. Follow a company without buying shares or connecting a broker.
+                </p>}
               </div>
 
               <div className="relative z-30">
@@ -46,9 +52,12 @@ export default function ResearchLandingPage() {
                   onSelect={(ticker) => router.push(`/research/${encodeURIComponent(ticker)}`)}
                 />
               </div>
+              <div className="flex flex-wrap gap-3 text-sm text-primary">
+                {["NVDA", "AAPL", "MSFT"].map(symbol => <Link key={symbol} href={`/research/${symbol}`} className="underline underline-offset-4">{symbol} ↗</Link>)}
+              </div>
             </div>
 
-            <aside className="grid gap-3">
+            {!returning && <aside className="hidden gap-3 lg:grid">
               <div className="border border-border/60 bg-background/70 p-4">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                   You get
@@ -65,11 +74,12 @@ export default function ResearchLandingPage() {
                   Explore a company you own or one you are curious about. Financial coverage starts with US filings.
                 </p>
               </div>
-            </aside>
+            </aside>}
           </div>
         </div>
 
-        <div className="relative z-0 grid gap-3 sm:grid-cols-2">
+        <FollowingList />
+        {!returning && <div className="relative z-0 grid gap-3 sm:grid-cols-2">
           {BULLETS.map((bullet, i) => (
             <motion.div
               key={i}
@@ -86,7 +96,7 @@ export default function ResearchLandingPage() {
               </div>
             </motion.div>
           ))}
-        </div>
+        </div>}
       </motion.div>
     </div>
   );

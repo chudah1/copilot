@@ -1,0 +1,88 @@
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from sqlalchemy import select
+
+from app.models.holding import Holding
+from app.models.thesis import Thesis
+from app.models.user import User
+from app.services.auth import create_access_token
+from app.services.research_follows import refresh_follows
+from tests.test_quarterly_research import payload
+
+URL = "/api/research/following"
+
+
+async def test_no_position_or_thesis_required(client, auth_headers, db, job_session_factory):
+    assert (await client.get(URL)).status_code == 403
+    other = User(email="another@example.com", password_hash="unused")
+    db.add(other)
+    await db.commit()
+    other_headers = {"Authorization": "Bearer " + create_access_token(str(other.id))}
+    with (patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("1", payload()))) as load,
+          patch("app.services.research_follows.async_session", job_session_factory)):
+        result = await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})
+        assert result.status_code == 200, result.text
+        row = result.json()
+        assert row["reviewed"] == row["questions"] == row["latest"]
+        assert 1 <= len(row["questions"]) <= 3
+        duplicate = await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})
+        assert duplicate.json() == row
+        load.assert_awaited_once()
+        assert (await client.get(URL, headers=other_headers)).json() == []
+        assert (await client.delete(URL + "/TEST", headers=other_headers)).status_code == 204
+        assert (await client.get(URL, headers=auth_headers)).json() == [row]
+        await client.post(URL, headers=other_headers, json={"ticker": "TEST"})
+        load.reset_mock()
+        await refresh_follows()
+        load.assert_awaited_once_with("TEST")
+        latest = (await client.get(URL, headers=auth_headers)).json()[0]
+        load.side_effect = TimeoutError()
+        with pytest.raises(RuntimeError):
+            await refresh_follows()
+        assert (await client.get(URL, headers=auth_headers)).json() == [latest]
+    assert await db.scalar(select(Holding.id)) is None
+    assert await db.scalar(select(Thesis.id)) is None
+    assert (await client.delete(URL + "/TEST", headers=auth_headers)).status_code == 204
+    assert (await client.get(URL, headers=auth_headers)).json() == []
+    assert len((await client.get(URL, headers=other_headers)).json()) == 1
+
+
+async def test_historical_question_comparison_and_review(client, auth_headers):
+    facts = ("1", payload())
+    with patch("app.routes.research.get_company_facts", AsyncMock(return_value=facts)):
+        report = (await client.get("/api/research/companies/TEST?period=quarterly&as_of=2024-11-02")).json()
+    metric = next(m for m in report["metrics"] if m["key"] == "revenue")
+    question = {**metric, "question": "Are sales still growing?", "as_of": report["as_of"],
+                "period": report["period"], "period_end": report["period_end"]}
+    body = {"ticker": "TEST", "research": {"ticker": "TEST", "questions": [question]}}
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=facts)):
+        result = await client.post(URL, headers=auth_headers, json=body)
+        row = result.json()
+        assert row["reviewed"][0]["value"] == 120
+        assert row["latest"][0]["value"] == 140
+        assert row["latest"][0]["period"] == "quarterly"
+        assert row["latest"][0]["question"] == question["question"]
+        review = URL + "/TEST/review"
+        assert (await client.post(review, headers=auth_headers, json={"checked_at": "2020-01-01T00:00:00Z"})).status_code == 409
+        updated = await client.post(review, headers=auth_headers, json={"checked_at": row["checked_at"]})
+        assert updated.json()["questions"] == row["questions"]
+        assert updated.json()["reviewed"] == row["latest"]
+        question["value"] = 0
+        assert (await client.put(URL + "/TEST", headers=auth_headers, json=body)).status_code == 409
+        question["value"] = 120
+        question["question"] = "Can sales stay above 120?"
+        changed = await client.put(URL + "/TEST", headers=auth_headers, json=body)
+        assert changed.json()["questions"][0]["question"] == question["question"]
+
+
+async def test_follow_rejects_bad_or_unavailable_data(client, auth_headers):
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=None)):
+        assert (await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})).status_code == 422
+        assert (await client.post(URL, headers=auth_headers, json={"ticker": "../TEST"})).status_code == 422
+    assert (await client.get(URL, headers=auth_headers)).json() == []
+
+
+async def test_anonymous_timing(client):
+    assert (await client.post("/api/research/timing", json={"stage": "report", "elapsed_ms": 5000})).status_code == 204
+    assert (await client.post("/api/research/timing", json={"stage": "bogus", "elapsed_ms": -1})).status_code == 422

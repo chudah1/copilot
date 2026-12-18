@@ -9,7 +9,7 @@ from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts
 
 
-async def research_metadata(ticker: str, research: CaseResearch | None) -> dict:
+async def research_metadata(ticker: str, research: CaseResearch | None, *, company: tuple | None = None) -> dict:
     if research is None:
         return {}
     if research.ticker != ticker.upper():
@@ -19,7 +19,7 @@ async def research_metadata(ticker: str, research: CaseResearch | None) -> dict:
         raise HTTPException(422, "Choose today's date or an earlier date.")
 
     try:
-        company = await get_company_facts(research.ticker)
+        company = company or await get_company_facts(research.ticker)
     except Exception:
         raise HTTPException(503, "We couldn't verify the filings. Please try again.") from None
     if not company:

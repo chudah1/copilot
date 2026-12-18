@@ -1,16 +1,23 @@
 from datetime import datetime, timezone
+import secrets
+from asyncio import to_thread
 from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from google.auth.exceptions import GoogleAuthError, TransportError
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2.id_token import verify_oauth2_token
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models.user import User
+from app.models.user import GoogleIdentity, User
+from app.schemas.auth import GoogleLogin
 from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse, RefreshRequest, ForgotPasswordRequest, ResetPasswordRequest
 from app.services.auth import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 from app.services.password_reset import create_reset_token, validate_reset_token
@@ -119,6 +126,65 @@ async def login(request: Request, body: LoginRequest, response: Response, db: As
 
     _set_auth_cookies(request, response, access_token=access_token, refresh_token=refresh_token)
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
+
+
+@router.post("/google/challenge")
+@limiter.limit("20/minute")
+async def google_challenge(request: Request, response: Response):
+    if not settings.google_client_id:
+        raise HTTPException(404, "Google sign-in is not configured.")
+    nonce = secrets.token_urlsafe(32)
+    response.set_cookie("google_nonce", nonce, max_age=600, path="/api/auth/google",
+                        httponly=True, secure=request.url.scheme == "https", samesite="lax")
+    response.headers["Cache-Control"] = "no-store"
+    return {"nonce": nonce}
+
+
+@router.post("/google", response_model=TokenResponse)
+@limiter.limit("10/minute")
+async def google_login(request: Request, response: Response, body: GoogleLogin, db: AsyncSession = Depends(get_db)):
+    if not settings.google_client_id:
+        raise HTTPException(404, "Google sign-in is not configured.")
+    nonce = request.cookies.get("google_nonce")
+    if not nonce:
+        raise HTTPException(400, "Sign-in expired. Refresh this page and try again.")
+    try:
+        claims = await to_thread(verify_oauth2_token, body.credential, GoogleRequest(), settings.google_client_id)
+    except TransportError:
+        raise HTTPException(503, "Google is unavailable. Try again or use email.") from None
+    except (ValueError, GoogleAuthError):
+        raise HTTPException(400, "We couldn't verify your Google sign-in.") from None
+    subject = claims.get("sub")
+    email = (claims.get("email") or "").strip().lower()
+    if (not subject or not email or len(email) > 255 or claims.get("email_verified") is not True
+            or not secrets.compare_digest(str(claims.get("nonce", "")).encode(), nonce.encode())):
+        raise HTTPException(400, "We couldn't verify your Google sign-in. Refresh and try again.")
+    identity = await db.get(GoogleIdentity, subject)
+    if identity:
+        user = await db.get(User, identity.user_id)
+        if not user:
+            raise HTTPException(403, "Account unavailable.")
+    else:
+        # A matching address alone must never grant access to a password account.
+        if await db.scalar(select(User.id).where(func.lower(User.email) == email)):
+            raise HTTPException(409, "You already have an account. Sign in with your email and password.")
+        if not settings.enable_public_registration:
+            raise HTTPException(403, "Registration is closed. Join the waitlist for access.")
+        user = User(email=email, password_hash=hash_password(secrets.token_urlsafe(32)))
+        db.add(user)
+    user.last_seen_at = datetime.now(timezone.utc)
+    try:
+        if not identity:
+            await db.flush()
+            db.add(GoogleIdentity(subject=subject, user_id=user.id))
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Account changed. Please sign in again.") from None
+    response.delete_cookie("google_nonce", path="/api/auth/google")
+    tokens = TokenResponse(access_token=create_access_token(str(user.id)), refresh_token=create_refresh_token(str(user.id)))
+    _set_auth_cookies(request, response, access_token=tokens.access_token, refresh_token=tokens.refresh_token)
+    return tokens
 
 
 @router.post("/refresh", response_model=TokenResponse)
