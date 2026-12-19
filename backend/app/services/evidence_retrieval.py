@@ -7,13 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import Float, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.models.evidence_chunk import EvidenceChunk
-from app.models.thesis_claim import ThesisClaim
-from app.models.thesis_decomposition import ThesisDecomposition
-from app.models.thesis_entity import ThesisEntity
 from app.services.evidence_chunking import _GENERIC_NEWS_MIN_RELEVANCE
+from app.services.signal_matching import load_active_decomposition
 
 
 @dataclass
@@ -87,30 +84,6 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-async def _load_confirmed_claims(
-    db: AsyncSession,
-    thesis_id: uuid.UUID,
-) -> list[ThesisClaim]:
-    result = await db.execute(
-        select(ThesisDecomposition)
-        .where(
-            ThesisDecomposition.thesis_id == thesis_id,
-            ThesisDecomposition.status.in_(["confirmed", "partially_confirmed"]),
-        )
-        .order_by(ThesisDecomposition.version.desc())
-        .limit(1)
-        .options(
-            selectinload(ThesisDecomposition.claims)
-            .selectinload(ThesisClaim.entities)
-            .selectinload(ThesisEntity.signals)
-        )
-    )
-    decomposition = result.scalar_one_or_none()
-    if decomposition is None:
-        return []
-    return list(decomposition.claims)
-
-
 async def retrieve_similar_chunks_for_thesis(
     db: AsyncSession,
     thesis_id: uuid.UUID,
@@ -120,7 +93,8 @@ async def retrieve_similar_chunks_for_thesis(
 ) -> ThesisRetrievalReport:
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(days=window_days)
-    claims = await _load_confirmed_claims(db, thesis_id)
+    decomposition = await load_active_decomposition(db, thesis_id)
+    claims = decomposition.claims if decomposition else []
     report = ThesisRetrievalReport(
         thesis_id=thesis_id,
         window_start=window_start,

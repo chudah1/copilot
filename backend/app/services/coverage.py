@@ -21,14 +21,12 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.models.coverage_pass import CoveragePass
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis_claim import ThesisClaim
-from app.models.thesis_decomposition import ThesisDecomposition
-from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
+from app.services.signal_matching import load_active_decomposition
 
 
 # Default window: a typical user expects "did we hear about this signal
@@ -89,21 +87,7 @@ async def _load_active_signals(
     db: AsyncSession, thesis_id: uuid.UUID
 ) -> tuple[list[tuple[ThesisClaim, ThesisSignal]], int, bool]:
     """Return (active claim-signal pairs, inactive count, no_decomposition flag)."""
-    result = await db.execute(
-        select(ThesisDecomposition)
-        .where(
-            ThesisDecomposition.thesis_id == thesis_id,
-            ThesisDecomposition.status.in_(["confirmed", "partially_confirmed"]),
-        )
-        .order_by(ThesisDecomposition.version.desc())
-        .limit(1)
-        .options(
-            selectinload(ThesisDecomposition.claims)
-            .selectinload(ThesisClaim.entities)
-            .selectinload(ThesisEntity.signals)
-        )
-    )
-    decomp = result.scalar_one_or_none()
+    decomp = await load_active_decomposition(db, thesis_id)
     if decomp is None:
         return [], 0, True
 

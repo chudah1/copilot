@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any
 
 
 class ReasoningTaskType(str, Enum):
@@ -29,10 +29,3 @@ class ReasoningResult:
     latency_ms: int | None
     failure_reason: str | None
     retryable: bool = True
-
-
-class ReasoningProvider(Protocol):
-    name: str
-
-    async def run(self, request: ReasoningRequest) -> ReasoningResult:
-        ...

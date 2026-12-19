@@ -32,28 +32,33 @@ _STATELESS_EVENT_TYPES = frozenset({
 })
 
 
+def evidence_date(raw: Any) -> datetime | None:
+    if isinstance(raw, str):
+        try:
+            raw = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if isinstance(raw, datetime):
+        return _normalize_datetime(raw)
+    if isinstance(raw, date):
+        return datetime.combine(raw, datetime.min.time(), tzinfo=timezone.utc)
+    return None
+
+
 def candidate_event_date(candidate: dict[str, Any]) -> datetime | None:
-    """Return the event datetime from a candidate's evidence dict, UTC-aware."""
+    """Return the first usable event date, UTC-aware."""
     ev = candidate.get("evidence") or {}
     for key in ("call_date", "published_at", "transaction_date", "filing_date", "date"):
-        raw = ev.get(key)
-        if not raw:
-            continue
-        if isinstance(raw, datetime):
-            return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
-        if isinstance(raw, date):
-            return datetime.combine(raw, datetime.min.time()).replace(tzinfo=timezone.utc)
-        if isinstance(raw, str):
-            try:
-                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-            except ValueError:
-                try:
-                    d = date.fromisoformat(raw)
-                    return datetime.combine(d, datetime.min.time()).replace(tzinfo=timezone.utc)
-                except ValueError:
-                    continue
+        if parsed := evidence_date(ev.get(key)):
+            return parsed
     return None
+
+
+def thesis_floor(thesis_created_at: datetime, min_lookback_days: int, now: datetime | None) -> datetime:
+    floor = _normalize_datetime(thesis_created_at) - timedelta(days=1)
+    if min_lookback_days > 0:
+        floor = min(floor, (now or datetime.now(timezone.utc)) - timedelta(days=min_lookback_days))
+    return floor
 
 
 def apply_thesis_floor(
@@ -80,14 +85,7 @@ def apply_thesis_floor(
     for older theses the thesis-created-at date wins so we don't resurface a
     year of already-processed history.
     """
-    if thesis_created_at.tzinfo is None:
-        thesis_created_at = thesis_created_at.replace(tzinfo=timezone.utc)
-    floor = thesis_created_at - timedelta(days=1)
-    if min_lookback_days > 0:
-        current_time = now or datetime.now(timezone.utc)
-        lookback_floor = current_time - timedelta(days=min_lookback_days)
-        floor = min(floor, lookback_floor)
-
+    floor = thesis_floor(thesis_created_at, min_lookback_days, now)
     surviving = []
     for candidate in candidates:
         if candidate.get("event_type") in _STATELESS_EVENT_TYPES:

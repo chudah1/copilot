@@ -262,31 +262,17 @@ async def persist_candidate_evidence_chunks(
         return 0
 
     session_factory = _chunk_session_factory(db)
-    keys = [
-        (source_type, source_id, idx, chunk_type)
-        for source_type, source_id, idx, chunk_type, _text, _metadata in prepared
-    ]
+    identity = (EvidenceChunk.source_type, EvidenceChunk.source_id,
+                EvidenceChunk.chunk_index, EvidenceChunk.chunk_type)
+    existing_query = select(*identity).where(
+        EvidenceChunk.thesis_id == thesis.id,
+        EvidenceChunk.holding_id == holding.id,
+        tuple_(*identity).in_([row[:4] for row in prepared]),
+    )
     async with session_factory() as read_db:
-        existing = await read_db.execute(
-            select(
-                EvidenceChunk.source_type,
-                EvidenceChunk.source_id,
-                EvidenceChunk.chunk_index,
-                EvidenceChunk.chunk_type,
-            ).where(
-                EvidenceChunk.thesis_id == thesis.id,
-                EvidenceChunk.holding_id == holding.id,
-                tuple_(
-                    EvidenceChunk.source_type,
-                    EvidenceChunk.source_id,
-                    EvidenceChunk.chunk_index,
-                    EvidenceChunk.chunk_type,
-                ).in_(keys),
-            )
-        )
-        existing_keys = {(row[0], row[1], row[2], row[3]) for row in existing.all()}
+        existing_keys = set((await read_db.execute(existing_query)).tuples().all())
 
-    new_rows = [row for row in prepared if (row[0], row[1], row[2], row[3]) not in existing_keys]
+    new_rows = [row for row in prepared if row[:4] not in existing_keys]
     if not new_rows:
         return 0
 
@@ -294,28 +280,9 @@ async def persist_candidate_evidence_chunks(
     now = datetime.now(timezone.utc)
 
     async with session_factory() as write_db:
-        existing_now = await write_db.execute(
-            select(
-                EvidenceChunk.source_type,
-                EvidenceChunk.source_id,
-                EvidenceChunk.chunk_index,
-                EvidenceChunk.chunk_type,
-            ).where(
-                EvidenceChunk.thesis_id == thesis.id,
-                EvidenceChunk.holding_id == holding.id,
-                tuple_(
-                    EvidenceChunk.source_type,
-                    EvidenceChunk.source_id,
-                    EvidenceChunk.chunk_index,
-                    EvidenceChunk.chunk_type,
-                ).in_(keys),
-            )
-        )
-        existing_now_keys = {(row[0], row[1], row[2], row[3]) for row in existing_now.all()}
-
-        final_rows = [
-            row for row in new_rows if (row[0], row[1], row[2], row[3]) not in existing_now_keys
-        ]
+        # Another worker may have saved these chunks while we generated embeddings.
+        existing_now_keys = set((await write_db.execute(existing_query)).tuples().all())
+        final_rows = [row for row in new_rows if row[:4] not in existing_now_keys]
         if not final_rows:
             return 0
 
