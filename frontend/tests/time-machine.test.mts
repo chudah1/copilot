@@ -1,16 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, featuredCase, mysteryOpening, round } from "../src/lib/time-machine.ts";
+import { cases, mysteryOpening, round } from "../src/lib/time-machine.ts";
+import { weeklyChallenge } from "../src/lib/weekly-challenge.ts";
 import { challengeInvite } from "../src/lib/time-machine-challenge.ts";
 import { storyQuestion } from "../src/lib/business-stories.ts";
 
-test("the homepage opens the advertised mystery without exposing the answer", () => {
-  const opening = mysteryOpening(featuredCase.id);
-  assert.deepEqual(opening, round(featuredCase, "opening", true));
-  assert.equal(opening?.title, "Can a chipmaker grow beyond gaming?");
+test("the weekly mystery rotates at Monday midnight UTC, including across years", () => {
+  const first = Date.parse("2026-12-14T00:00:00Z");
+  const initial = weeklyChallenge(first);
+  assert.equal(initial.id, "elm");
+  assert.equal(weeklyChallenge(first - 1).next, first);
+  const rotation = new Set();
+  let monday = first;
+  for (let i = 0; i < cases.length; i++) {
+    const edition = weeklyChallenge(monday);
+    assert.deepEqual(weeklyChallenge(edition.next - 1), edition);
+    assert.equal(edition.next - monday, 604800000);
+    const opening = mysteryOpening(edition.id);
+    assert.ok(opening);
+    assert.equal(edition.year, Number(opening.filed.slice(0, 4)));
+    const item = cases.find(c => c.id === edition.id)!;
+    for (const spoiler of [item.company, item.ticker, item.final.title, item.next.title]) {
+      assert.ok(!edition.clue.includes(spoiler));
+    }
+    rotation.add(edition.id);
+    monday = edition.next;
+  }
+  assert.equal(rotation.size, cases.length);
+  assert.equal(weeklyChallenge(monday).id, initial.id);
+  assert.notEqual(weeklyChallenge(monday).edition, initial.edition);
+});
+
+test("only case IDs can open a shared mystery", () => {
   assert.equal(mysteryOpening(undefined), undefined);
   assert.equal(mysteryOpening("unknown"), undefined);
-  assert.equal(mysteryOpening(featuredCase.ticker), undefined);
+  assert.equal(mysteryOpening(cases[0].ticker), undefined);
 });
 
 test("each challenge is a fresh, anonymous replay of the same first report", () => {

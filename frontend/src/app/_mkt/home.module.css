@@ -72,6 +72,7 @@
 }
 .submit:hover { background: #0d3827; }
 .examples { font-size: 14px; color: var(--muted); margin-top: 12px; gap: 20px; }
+.examples a { display: inline-flex; align-items: center; gap: 6px; }
 .examples a { font-weight: 500; color: var(--forest); padding: 11px 0; text-decoration: underline; text-decoration-color: #9caa92; text-underline-offset: 4px; }
 .examples a:hover, .link:hover, .sources a:hover { text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 4px; }
 .dropdown {
@@ -224,7 +225,7 @@
   .choices button { padding: 8px 6px; font-size: 14px; flex: auto; }
   .edition { grid-template-columns: 1fr; position: relative; padding: 36px 0; }
   .edition > svg { position: absolute; width: 84px; top: 15px; right: 0; }
-  .edition .kicker { margin-bottom: 22px; }
+  .edition .kicker { margin-bottom: 22px; padding-right: 80px; }
   .edition a { grid-column: 1; }
   .hero { padding: 54px 16px 31vw; }
   .hero::before { background-size: 100% 48vw; mask-image: linear-gradient(to top, black 31vw, transparent 48vw); }

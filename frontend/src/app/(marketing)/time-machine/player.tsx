@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Share2 } from "lucide-react";
 import { api, fetcher } from "@/lib/api";
@@ -10,6 +11,7 @@ import { challengeInvite, challengePath } from "@/lib/time-machine-challenge";
 import { metricValue } from "@/lib/research-intent";
 import { FollowStory } from "@/components/stories/story-actions";
 import { ArchiveClock } from "@/components/stories/archive-clock";
+import { completeWeeklyChallenge, useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
 import styles from "./time-machine.module.css";
 
 const choices = ["Invest", "Keep watching", "Pass"];
@@ -99,12 +101,16 @@ function Challenge({ opening }: { opening: Round }) {
 }
 
 export function Player({ count, initialTicker, initialCase }: { count: number; initialTicker?: string; initialCase?: Round }) {
+  const weekly = useWeeklyChallenge();
   const [ticker, setTicker] = useState(initialTicker);
   const [current, setCurrent] = useState<Round | undefined>(initialCase);
   const opening = useSWR<Round>(ticker && !current ? replayPath(ticker, "opening") : null, fetcher, frozen);
   const report = current ?? opening.data;
   const [calls, setCalls] = useState<Call[]>([]);
   const [seen, setSeen] = useState<string[]>([]);
+  const played = new Set(seen);
+  if (weekly?.done) played.add(weekly.id);
+  const playedAll = played.size === count;
   const [list, setList] = useState<Listing[]>();
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || opening.isLoading;
@@ -131,7 +137,8 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
     const mystery = step === "opening" ? !featured : report?.step !== "final" && !report?.identity;
     const params = new URLSearchParams({ step, mode: mystery ? "mystery" : "named" });
     if (step === "opening" && mystery) {
-      if (seen.length < count) seen.forEach(id => params.append("skip", id));
+      if (!playedAll) played.forEach(id => params.append("skip", id));
+      else if (report) params.append("skip", report.id);
     } else if (step !== "list") params.set("case", featured ?? report!.id);
     setSubmitting(true);
     setError("");
@@ -150,7 +157,8 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         setTicker(undefined);
         if (step === "opening") window.history.replaceState(null, "", mystery ? challengePath(next.id) : "/time-machine");
         if (step === "final" && !seen.includes(next.id)) setSeen([...seen, next.id]);
-        if (step === "opening" && seen.length === count) setSeen([]);
+        if (step === "final" && mystery) completeWeeklyChallenge(next.id);
+        if (step === "opening" && playedAll) setSeen([]);
       }
       setCalls(step === "opening" ? [] : [...calls, { choice, note: note.trim(), report: report! }]);
       setCurrent(next);
@@ -164,9 +172,12 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
   }
 
   const isFinal = report?.step === "final";
+  const firstReport = calls[0]?.report ?? report;
+  const isWeekly = !ticker && firstReport && firstReport.step !== "final" &&
+    !firstReport.identity && weekly?.id === firstReport.id;
   const notice = <div role="status" className={styles.status}>{error || (busy ? "Opening the archive…" : opening.error?.message)}</div>;
   const start = <button disabled={busy} onClick={() => deal("opening")}>
-    {seen.length === count ? "Play again" : seen.length ? "Another mystery" : "Play a mystery company"} <ArrowRight size={18} />
+    {playedAll ? "Play again" : played.size ? "Another mystery" : "Play a mystery company"} <ArrowRight size={18} />
   </button>;
 
   return <main className={styles.page} tabIndex={-1} ref={top} aria-label="Time Machine">
@@ -186,11 +197,14 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
           </div>
           {notice}
           <div className={styles.actions}>
-            {start}
+            {weekly && !weekly.done && !seen.length && !busy
+              ? <Link href={challengePath(weekly.id)}>Play this week’s mystery <ArrowRight size={18} /></Link>
+              : start}
             <button disabled={busy} aria-expanded={!!list} onClick={() => list ? setList(undefined) : deal("list")}>
               {list ? "Hide examples" : "See examples"}
             </button>
           </div>
+          {weekly?.done && <p className={styles.fine}>You played this week’s mystery. The next one opens on {weekly.nextDate}.</p>}
         </div>
         <ArchiveClock />
       </header>
@@ -216,7 +230,7 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         </label>}
       <article className={styles.spread}>
         <div>
-          <p className={styles.kicker}>{isFinal ? report.ticker : report.identity?.company ?? "Mystery company"} · {day(report.filed)}</p>
+          <p className={styles.kicker}>{isFinal ? report.ticker : report.identity?.company ?? (isWeekly ? "This week’s mystery" : "Mystery company")} · {day(report.filed)}</p>
           {isFinal ? <>
             <h1>{report.company}</h1>
             <h2>{report.title}</h2>
@@ -237,7 +251,8 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
           <FollowStory story={report} />
           <div>
             {!ticker ? <Challenge key={report.id} opening={calls[0].report} /> : <h2>Try a mystery company</h2>}
-            {seen.length === count && <p className={styles.fine}>You’ve played every case.</p>}
+            {isWeekly && weekly && <p className={styles.fine}>Next weekly mystery: {weekly.nextDate}.</p>}
+            {playedAll && <p className={styles.fine}>You’ve played every case.</p>}
             {start}{notice}
           </div>
         </div>

@@ -84,7 +84,6 @@ export const cases = [
 }>;
 
 type Scenario = typeof cases[number];
-export const featuredCase = cases.find(item => item.id === "elm")!;
 
 export function mysteryOpening(id: string | undefined) {
   const item = cases.find(item => item.id === id);

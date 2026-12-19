@@ -98,6 +98,14 @@ The existing valuation module handles position values and FX, not business valua
 
 ## Time Machine: company replays
 
+- The homepage, Stories, Research and the Time Machine cover feature the
+  same mystery each week. The five curated cases rotate Mondays at 00:00 UTC.
+  Only the public clues and opaque IDs are used for the client-side rotation.
+  Shared `/time-machine?case=…` links always open that case at the first report.
+- After a mystery reveal, this browser remembers only the completed weekly
+  edition, not decisions or notes. The edition expires at the next rotation.
+  The homepage uses the existing Following feed for signed-in shortcuts;
+  this does not mark anything read, change preferences or send email.
 - Search or open `/time-machine?company=NVDA`. The five curated mystery
   cases still work without the research API. Searches use the SEC client,
   not an LLM. Only the requested stage is sent to the browser.

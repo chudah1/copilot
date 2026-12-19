@@ -37,7 +37,7 @@
 .lookup form { border-radius: 9px; padding-block: 6px; }
 .lookup form button[type="submit"] { color: white; border-radius: 9px; }
 .actions { margin-top: 10px; }
-.actions button:first-child { text-decoration: underline; text-underline-offset: 4px; }
+.actions > :first-child { text-decoration: underline; text-underline-offset: 4px; }
 .year { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 14px; }
 .year select { min-height: 44px; padding: 0 10px; font-size: 16px; color: var(--pine); border-radius: 8px; background: #fff; border: 1px solid var(--line); }
 .year + .spread { padding-top: 24px; }
@@ -100,7 +100,7 @@
   .page h1 { margin: 10px 0 16px; }
   .cover > svg { max-height: 21vh; }
   .actions { gap: 0 16px; }
-  .actions button { font-size: 14px; }
+  .actions :is(button, a) { font-size: 14px; }
   .call button { width: 100%; justify-content: center; }
   .bar ol, .bar li { gap: 6px; font-size: 12px; }
   .bar li + li::before { width: 14px; }

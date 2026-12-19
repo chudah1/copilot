@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, Plus, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import useSWR from "swr";
+import { followingEndpoint as endpoint, useFollowing } from "./use-following";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
@@ -16,14 +16,7 @@ import { ResearchQuestions } from "./research-questions";
 import styles from "./following.module.css";
 import { recordMilestone } from "@/lib/research-timing";
 
-const endpoint = "/api/research/following";
-
-export function useFollowing() {
-  const { isAuthenticated, isLoading, sessionVersion } = useAuth();
-  return useSWR<Follow[]>(isAuthenticated && !isLoading ? [endpoint, sessionVersion] : null, () => api.get<Follow[]>(endpoint), {
-    shouldRetryOnError: false, revalidateOnFocus: true,
-  });
-}
+export { useFollowing };
 
 type Change = ReturnType<typeof changedFigures>[number];
 

@@ -4,8 +4,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { ArchiveClock } from "@/components/stories/archive-clock";
 import { StoryChart } from "@/components/stories/story-chart";
 import { getStory } from "@/lib/business-stories";
-import { featuredCase } from "@/lib/time-machine";
-import { challengePath } from "@/lib/time-machine-challenge";
+import { WeeklyMystery, HomeShortcuts } from "./_mkt/home-return";
 import { MarketingNav } from "./_mkt/nav";
 import { MarketingFooter } from "./_mkt/footer";
 import { StressTestSearch } from "./_mkt/stress-test-search";
@@ -28,7 +27,6 @@ const questions = [
 
 export default function LandingPage() {
   const story = getStory("mcdonalds-rent")!;
-  const growth = Math.round((featuredCase.opening.figures[0] / featuredCase.prior[0] - 1) * 100);
   return (
     <div className={styles.home}>
       <MarketingNav />
@@ -37,7 +35,8 @@ export default function LandingPage() {
           <div className={styles.intro}>
             <h1 id="home-title">Understand the business<br />behind the stock.</h1>
             <p>Explore sales, profit and cash flow. <span>No account needed.</span></p>
-            <StressTestSearch />
+            <StressTestSearch showExamples={false} />
+            <HomeShortcuts />
           </div>
         </section>
 
@@ -54,12 +53,7 @@ export default function LandingPage() {
         <section className={styles.archive} aria-labelledby="archive-title">
           <div className={styles.edition}>
             <ArchiveClock />
-            <div>
-              <p className={styles.kicker}>Time Machine · {featuredCase.opening.filed.slice(0, 4)}</p>
-              <h2 id="archive-title">Would you have invested?</h2>
-              <p>This chipmaker’s sales grew {growth}% in a year. Now its distributors have more gaming chips than they can sell.</p>
-            </div>
-            <Link href={challengePath(featuredCase.id)}>Play the mystery <ArrowRight size={17} /></Link>
+            <WeeklyMystery />
           </div>
         </section>
         <section id="how-it-works" className={styles.section}>

@@ -15,6 +15,12 @@ const examples = [
   { ticker: "MSFT", name: "Microsoft" },
 ];
 
+export function SearchExamples() {
+  return <div className={styles.examples}><span>Try</span>
+    {examples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onClick={startResearch}>{name}</Link>)}
+  </div>;
+}
+
 export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
   showExamples?: boolean;
   onSelect?: (ticker: string) => void;
@@ -126,8 +132,6 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
         </ul>
       </div>}
     </form>
-    {showExamples && <div className={styles.examples}><span>Try</span>
-      {examples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onClick={startResearch}>{name}</Link>)}
-    </div>}
+    {showExamples && <SearchExamples />}
   </div>;
 }
