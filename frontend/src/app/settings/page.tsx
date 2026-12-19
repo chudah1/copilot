@@ -228,7 +228,7 @@ export default function SettingsPage() {
               description="One email after the daily check if a figure changes or a new period is reported." />
             <Toggle checked={prefs.following_digest} onChange={v => set("following_digest", v)}
               label="Include Following in my digest"
-              description={prefs.digest_frequency === "none" ? "Choose a digest frequency above to receive this by email." : "Get a summary even if you don’t own shares. If you have holdings, it comes in the same email."} />
+              description={prefs.digest_frequency === "none" ? "Choose a digest frequency above to receive this by email." : "Get filing updates and a related story when there’s a match. No shares needed. If you have a portfolio, it’s one email."} />
           </Section>
           {!prefs.email_enabled && <p className="mt-2 text-sm">Turn on email updates above to receive Following emails.</p>}
         </div>

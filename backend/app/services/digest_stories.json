@@ -1,0 +1,140 @@
+{
+  "stories": [
+    {
+      "ticker": "MCD",
+      "company": "McDonald’s",
+      "slug": "mcdonalds-rent",
+      "title": "Why does McDonald’s collect rent?",
+      "topic": "Retail",
+      "metric": "operating_income",
+      "label": "Operating profit"
+    },
+    {
+      "ticker": "AAPL",
+      "company": "Apple",
+      "slug": "apple-services",
+      "title": "How does Apple earn money from your old iPhone?",
+      "topic": "Technology",
+      "metric": "gross_margin",
+      "label": "Gross margin"
+    },
+    {
+      "ticker": "COST",
+      "company": "Costco",
+      "slug": "costco-memberships",
+      "title": "Why pay Costco just to shop there?",
+      "topic": "Subscriptions",
+      "metric": "operating_margin",
+      "label": "Operating margin"
+    },
+    {
+      "ticker": "NFLX",
+      "company": "Netflix",
+      "slug": "netflix-profit",
+      "title": "How much of a subscription does Netflix keep?",
+      "topic": "Subscriptions",
+      "metric": "operating_margin",
+      "label": "Operating margin"
+    },
+    {
+      "ticker": "UBER",
+      "company": "Uber",
+      "slug": "uber-fares",
+      "title": "Does a $20 trip count as $20 in sales for Uber?",
+      "topic": "Payments",
+      "metric": "revenue_growth",
+      "label": "Sales growth"
+    },
+    {
+      "ticker": "SPOT",
+      "company": "Spotify",
+      "slug": "how-spotify-makes-money",
+      "title": "How does Spotify make money?",
+      "topic": "Subscriptions",
+      "metric": "gross_margin",
+      "label": "Gross margin"
+    },
+    {
+      "ticker": "AMZN",
+      "company": "Amazon",
+      "slug": "how-amazon-makes-money",
+      "title": "Where does Amazon make most of its profit?",
+      "topic": "Retail",
+      "metric": "operating_margin",
+      "label": "Operating margin"
+    },
+    {
+      "ticker": "NVDA",
+      "company": "Nvidia",
+      "slug": "how-nvidia-grew",
+      "title": "How did Nvidia grow so fast?",
+      "topic": "Technology",
+      "metric": "revenue_growth",
+      "label": "Sales growth"
+    },
+    {
+      "ticker": "SBUX",
+      "company": "Starbucks",
+      "slug": "starbucks-unused-gift-cards",
+      "title": "What happens to unused Starbucks gift cards?",
+      "topic": "Retail",
+      "metric": "revenue_growth",
+      "label": "Sales growth"
+    },
+    {
+      "ticker": "V",
+      "company": "Visa",
+      "slug": "visa-vs-mastercard",
+      "title": "Visa vs Mastercard: who gets paid when you tap?",
+      "topic": "Payments",
+      "metric": "revenue_growth",
+      "label": "Sales growth",
+      "compare": {
+        "ticker": "MA",
+        "company": "Mastercard"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "NVDA",
+      "AMZN",
+      "Cloud computing"
+    ],
+    [
+      "NFLX",
+      "SPOT",
+      "Streaming subscriptions"
+    ],
+    [
+      "COST",
+      "NFLX",
+      "Recurring fees"
+    ],
+    [
+      "COST",
+      "AMZN",
+      "Retail margins"
+    ],
+    [
+      "MCD",
+      "SBUX",
+      "Restaurant revenue"
+    ],
+    [
+      "SBUX",
+      "V",
+      "Card payments"
+    ],
+    [
+      "AAPL",
+      "SPOT",
+      "Paid digital services"
+    ],
+    [
+      "UBER",
+      "V",
+      "Transaction fees"
+    ]
+  ]
+}

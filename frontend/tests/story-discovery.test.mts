@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { destination, index } from "../scripts/digest-stories.mts";
 import { stories, topics } from "../src/lib/business-stories.ts";
 import { discoverStories, readGuestTopics } from "../src/lib/story-discovery.ts";
 import { weeklyChallenge } from "../src/lib/weekly-challenge.ts";
 
 const follow = (ticker: string, ...keys: string[]) => ({ ticker, questions: keys.map(key => ({ key })) });
+
+test("the digest worker ships the same stories and connections as discovery", () => {
+  assert.deepEqual(JSON.parse(readFileSync(destination, "utf8")), index, "Run node scripts/digest-stories.mts from frontend");
+});
 
 test("new visitors and unknown interests get editorial defaults, not made-up reasons", () => {
   for (const raw of [null, "broken", "{}", '["Other"]']) assert.deepEqual(readGuestTopics(raw), []);

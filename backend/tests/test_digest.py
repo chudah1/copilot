@@ -384,8 +384,13 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     for the below-threshold 'evidence came in' case."""
     from app.jobs.digest_builder import build_and_persist_user_digest
     from app.models.monitoring_event import MonitoringEvent
+    from app.models.research_follow import ResearchFollow
 
     now = datetime.now(timezone.utc)
+    metric = dict(key="operating_margin", label="Operating margin", question="How much is left?",
+                  unit="percent", period="ttm", period_end="2025-12-31", value=10, sources=[])
+    db.add(ResearchFollow(user_id=test_user.id, ticker="COST", company_name="Costco",
+                          questions=[metric], reviewed=[metric], latest=[{**metric, "value": 11}]))
     holding = Holding(
         user_id=test_user.id,
         ticker="NOW",
@@ -435,6 +440,9 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     await db.commit()
 
     assert digest.content["headline"] == "1 of your reasons needs review this week."
+    html = digest.content["html"]
+    assert html.index("needs review") < html.index("company=COST") < html.index("/stories/")
+    assert digest.content["following_updated_count"] == 1
 
 
 async def test_digest_summary_points_include_open_loop_when_room(db, test_user):

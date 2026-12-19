@@ -346,6 +346,7 @@ export interface Digest {
     digest_mode?: "events" | "quiet_week" | "filing_updates" | "following";
     following_count?: number;
     following_updated_count?: number;
+    story?: { slug: string; title: string; reason: string } | null;
     subject_line?: string;
     events_count?: number;
     holdings_count?: number;

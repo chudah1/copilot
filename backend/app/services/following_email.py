@@ -36,7 +36,7 @@ def _amount(item, *, precise=False):
     return number + ("%" if item["unit"] == "percent" else "×")
 
 
-def _figure(item, prior=None):
+def _figure_text(item, prior=None):
     value = _amount(item)
     period = {"ttm": "12 months", "annual": "Year", "quarterly": "Quarter"}[item["period"]]
     if item["key"] in {"current_ratio", "deposits"}:
@@ -54,13 +54,18 @@ def _figure(item, prior=None):
             previous = date.fromisoformat(prior["period_end"]).strftime("%d %b %Y")
             period = f"{period} {previous} →"
         value = f"{before} → {value}" if prior["value"] != item["value"] else f"{value} (unchanged)"
+    return f'{item["label"]}: {value}', f"{period} {end}"
+
+
+def _figure(item, prior=None):
+    value, period = _figure_text(item, prior)
     sources = sorted(item["sources"], key=lambda s: s["filed_at"], reverse=True)
     source = next((url for s in sources if (url := safe_source_url(s["url"]))), None)
     link = f' · <a href="{escape(source)}" style="color:#174D31">Filing</a>' if source else ""
     return (
         f'<p style="margin:10px 0;overflow-wrap:anywhere">{escape(item["question"])}<br>'
-        f'<strong>{escape(item["label"])}: {escape(value)}</strong><br>'
-        f'<span style="color:#625b50;font-size:13px">{period} {end}{link}</span></p>'
+        f'<strong>{escape(value)}</strong><br>'
+        f'<span style="color:#625b50;font-size:13px">{period}{link}</span></p>'
     )
 
 
@@ -69,10 +74,20 @@ def render_following(rows, *, alerts=False):
     base = settings.frontend_url.rstrip("/")
     entries = [(row, changes(row, alerts=alerts)) for row in rows]
     entries.sort(key=lambda entry: not entry[1])
-    updated = sum(bool(pairs) for _, pairs in entries)
+    updated = [row.ticker for row, pairs in entries if pairs]
+    preview = None
+    if updated:
+        prior, latest = entries[0][1][0]
+        value, period = _figure_text(latest, prior)
+        preview = f"{updated[0]} · {value} ({period})"
     parts = []
-    for row, pairs in entries:
-        if alerts and not pairs:
+    skipped = 0
+    for index, (row, pairs) in enumerate(entries):
+        if not pairs and alerts:
+            continue
+        # Don't bury changes under unchanged figures. Keep gaps in coverage visible.
+        if not pairs and (updated or index >= 3) and all(row.latest):
+            skipped += 1
             continue
         ticker = escape(row.ticker)
         href = escape(f"{base}/research?company={quote(row.ticker, safe='')}")
@@ -83,7 +98,6 @@ def render_following(rows, *, alerts=False):
         if pairs:
             parts.extend(_figure(new, old) for old, new in pairs)
         else:
-            parts.append('<p style="margin:6px 0;color:#625b50">No unread updates.</p>')
             parts.extend(_figure(item) for item in row.latest if item)
         if not alerts:
             for question, item in zip(row.questions, row.latest, strict=True):
@@ -91,14 +105,18 @@ def render_following(rows, *, alerts=False):
                     parts.append(f'<p>No comparable figure for {escape(question["label"])}.</p>')
             parts.append(f'<small>Last checked {row.checked_at:%d %b %Y}</small>')
         parts.append("</div>")
-    return updated, "".join(parts)
+    if skipped:
+        noun = "company has" if skipped == 1 else "companies have"
+        parts.append(f'<p>{skipped} other {noun} no unread updates. '
+                     f'<a style="color:#174D31" href="{escape(base)}/research">View all figures</a></p>')
+    return updated, preview, "".join(parts)
 
 
 async def send_following_alert(user, rows):
-    count, html = render_following(rows, alerts=True)
-    if not count:
+    tickers, _, html = render_following(rows, alerts=True)
+    if not tickers:
         return False
-    tickers = [row.ticker for row in rows if changes(row, alerts=True)]
+    count = len(tickers)
     subject = f"{tickers[0]}: new filing figures" if count == 1 else f"New figures for {count} companies you follow"
     url = escape(settings.frontend_url.rstrip("/") + "/settings#following-emails")
     body = (f'<h2>{escape(subject)}</h2>{html}'

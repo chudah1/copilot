@@ -14,6 +14,7 @@ from app.models.onboarding_state import OnboardingState
 from app.models.research_follow import ResearchFollow
 from app.services.user_preferences import get_user_prefs
 from app.services.digest_schedule import eligible_from
+from app.services.digest_story import pick_digest_story
 from app.services.following_email import render_following
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
@@ -67,6 +68,18 @@ def _section_label(text: str) -> str:
     )
 
 
+def _story_html(story: dict | None) -> str:
+    if not story:
+        return ""
+    href = settings.frontend_url.rstrip("/") + "/stories/" + story["slug"]
+    return (
+        _section_label("Business story")
+        + f'<a style="font:600 18px/1.4 {_SANS};color:{_DZ["accent_deep"]}" href="{escape(href)}">'
+        f'{escape(story["title"])} &rarr;</a>'
+        f'<p style="margin:4px 0 20px;font-size:14px;color:{_DZ["muted"]}">{escape(story["reason"])}</p>'
+    )
+
+
 def _wrap_email_shell(body_html: str, *, headline: str, preheader: str = "") -> str:
     """Wrap the digest body in a centred, branded email frame. Applied only on the
     email send path so the in-app embed keeps using the bare body fragment."""
@@ -89,7 +102,7 @@ def _wrap_email_shell(body_html: str, *, headline: str, preheader: str = "") -> 
         f'<tr><td style="padding:28px 36px 22px;border-bottom:1px solid {_DZ["line"]};">'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
         f'<td><p style="margin:0;font-family:{_MONO};font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:{_DZ["accent_deep"]};">penKeep</p></td>'
-        f'<td align="right"><p style="margin:0;font-family:{_MONO};font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:{_DZ["faint"]};">Weekly digest</p></td>'
+        f'<td align="right"><p style="margin:0;font-family:{_MONO};font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:{_DZ["faint"]};">Digest</p></td>'
         '</tr></table></td></tr>'
         # Body
         f'<tr><td style="padding:8px 36px 4px;font-family:{_SERIF};font-size:15px;line-height:1.62;color:{_DZ["ink"]};">{body_html}</td></tr>'
@@ -824,6 +837,8 @@ def _render_digest_html(
     mirror: dict | None = None,
     reviewed_but_dropped: list[dict] | None = None,
     now: datetime | None = None,
+    filing_updates: str = "",
+    review_first: bool = False,
 ) -> str:
     # Supporting events are pulled out and rendered in a distinct 'Held up
     # this week' section instead of mixed into the ranked alerts — a
@@ -837,9 +852,12 @@ def _render_digest_html(
     stable_holdings = observations.get("stable_holdings", [])[:3]
 
     parts = [
-        f'<h2 style="font-family:{_SERIF};font-style:italic;font-weight:400;font-size:24px;'
+        f'<h2 style="font-family:{_SERIF};font-weight:400;font-size:24px;'
         f'line-height:1.25;color:{_DZ["ink"]};margin:18px 0 2px;">{escape(headline)}</h2>',
     ]
+    if filing_updates and not review_first:
+        parts.append(filing_updates)
+        parts.append(_section_label("Your portfolio"))
     intro_line = (
         "Nothing threatened what you're watching this week, but some evidence reinforced it."
         if has_supporting_only
@@ -858,9 +876,12 @@ def _render_digest_html(
             f'<strong>{escape(next_action["ticker"])}</strong> &mdash; {escape(next_action["title"])}</p>'
             f'<p style="margin:0;color:{_DZ["muted"]};line-height:1.55;">{escape(next_action["detail"])}</p>'
             f'<p style="margin:10px 0 0;"><a href="{escape(settings.frontend_url + next_action["cta_href"])}" '
-            f'style="color:{_DZ["accent_deep"]};text-decoration:none;font-weight:600;">{escape(next_action["cta_label"])} &rarr;</a></p>'
+            f'style="color:{_DZ["accent_deep"]};text-decoration:none;font-weight:600;">{escape(next_action["cta_label"].removesuffix(" →"))} &rarr;</a></p>'
             '</div>'
         )
+
+    if filing_updates and review_first:
+        parts.append(filing_updates)
 
     if ranked_events:
         # TLDR section
@@ -1281,26 +1302,33 @@ async def build_and_persist_user_digest(
         follows = list(await db.scalars(select(ResearchFollow).where(
             ResearchFollow.user_id == user_id
         ).order_by(ResearchFollow.ticker)))
-    updated, research_html = render_following(follows)
-    research_counts = {"following_count": len(follows), "following_updated_count": updated}
-    research_summary = (
-        f"{updated} of {len(follows)} companies you follow have unread updates."
-        if updated else "No unread updates in Following."
-    )
-    if updated == 1:
-        research_summary = "One company you follow has unread updates."
+    if not holdings and (not follows or (send_email and not update_streak)):
+        return None
+    tickers, preview, research_html = render_following(follows)
+    updated = len(tickers)
+    story = await pick_digest_story(db, user_id, follows, prefs.story_topics, now)
+    research_content = {"following_count": len(follows), "following_updated_count": updated, "story": story}
+    research_summary = "No unread filing updates."
+    if updated:
+        names = ", ".join(tickers[:3])
+        if updated > 3:
+            names += f" and {updated - 3} more"
+        research_summary = f"Unread filing updates: {names}"
     if not holdings:
-        if not follows or (send_email and not update_streak):
-            return None
-        subject = f"Following: {', '.join(row.ticker for row in follows[:3])}"
-        if len(follows) > 3:
+        subject = research_summary if updated else f"Following: {', '.join(row.ticker for row in follows[:3])}"
+        if not updated and len(follows) > 3:
             subject += f" and {len(follows) - 3} more"
+        body = f"<h2>{escape(research_summary)}</h2>"
+        story_html = _story_html(story)
+        body += (research_html + story_html if updated
+                 else story_html + _section_label("Latest figures") + research_html)
+        summary = preview or (story["title"] if story else subject)
         digest = Digest(
             user_id=user.id, period_start=period_start, period_end=period_end,
             content={
-                **research_counts, "digest_mode": "following", "subject_line": subject,
-                "headline": research_summary, "summary_points": [subject],
-                "html": f"<h2>{research_summary}</h2>" + research_html,
+                **research_content, "digest_mode": "following", "subject_line": subject,
+                "headline": research_summary, "summary_points": [summary],
+                "html": body,
                 "events_count": 0, "holdings_count": 0,
             }, status="pending",
         )
@@ -1459,9 +1487,15 @@ async def build_and_persist_user_digest(
         investor_profile=investor_profile,
     )
 
-    if updated and not reasons_flagged and not evidence_holdings:
+    if updated and not reasons_flagged:
         headline = research_summary
-        subject = research_summary.rstrip(".")
+        subject = research_summary
+
+    summary_points = _digest_summary_points(
+        events_data, observations, next_earnings, open_loops=digest_open_loops, investor_profile=investor_profile,
+    )
+    if preview:
+        summary_points.insert(1 if reasons_flagged else 0, preview)
 
     html_content = _render_digest_html(
         holdings_with_theses=holdings_with_theses,
@@ -1477,9 +1511,13 @@ async def build_and_persist_user_digest(
         mirror=mirror,
         reviewed_but_dropped=reviewed_drops,
         now=now,
+        filing_updates=(_section_label(research_summary if reasons_flagged else "Companies you follow") + research_html)
+        if updated else "",
+        review_first=bool(reasons_flagged),
     )
 
-    if follows:
+    html_content += _story_html(story)
+    if follows and not updated:
         html_content += _section_label("Companies you follow") + f"<p>{research_summary}</p>" + research_html
 
     digest = Digest(
@@ -1487,7 +1525,7 @@ async def build_and_persist_user_digest(
         period_start=period_start,
         period_end=period_end,
         content={
-            **research_counts,
+            **research_content,
             "html": html_content,
             "digest_mode": "events" if alert_events_data else "filing_updates" if updated else "quiet_week",
             "subject_line": subject,
@@ -1495,13 +1533,7 @@ async def build_and_persist_user_digest(
             "holdings_count": len(holdings),
             "stable_holdings_count": len(stable_holdings),
             "headline": headline,
-            "summary_points": _digest_summary_points(
-                events_data,
-                observations,
-                next_earnings,
-                open_loops=digest_open_loops,
-                investor_profile=investor_profile,
-            ),
+            "summary_points": summary_points,
             "missing_theses_count": len(missing_theses),
             "stale_theses_count": len(stale_theses),
             "open_loops_count": len(open_loops),

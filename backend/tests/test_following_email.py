@@ -10,6 +10,7 @@ from app.models.holding import Holding
 from app.models.research_follow import ResearchFollow
 from app.services import following_email as email, research_follows as follows
 from app.services.digest_schedule import next_run
+from app.services.digest_story import pick_digest_story, story_candidates
 
 
 def test_sunday_digest_boundary():
@@ -110,6 +111,7 @@ def digest_send(monkeypatch, job_session_factory):
 
 
 async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client, auth_headers):
+    test_user.preferences = {"story_topics": ["Technology"]}
     db.add(follow(test_user))
     await db.commit()
     result = await client.post("/api/digests/generate", headers=auth_headers)
@@ -117,9 +119,11 @@ async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client
     preview = result.json()
     assert preview["status"] == "ready" and preview["content"]["digest_mode"] == "following"
     assert "12.00%" in preview["content"]["html"]
+    assert preview["content"]["story"]["reason"] == "You chose technology"
+    assert preview["content"]["html"].index("/stories/") < preview["content"]["html"].index("12.00%")
     await builder.run_digest_builder()
     digest_send.assert_not_awaited()
-    test_user.preferences = {"following_digest": True}
+    test_user.preferences = {"following_digest": True, "story_topics": ["Technology"]}
     await db.commit()
     await builder.build_first_digest_for_user(test_user.id)
     digest_send.assert_not_awaited()
@@ -127,13 +131,14 @@ async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client
     await builder.run_digest_builder()
     digest_send.assert_awaited_once()
     assert "company=TEST" in digest_send.await_args.kwargs["html_content"]
+    assert preview["content"]["html"] in digest_send.await_args.kwargs["html_content"]
     await db.refresh(test_user)
     assert "consecutive_quiet_weeks" not in test_user.preferences
 
 
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_portfolio_uses_one_digest(db, test_user, digest_send, enabled):
-    test_user.preferences = {"following_digest": enabled}
+    test_user.preferences = {"following_digest": enabled, "story_topics": ["Payments"]}
     db.add_all([follow(test_user, current=figure(14)), Holding(
         user_id=test_user.id, ticker="MSFT", name="Microsoft", quantity=5,
         average_cost_basis=200, current_value=1000,
@@ -146,3 +151,62 @@ async def test_portfolio_uses_one_digest(db, test_user, digest_send, enabled):
     assert content["following_updated_count"] == int(enabled)
     assert ("company=TEST" in content["html"]) == enabled
     assert ("company=TEST" in digest_send.await_args.kwargs["html_content"]) == enabled
+    assert content["html"].count("/stories/") == int(enabled)
+    assert content["html"] in digest_send.await_args.kwargs["html_content"]
+    if enabled:
+        assert content["story"]["reason"] == "You chose payments"
+        assert content["headline"] == "Unread filing updates: TEST"
+        assert "12.00% → 14.00%" in content["summary_points"][0]
+        assert content["html"].index("company=TEST") < content["html"].index("Your portfolio")
+    else:
+        assert content["story"] is None
+
+
+async def test_briefing_highlights_unread_without_changing_review_state(db, test_user, digest_send):
+    test_user.preferences = {"following_digest": True}
+    changed = follow(test_user, "NVDA", figure(14))
+    gap = follow(test_user, "GAP")
+    gap.latest = [None]
+    db.add_all([follow(test_user, "AAA"), changed, gap])
+    await db.commit()
+    await builder.run_digest_builder()
+    content = (await db.scalars(select(Digest))).one().content
+    assert content["subject_line"] == "Unread filing updates: NVDA"
+    assert content["following_updated_count"] == 1
+    assert content["story"]["reason"] == "Cloud computing · You follow Nvidia"
+    html = content["html"]
+    assert html.index("company=NVDA") < html.index("No comparable figure") < html.index("/stories/")
+    assert "company=AAA" not in html and "1 other company" in html
+    assert "Revised" in html and "&lt;script&gt;" in html and "<script>" not in html
+    await db.refresh(changed)
+    assert changed.notified is None and changed.reviewed == [figure()]
+    digest_send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("prefs", [{"email_enabled": False}, {"digest_frequency": "none"}])
+async def test_story_interest_cannot_bypass_delivery_settings(db, test_user, digest_send, prefs):
+    test_user.preferences = {"story_topics": ["Technology"], "following_digest": True, **prefs}
+    db.add(follow(test_user))
+    await db.commit()
+    await builder.run_digest_builder()
+    digest_send.assert_not_awaited()
+
+
+async def test_picker_uses_monday_utc_and_skips_last_delivery_only(db, test_user):
+    now = datetime(2026, 12, 20, 23, 59, tzinfo=timezone.utc)
+    rows = [follow(test_user, "MA")]
+    picks = list(story_candidates(rows, ["Technology"], now))
+    assert [p["slug"] for p in picks[:2]] == ["apple-services", "how-nvidia-grew"]
+    assert picks[2]["reason"] == "Transaction fees · You follow Mastercard"
+    assert picks[3]["reason"] == "Card payments · You follow Mastercard"
+    assert picks[-1]["reason"] == "You track operating margin at MA"
+    assert next(story_candidates(rows, ["Technology"], now + timedelta(minutes=1))) == picks[1]
+    for status, days, pick in [("sent", 14, picks[0]), ("ready", 2, picks[1]), ("failed", 1, picks[1])]:
+        db.add(Digest(user_id=test_user.id, status=status, period_start=now - timedelta(days=days+7),
+                      period_end=now - timedelta(days=days), content={"story": pick}))
+    await db.commit()
+    assert await pick_digest_story(db, test_user.id, rows, ["Technology"], now) == picks[1]
+    assert await pick_digest_story(db, test_user.id, [], ["Technology"], now) is None
+    unknown = follow(test_user)
+    unknown.questions = [{"key": "deposits"}]
+    assert not list(story_candidates([unknown], [], now))

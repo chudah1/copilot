@@ -52,3 +52,6 @@ markers = [
 [tool.setuptools.packages.find]
 include = ["app*"]
 exclude = ["alembic*"]
+
+[tool.setuptools.package-data]
+"app.services" = ["digest_stories.json"]

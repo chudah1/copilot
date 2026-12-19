@@ -215,11 +215,25 @@ The prompts compare business figures, not stock returns or investment skill.
   Costco/Netflix and McDonald’s/Starbucks. Historical comparisons omit current
   descriptions and pair suggestions.
 
+### Phase 9: weekly briefing
+
+- Use the existing digest schedule and the opt-in for Following. Include
+  followed companies without requiring a portfolio. If the reader owns
+  shares, send one combined digest. Choosing topics never enables email.
+- Lead with unread filing comparisons, except when a position needs review.
+  Compare against the last figures the reader reviewed, not the last email.
+  Keep the reporting dates, source links and gaps in coverage visible.
+- Include at most one related business story. Use the same topic, company
+  and metric connections as Research, skipping the last emailed pick. Omit
+  the story when nothing fits. Previewing saves a copy without sending it
+  or marking any figures as reviewed.
+- When stories or connections change, run `node scripts/digest-stories.mts`
+  from `frontend` and commit the generated index with the editorial changes.
+  The frontend test checks that the separately deployed worker has the same
+  titles, links and connections. No model or market data call is needed.
+
 ### Next experiments
 
-9. **Weekly briefing.** Use the existing digest and email preferences. Lead
-   with changes at followed companies and include one related story. Don't
-   send a second email or subscribe someone because they chose a topic.
 10. **Decision journal.** Connect real decisions to later evidence across
     positions. Keep practice history separate from real decisions.
 

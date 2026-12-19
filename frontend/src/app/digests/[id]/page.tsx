@@ -151,15 +151,18 @@ export default function DigestDetailPage() {
 
   if (digest.content.digest_mode === "following") {
     return <AppShell>
-      <main className="mx-auto max-w-3xl space-y-5 py-6">
+      <main className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-8">
         <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
         <h1 className="type-title text-4xl">Companies you follow</h1>
         <p className="text-sm text-muted-foreground">
           {formatDate(digest.period_end)} · {digest.content.following_count} followed · {digest.sent_at ? "Emailed" : "Saved in your archive"}
         </p>
-        <div className="product-panel break-words p-5 sm:p-8 [&_a]:underline [&_h2]:mb-4 [&_h2]:text-xl"
+        <div className="product-panel break-words p-5 leading-relaxed sm:p-8 [&_a]:underline [&_a]:underline-offset-4 [&_h2]:mb-4 [&_h2]:text-xl"
           dangerouslySetInnerHTML={{ __html: digest.content.html ?? "" }} />
-        <Link href="/research" className="inline-block text-primary underline underline-offset-4">Open Following</Link>
+        <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
+          <Link href="/research">Open Following</Link>
+          <Link href="/settings#following-emails">Choose email updates</Link>
+        </div>
       </main>
     </AppShell>;
   }
@@ -190,14 +193,14 @@ export default function DigestDetailPage() {
                 <span className={`ui-label ${digestStatusTone(digest)}`}>
                   ● {digestStatusLabel(digest)}
                 </span>
-                {digest.content.digest_mode && (
+                {digest.content.digest_mode && !digest.content.following_count && (
                   <span className="ui-label text-muted-foreground">
                     {digest.content.digest_mode.replace("_", " ")}
                   </span>
                 )}
-                <span className="text-xs text-muted-foreground/60">
-                  {digest.content.events_count || 0} events · {digest.content.holdings_count || 0} holdings
-                </span>
+                {!!digest.content.following_count && (
+                  <span className="text-sm text-muted-foreground">{digest.content.following_count} followed</span>
+                )}
               </div>
 
               <h1 className="type-title text-[2.25rem] leading-tight text-foreground">
@@ -207,6 +210,11 @@ export default function DigestDetailPage() {
                 )}
               </h1>
 
+              {!!digest.content.following_updated_count && digest.content.html && (
+                <a className="inline-block text-sm text-primary underline underline-offset-4" href="#digest-body">
+                  See filing updates ({digest.content.following_updated_count})
+                </a>
+              )}
               <p className="ui-label text-muted-foreground">
                 {digest.sent_at ? `Emailed ${formatDate(digest.sent_at)}` : "Saved in your archive"}
                 {" · "}Review window {formatDate(digest.period_start)} — {formatDate(digest.period_end)}
@@ -219,7 +227,7 @@ export default function DigestDetailPage() {
                     Coverage
                   </p>
                   <p className="mt-2 type-figure text-xl leading-tight text-foreground">
-                    {digest.content.holdings_count || 0} holdings tracked
+                    {digest.content.holdings_count || 0} {digest.content.holdings_count === 1 ? "holding" : "holdings"} tracked
                   </p>
                 </div>
                 <div className="product-panel border border-border/60 bg-background/72 p-4">
@@ -227,7 +235,7 @@ export default function DigestDetailPage() {
                     Activity
                   </p>
                   <p className="mt-2 type-figure text-xl leading-tight text-foreground">
-                    {digest.content.events_count || 0} events covered
+                    {digest.content.events_count || 0} {digest.content.events_count === 1 ? "event" : "events"} covered
                   </p>
                 </div>
               </div>
@@ -378,7 +386,7 @@ export default function DigestDetailPage() {
               </div>
             )}
 
-            <div className="product-panel p-6 sm:p-7">
+            <div id="digest-body" className="product-panel scroll-mt-28 break-words p-6 sm:p-7">
               {digest.content.html ? (
                 <div
                   className="prose prose-sm max-w-none prose-headings:font-display digest-body prose-headings:font-medium prose-a:text-primary prose-p:text-foreground/80 prose-li:text-foreground/80 prose-strong:text-foreground/90"
@@ -402,17 +410,9 @@ export default function DigestDetailPage() {
                 This digest reflects the evidence and decision state captured across that period.
               </p>
             </div>
-            <div className="product-panel p-5">
-              <p className="ui-label text-muted-foreground">
-                Read this as
-              </p>
-              <p className="mt-2 font-sans font-medium text-base leading-snug text-foreground">
-                A portfolio decision memo.
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">
-                The point is not market narration. It is what changed, what stayed intact, and what deserves your next read.
-              </p>
-            </div>
+            <Link href="/settings#following-emails" className="inline-block text-sm text-primary underline underline-offset-4">
+              Choose email updates
+            </Link>
           </aside>
         </div>
       </div>

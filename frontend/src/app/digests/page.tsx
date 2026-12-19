@@ -140,7 +140,7 @@ export default function DigestsPage() {
               {copy.title}
             </h1>
             <p className="font-sans text-sm text-muted-foreground mt-2 max-w-xl leading-relaxed">
-              {followingCount ? "Filing updates for companies you follow and any positions you own." : copy.subtitle}
+              {followingCount ? "Filing updates, related stories and any positions you own." : copy.subtitle}
             </p>
             </div>
             <button
@@ -148,7 +148,7 @@ export default function DigestsPage() {
               disabled={generating}
               className="rounded-md bg-primary px-5 py-3 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50"
             >
-              {generating ? "Building…" : "Generate"}
+              {generating ? "Preparing…" : "Preview digest"}
             </button>
           </div>
 
@@ -178,7 +178,7 @@ export default function DigestsPage() {
           <div className="product-panel space-y-4 p-6 sm:p-8">
             <h2 className="type-title text-3xl">Your first digest</h2>
             <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
-              Follow a company or add a position, then choose Generate to see your first digest here. Generating a digest won’t send an email.
+              Follow a company or add a position, then preview your first digest. We’ll save it here without sending an email.
             </p>
             <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
               <Link href="/research">Find a company</Link>
@@ -211,7 +211,7 @@ export default function DigestsPage() {
 
                   <div className="flex flex-wrap items-center gap-3 pt-1 text-sm text-muted-foreground">
                     {!!d.content.following_count && <span>{d.content.following_count} followed · {d.content.following_updated_count ?? 0} with updates</span>}
-                    {!!d.content.holdings_count && <span>{d.content.events_count || 0} events · {d.content.holdings_count} holdings</span>}
+                    {!!d.content.holdings_count && <span>{d.content.events_count || 0} {d.content.events_count === 1 ? "event" : "events"} · {d.content.holdings_count} {d.content.holdings_count === 1 ? "holding" : "holdings"}</span>}
                     {!!d.content.stale_theses_count && (
                       <>
                         <span className="text-border/60">·</span>

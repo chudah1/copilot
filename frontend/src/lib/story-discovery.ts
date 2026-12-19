@@ -14,7 +14,7 @@ type PickReason = { story: BusinessStory; reason: string };
 // Editorial connections between particular stories, including across topics.
 // These explain what to compare, not whether the companies are competitors.
 type Ticker = BusinessStory["ticker"];
-const connections: [Ticker, Ticker, string][] = [
+export const connections: [Ticker, Ticker, string][] = [
   ["NVDA", "AMZN", "Cloud computing"],
   ["NFLX", "SPOT", "Streaming subscriptions"],
   ["COST", "NFLX", "Recurring fees"],

@@ -92,7 +92,7 @@ function TopicEditor({ selected, save, account, loading, failed, retry }: {
               setDraft(e.target.checked ? [...draft, topic] : draft.filter(t => t !== topic))} />
             {topic}
           </label>)}</div>
-          <p>{account ? "Saved to your account. Companies you follow also shape this list." : "Saved in this browser only. Uncheck all topics to reset the list."}</p>
+          <p>{account ? "These choices also help pick a story for your Following digest. They won’t turn on emails." : "Saved in this browser only. Uncheck all topics to reset the list."}</p>
           <div>
             <button type="submit">{busy ? "Saving…" : "Save interests"}</button>
             <button type="button" onClick={close}>Cancel</button>
