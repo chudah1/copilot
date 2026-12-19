@@ -78,6 +78,18 @@
 .log div { flex: 1 1 260px; padding-left: 16px; border-left: 2px solid #8b9d84; overflow-wrap: anywhere; }
 .log strong { display: block; font-weight: 500; margin: 4px 0; }
 .log p { font-size: 16px; line-height: 1.55; white-space: pre-wrap; }
+.reflection { margin: 0 0 20px; }
+.reflection > p, .journal details > p { font-size: 17px; line-height: 1.55; }
+.reflection div, .reflection span { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
+.reflection span { font-size: 14px; color: var(--muted); gap: 6px; margin: 8px 0; }
+.journal { margin-top: 44px; }
+.journal .fine { margin: 10px 0 18px; }
+.journal details { border-block-start: 1px solid var(--line); }
+.journal summary { padding: 18px 0; color: var(--pine); overflow-wrap: anywhere; }
+.journal summary strong { font-weight: 550; margin-right: 16px; }
+.journal summary span { color: var(--muted); white-space: nowrap; font-size: 14px; }
+.journal .log p + p { margin-top: 12px; }
+.journal details > button { font-size: 14px; color: var(--muted); margin-bottom: 10px; }
 .sources { border-top: 1px solid var(--line); padding-top: 10px; }
 .finish { margin-top: 32px; --paper: #faf7ef; }
 .finish > div { padding: 24px 0; }

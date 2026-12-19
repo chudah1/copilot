@@ -102,8 +102,8 @@ The existing valuation module handles position values and FX, not business valua
   same mystery each week. The five curated cases rotate Mondays at 00:00 UTC.
   Only the public clues and opaque IDs are used for the client-side rotation.
   Shared `/time-machine?case=…` links always open that case at the first report.
-- After a mystery reveal, this browser remembers only the completed weekly
-  edition, not decisions or notes. The edition expires at the next rotation.
+- By default, after a mystery reveal this browser remembers only the completed
+  weekly edition, not decisions or notes. The edition expires at the next rotation.
   The homepage uses the existing Following feed for signed-in shortcuts;
   this does not mark anything read, change preferences or send email.
 - Search or open `/time-machine?company=NVDA`. The five curated mystery
@@ -125,6 +125,15 @@ The existing valuation module handles position values and FX, not business valua
   strictly after the opening and final filings. No same-day prices,
   raw-price fallback or extrapolation across gaps longer than a week.
   Symbol matching cannot guarantee historical listing continuity.
+
+### Practice history
+
+After a reveal, players can explicitly save both calls, their notes and
+three filing snapshots in this browser. All cases shows these independently
+of sign-in. Anyone sharing the browser can view or remove them. A replay
+never overwrites the first save for the same ticker and opening filing.
+Practice calls stay out of shared links, portfolio decisions and account data.
+The prompts compare business figures, not stock returns or investment skill.
 
 ## Phase 4 research to written case
 

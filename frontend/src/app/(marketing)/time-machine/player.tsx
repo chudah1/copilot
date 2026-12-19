@@ -8,14 +8,14 @@ import { api, fetcher } from "@/lib/api";
 import { StressTestSearch } from "@/app/_mkt/stress-test-search";
 import type { Round, Listing } from "@/lib/time-machine";
 import { challengeInvite, challengePath } from "@/lib/time-machine-challenge";
+import { choices, practiceEntry, type Call } from "@/lib/practice-journal";
+import { PracticeJournal, SaveCalls } from "./practice-journal";
 import { metricValue } from "@/lib/research-intent";
 import { FollowStory } from "@/components/stories/story-actions";
 import { ArchiveClock } from "@/components/stories/archive-clock";
 import { completeWeeklyChallenge, useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
 import styles from "./time-machine.module.css";
 
-const choices = ["Invest", "Keep watching", "Pass"];
-type Call = { choice: string; note: string; report: Round };
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 const money = (millions: number) => metricValue({ unit: "USD", key: "revenue", value: millions * 1e6 });
 const replayPath = (ticker: string, step: Round["step"] | "return", start?: string) => {
@@ -115,7 +115,7 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || opening.isLoading;
   const [error, setError] = useState("");
-  const [choice, setChoice] = useState("");
+  const [choice, setChoice] = useState<Call["choice"] | "">("");
   const [note, setNote] = useState("");
   const top = useRef<HTMLElement>(null);
   const moved = useRef(false);
@@ -160,7 +160,8 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         if (step === "final" && mystery) completeWeeklyChallenge(next.id);
         if (step === "opening" && playedAll) setSeen([]);
       }
-      setCalls(step === "opening" ? [] : [...calls, { choice, note: note.trim(), report: report! }]);
+      if (step === "opening") setCalls([]);
+      else if (choice && report) setCalls([...calls, { choice, note: note.trim(), report }]);
       setCurrent(next);
       setList(undefined);
       resetInput();
@@ -212,7 +213,8 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         {list.map(item => <button key={item.ticker} disabled={busy} onClick={() => deal("opening", item.ticker)}>
           <span>{item.year}</span>{item.company}<ArrowRight size={20} />
         </button>)}
-      </section> : <p className={styles.fine}>For companies with comparable US annual filings. No account needed. Your notes stay on this page.</p>}
+      </section> : <p className={styles.fine}>For companies with comparable US annual filings. No account needed. Notes disappear when you leave unless you save them in this browser.</p>}
+      <PracticeJournal />
     </> : <>
       <div className={styles.bar}>
         <button disabled={busy} onClick={() => {
@@ -242,6 +244,7 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
       </article>
       {calls.length > 0 && <CallLog calls={calls} />}
       {isFinal ? <>
+        <SaveCalls entry={practiceEntry(calls, report)} />
         <div className={styles.sources}>
           <span>Annual filings</span>
           {report.sources.map(source => <a key={source.filed} href={source.url} target="_blank" rel="noreferrer">{day(source.filed)} <ArrowUpRight size={14} /></a>)}
