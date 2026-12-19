@@ -21,13 +21,13 @@ function PenKeepMark() {
   );
 }
 
-export function renderSocialCard(story?: { company: string; title: string; intro: string }) {
+export function renderSocialCard(story?: { company: string; title: string; intro: string; compare?: { company: string } }) {
   return renderCard({
     section: story ? "Business stories" : "Company research",
-    heading: story?.company ?? "Understand the business",
+    heading: story?.compare ? "Card payments" : story?.company ?? "Understand the business",
     title: story?.title ?? "behind the stock.",
     intro: story?.intro ?? "See how a company makes money, follow its results and check whether your reasons for investing still hold.",
-    footer: story ? "2025 annual report" : "Private · read-only tracking · not financial advice",
+    footer: story ? (story.compare ? "2025 annual reports" : "2025 annual report") : "Private · read-only tracking · not financial advice",
   });
 }
 

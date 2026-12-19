@@ -2,6 +2,53 @@ import type { BusinessStory } from "@/lib/business-stories";
 
 // Small spot illustrations, drawn in the same ink and paper palette as the site.
 const covers = {
+  SPOT: { paper: "#c9dfce", ink: "#20573e", drawing: <>
+    <path d="M86 108V91a74 74 0 0 1 148 0v17M96 93a64 64 0 0 1 128 0" />
+    <path d="M93 100q-21 0-21 21t21 21m134-42q21 0 21 21t-21 21"/>
+    {[92,207].map(x => <g key={x} transform={`rotate(${x===92?-12:12} ${x+10} 120)`}>
+      <rect x={x} y="87" width="21" height="68" rx="9" fill="var(--ink)" />
+      <path d={`M${x+7} 96v47`} stroke="var(--paper)" />
+    </g>)}
+    <path d="M130 120v-8m10 18v-28m10 36V93m10 35v-24m10 44V83m10 49v-32m10 22v-12" strokeWidth="4"/>
+  </> },
+  NVDA: { paper: "#dbe2ba", ink: "#435426", drawing: <>
+    <g transform="translate(160 94) rotate(45) scale(.87)">
+      {[0,90,180,270].map(angle => <g key={angle} transform={`rotate(${angle})`}>
+        {[-40,-20,0,20,40].map(x => <path key={x} d={`M${x} 54v18l${x/4} 10v13`} />)}
+      </g>)}
+      <rect x="-58" y="-58" width="116" height="116" rx="7" fill="var(--ink)"/>
+      <rect x="-44" y="-44" width="88" height="88" rx="4" />
+      <path d="M-26-26h52v52h-52zM-26-10h52M-26 10h52M-10-26v52M10-26v52"/>
+    </g>
+  </> },
+  AMZN: { paper: "#d3e1ec", ink: "#274f6c", drawing: <>
+    <path d="M82 97a29 29 0 0 1 8-57 42 42 0 0 1 80 2 28 28 0 0 1 42 21 20 20 0 0 1 5 40" />
+    {[69,102,135].map(y => <g key={y} transform={`translate(109 ${y})`}>
+      <rect width="137" height="29" rx="4" fill="var(--ink)" />
+      <path d="M14 9v11m7-11v11m7-11v11m7-11v11" stroke="var(--paper)"/>
+      <circle cx="119" cy="14" r="5" />
+    </g>)}
+    <path d="M44 164h225M61 116l32-14 35 14v48H61zM61 116h67m-35-14v14m-6 0v19l6-5 7 5v-19" />
+  </> },
+  SBUX: { paper: "#e6d7bf", ink: "#62452b", drawing: <>
+    <g transform="rotate(-15 123 88)">
+      <rect x="46" y="43" width="153" height="94" rx="9" />
+      <path d="M76 43v94m-12-94v94M46 77h153V65H46z" fill="var(--ink)" />
+      <path d="M70 70q-6-42-21-30T70 70q17-43 31-25T70 70" />
+    </g>
+    <path d="M152 53h95l-13 110h-69zM148 54l6-14h91l6 14zM153 82h92l-6 53h-80z" fill="var(--ink)" />
+    <ellipse cx="199" cy="108" rx="12" ry="19" transform="rotate(32 199 108)" />
+    <path d="M210 92q-16 9-11 16t-11 16M54 164h218" />
+  </> },
+  V: { paper: "#ded8eb", ink: "#4a3865", drawing: <>
+    <g transform="rotate(-12 138 105)">
+      <rect x="48" y="55" width="170" height="106" rx="10"/>
+      <path d="M48 77h170v14H48z" fill="var(--ink)" />
+      <rect x="64" y="106" width="32" height="23" rx="5" />
+      <path d="M80 106v23m-16-12h32m-32 26h31m8 0h31m8 0h31" />
+    </g>
+    <path d="M233 52q14 12 4 27m5-38q25 19 9 44m-1-54q36 24 14 61" strokeWidth="4" />
+  </> },
   MCD: { paper: "#f1d9ab", ink: "#873f29", drawing: <>
     <path d="M87 156V91h146v65M105 156v-45h27v45m18-44h65v28h-65z" />
     <path fill="var(--ink)" d="M78 91l19-38h126l19 38z" />

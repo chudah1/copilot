@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getStory, stories, storyQuestion, type StoryReport } from "../src/lib/business-stories.ts";
+import { getStory, relatedStories, stories, storyMatches, storyQuestion, topics, type StoryReport } from "../src/lib/business-stories.ts";
+
+test("story discovery supports ticker, topic, company and plain-language search", () => {
+  const results = (query: string) => stories.filter(story => storyMatches(story, query)).map(item => item.ticker);
+  for (const story of stories) {
+    assert.deepEqual(results(story.ticker.toLowerCase()), [story.ticker]);
+    assert.ok(results(story.company).includes(story.ticker));
+    assert.ok(results(story.topic).includes(story.ticker));
+  }
+  assert.deepEqual(results("  Mcdonald's  "), ["MCD"]);
+  assert.deepEqual(results("MA"), ["V"]);
+  assert.deepEqual(results("Mastercard"), ["V"]);
+  assert.deepEqual(results("gift card"), ["SBUX"]);
+  assert.deepEqual(results("How does Nvidia make money?"), ["NVDA"]);
+  assert.deepEqual(results("AWS"), ["AMZN"]);
+  assert.deepEqual(results("no matches here"), []);
+});
+
+test("stories have unique routes and relevant next reads", () => {
+  assert.equal(new Set(stories.map(item => item.slug)).size, stories.length);
+  assert.deepEqual(new Set(stories.map(item => item.topic)), new Set(topics));
+  for (const story of stories) {
+    const next = relatedStories(story);
+    assert.ok(next.length && next.every(item => item.slug !== story.slug && item.topic === story.topic));
+    if (story.compare) assert.match(story.compare.source, /^https:\/\/www\.sec\.gov\/Archives\//);
+  }
+});
 
 test("story links, answers, charts and filing sources match the catalogue", () => {
   for (const story of stories) {

@@ -3,13 +3,13 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Link2 } from "lucide-react";
+import { ArrowRight, Check, Link2 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { prepareFollow } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { startResearch } from "@/lib/research-timing";
-import { useFollowing } from "@/components/research/following";
+import { useFollowing } from "@/components/research/use-following";
 import { storyQuestion, type BusinessStory, type StoryReport, type WatchTarget } from "@/lib/business-stories";
 import styles from "./stories.module.css";
 
@@ -37,7 +37,10 @@ export function Guess({ story, children }: { story: BusinessStory; children: Rea
       <legend>{story.guess}</legend>
       <div>
         {story.choices.map((option, i) =>
-          <button key={option} aria-pressed={choice === i} onClick={() => choose(i)}>{option}</button>)}
+          <button key={option} aria-pressed={choice === i} data-correct={choice !== null && story.answer === i}
+            onClick={() => choose(i)}>
+            {choice !== null && story.answer === i && <Check aria-hidden size={15} />}{option}
+          </button>)}
       </div>
     </fieldset>
     <details open={choice !== null} onToggle={event => {
@@ -53,7 +56,7 @@ export function Guess({ story, children }: { story: BusinessStory; children: Rea
   </section>;
 }
 
-export function FollowStory({ story }: { story: WatchTarget }) {
+export function FollowStory({ story, compare }: { story: WatchTarget; compare?: BusinessStory["compare"] }) {
   const { isAuthenticated, isLoading } = useAuth();
   const { data } = useFollowing();
   const router = useRouter();
@@ -93,6 +96,7 @@ export function FollowStory({ story }: { story: WatchTarget }) {
           {busy ? "Checking filings…" : "Follow " + story.watch.label.toLowerCase()} <ArrowRight size={16} />
         </button>}
       <Link href={report} onClick={startResearch}>Research {story.company} <ArrowRight size={16} /></Link>
+      {compare && <Link href={"/research/" + compare.ticker} onClick={startResearch}>Research {compare.company} <ArrowRight size={16} /></Link>}
     </div>
     {error && <p role="alert">{error}</p>}
   </section>;

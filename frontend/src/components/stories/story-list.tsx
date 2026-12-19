@@ -11,7 +11,7 @@ export function StoryList({ items = stories }: { items?: BusinessStory[] }) {
     {items.map(story => <li key={story.slug}>
       <Link href={"/stories/" + story.slug} className={styles.tile}>
         <StoryArt ticker={story.ticker} />
-        <span className={styles.label}>{story.company} <ArrowRight size={17} /></span>
+        <span className={styles.label}>{story.compare ? story.company + " & " + story.compare.company : story.company} <ArrowRight size={17} /></span>
         <span className={styles.title}>{story.title}</span>
       </Link>
     </li>)}

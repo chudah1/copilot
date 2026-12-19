@@ -8,7 +8,7 @@ export function StoryChart({ chart }: Pick<BusinessStory, "chart">) {
     {chart.values.map(([name, amount]) => <div key={name}>
       <span>{name}</span>
       <div><div style={{ width: amount / max * 100 + "%" }} /></div>
-      <strong>{chart.unit === "%" ? amount + "%" : "$" + amount.toFixed(2) + "bn"}</strong>
+      <strong>{chart.unit === "%" ? amount + "%" : "$" + amount.toFixed(chart.unit === "m" ? 1 : 2) + chart.unit}</strong>
     </div>)}
   </figure>;
 }
