@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.services.activation import after_save
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
@@ -117,6 +118,7 @@ async def _load_user_thesis(
 
 @router.post("", response_model=ThesisResponse, status_code=status.HTTP_201_CREATED)
 async def create_thesis(
+    request: Request,
     body: CreateThesisRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
@@ -171,6 +173,8 @@ async def create_thesis(
     from app.services.onboarding import mark_reason_written
     await mark_reason_written(db, current_user.id)
     await db.commit()
+    if thesis.status == "active" and thesis.why_own_it.strip():
+        after_save(request, background_tasks, db, "reason_saved")
     await db.refresh(thesis)
 
     # Give the user a real first pulse now that the position has a monitorable
@@ -418,6 +422,7 @@ async def get_thesis(
 
 @router.put("/{thesis_id}", response_model=ThesisResponse)
 async def update_thesis(
+    request: Request,
     thesis_id: uuid.UUID,
     body: UpdateThesisRequest,
     background_tasks: BackgroundTasks,
@@ -434,6 +439,7 @@ async def update_thesis(
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
 
+    was_draft = thesis.status == "draft"
     changed_fields: dict[str, str] = {}
     reason_text_changed = False
     case_text_changed = False
@@ -508,6 +514,8 @@ async def update_thesis(
             session_factory = async_sessionmaker(bind, class_=AsyncSession, expire_on_commit=False)
 
     await db.commit()
+    if was_draft and thesis.status == "active" and thesis.why_own_it.strip():
+        after_save(request, background_tasks, db, "reason_saved")
     await db.refresh(thesis)
     if session_factory is not None:
         background_tasks.add_task(

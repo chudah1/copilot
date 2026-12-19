@@ -7,6 +7,7 @@ import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { rankMatches, type TickerResult } from "@/lib/ticker-matches";
 import { startResearch } from "@/lib/research-timing";
+import { recordVisit } from "@/lib/activation";
 import styles from "./home.module.css";
 
 const examples = [
@@ -68,7 +69,10 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
     setOpen(Boolean(term));
     setStatus(term ? "loading" : "idle");
     if (!term) return;
-    if (!onSelect) startResearch();
+    if (!onSelect) {
+      startResearch();
+      recordVisit("research_started");
+    }
     timer.current = setTimeout(async () => {
       try {
         const results = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(term)}`);

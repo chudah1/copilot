@@ -1,8 +1,10 @@
 import { getApiBaseUrl } from "./api-base";
+import { getChoice, measurementEnabled } from "./activation";
 
 const key = "penkeep:research-start";
 
 export function startResearch() {
+  if (measurementEnabled && getChoice() !== "allow") return;
   try {
     const start = Number(sessionStorage.getItem(key));
     if (!start || Date.now() - start > 3_600_000) {
@@ -14,6 +16,7 @@ export function startResearch() {
 }
 
 export function recordMilestone(stage: "report" | "following") {
+  if (measurementEnabled && getChoice() !== "allow") return;
   try {
     const start = Number(sessionStorage.getItem(key));
     const elapsed_ms = Date.now() - start;

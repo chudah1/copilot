@@ -17,6 +17,7 @@ from app.jobs.edgar_watch import run_edgar_watch
 from app.jobs.monitoring_soak_report import run_monitoring_soak_report
 from app.services.decision_resolution import run_decision_resolution
 from app.services.research_follows import refresh_follows
+from app.services.activation import purge_activations
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ def _on_job_missed(event):
 
 
 def setup_scheduler():
+    scheduler.add_job(purge_activations, "cron", hour=3, minute=0, timezone="UTC", id="purge_activations")
     scheduler.add_job(run_portfolio_sync, "interval", hours=4, id="portfolio_sync")
     scheduler.add_job(run_monitoring, "cron", hour=6, minute=0, id="monitoring_run")
     scheduler.add_job(refresh_follows, "cron", hour=6, minute=30, id="research_follows", max_instances=1)

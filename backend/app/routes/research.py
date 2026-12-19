@@ -3,7 +3,8 @@ import logging
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.research_follow import ResearchFollow
 from app.models.user import User
+from app.services.activation import BrowserStage, after_save, record, visitor_from
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
 from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
@@ -28,6 +30,18 @@ router = APIRouter(prefix="/api/research", tags=["research"])
 logger = logging.getLogger(__name__)
 
 
+class BrowserMilestone(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stage: BrowserStage
+
+
+@router.post("/activation", status_code=204)
+@limiter.limit("20/minute")
+async def activation(request: Request, body: BrowserMilestone, db: AsyncSession = Depends(get_db)):
+    if visitor := visitor_from(request):
+        await record(db, visitor, body.stage, datetime.now(timezone.utc))
+
+
 @router.post("/timing", status_code=204)
 @limiter.limit("20/minute")
 async def research_timing(request: Request, body: ResearchTiming):
@@ -43,7 +57,7 @@ async def following(user: User = Depends(get_current_user), db: AsyncSession = D
 
 @router.post("/following", response_model=FollowResponse)
 @limiter.limit("20/minute")
-async def follow(request: Request, body: FollowRequest, user: User = Depends(get_current_user),
+async def follow(request: Request, body: FollowRequest, background_tasks: BackgroundTasks, user: User = Depends(get_current_user),
                  db: AsyncSession = Depends(get_db)):
     key = (user.id, body.ticker)
     existing = await db.get(ResearchFollow, key)
@@ -59,6 +73,7 @@ async def follow(request: Request, body: FollowRequest, user: User = Depends(get
         if existing:
             return existing
         raise
+    after_save(request, background_tasks, db, "followed")
     await db.refresh(row)
     return row
 

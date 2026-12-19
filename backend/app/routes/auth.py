@@ -4,7 +4,7 @@ from asyncio import to_thread
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.services.activation import after_save
 from app.models.user import GoogleIdentity, User
 from app.schemas.auth import GoogleLogin
 from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse, RefreshRequest, ForgotPasswordRequest, ResetPasswordRequest
@@ -89,7 +90,8 @@ def _set_auth_cookies(
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("3/minute")
-async def register(request: Request, body: RegisterRequest, response: Response, db: AsyncSession = Depends(get_db)):
+async def register(request: Request, body: RegisterRequest, response: Response, background_tasks: BackgroundTasks,
+                   db: AsyncSession = Depends(get_db)):
     if not settings.enable_public_registration:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -103,6 +105,7 @@ async def register(request: Request, body: RegisterRequest, response: Response, 
     user = User(email=body.email, password_hash=hash_password(body.password))
     db.add(user)
     await db.commit()
+    after_save(request, background_tasks, db, "signed_up")
     await db.refresh(user)
 
     access_token = create_access_token(str(user.id))
@@ -142,7 +145,8 @@ async def google_challenge(request: Request, response: Response):
 
 @router.post("/google", response_model=TokenResponse)
 @limiter.limit("10/minute")
-async def google_login(request: Request, response: Response, body: GoogleLogin, db: AsyncSession = Depends(get_db)):
+async def google_login(request: Request, response: Response, body: GoogleLogin, background_tasks: BackgroundTasks,
+                       db: AsyncSession = Depends(get_db)):
     if not settings.google_client_id:
         raise HTTPException(404, "Google sign-in is not configured.")
     nonce = request.cookies.get("google_nonce")
@@ -181,6 +185,8 @@ async def google_login(request: Request, response: Response, body: GoogleLogin, 
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "Account changed. Please sign in again.") from None
+    if not identity:
+        after_save(request, background_tasks, db, "signed_up")
     response.delete_cookie("google_nonce", path="/api/auth/google")
     tokens = TokenResponse(access_token=create_access_token(str(user.id)), refresh_token=create_refresh_token(str(user.id)))
     _set_auth_cookies(request, response, access_token=tokens.access_token, refresh_token=tokens.refresh_token)

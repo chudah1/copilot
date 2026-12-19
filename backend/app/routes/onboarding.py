@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.limiter import limiter
 from app.dependencies import get_current_user
+from app.services.activation import after_save
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.onboarding_draft import OnboardingDraft
@@ -331,6 +332,7 @@ async def wizard_complete(
 
 @router.post("/drafts/{draft_id}/review", status_code=status.HTTP_204_NO_CONTENT)
 async def review_draft(
+    request: Request,
     draft_id: uuid.UUID,
     body: DraftReviewRequest,
     background_tasks: BackgroundTasks,
@@ -363,9 +365,11 @@ async def review_draft(
     now = datetime.now(timezone.utc)
 
     kept_holding_id = None
+    activated = False
     if body.action == "keep":
         if thesis is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft thesis not found")
+        activated = thesis.status == "draft" and bool(thesis.why_own_it.strip())
         thesis.status = "active"
         thesis.updated_at = now
         kept_holding_id = thesis.holding_id
@@ -384,6 +388,8 @@ async def review_draft(
         state.drafts_reviewed_at = now
 
     await db.commit()
+    if activated:
+        after_save(request, background_tasks, db, "reason_saved")
 
     # A kept draft just became an active thesis — give it its first pulse so the
     # user sees it actually being monitored, not a silent "intact".
@@ -394,6 +400,7 @@ async def review_draft(
 
 @router.post("/synthesize", response_model=SynthesisResponse, status_code=status.HTTP_201_CREATED)
 async def synthesize_thesis(
+    request: Request,
     body: SynthesisRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
@@ -480,6 +487,8 @@ async def synthesize_thesis(
         state.wizard_completed_at = now
 
     await db.commit()
+    if thesis.why_own_it.strip():
+        after_save(request, background_tasks, db, "reason_saved")
 
     # The two-question onboarding path now creates the complete three-part case.
     # Run the same truthful first check as the regular thesis creation endpoint

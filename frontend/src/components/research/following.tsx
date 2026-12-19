@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { ResearchQuestions } from "./research-questions";
 import styles from "./following.module.css";
 import { recordMilestone } from "@/lib/research-timing";
+import { recordVisit } from "@/lib/activation";
 
 export { useFollowing };
 
@@ -196,6 +197,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
     try {
       if (!isAuthenticated) {
         const next = prepareFollow(ticker, selected, params.get("as_of") ?? "");
+        recordVisit("follow_auth");
         router.push((REGISTRATION_OPEN ? "/register?" : "/login?") + new URLSearchParams({ next }));
         return;
       }
@@ -206,7 +208,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
       setAlreadyFollowing(different);
       if (different) restoreQuestions(selected);
       await mutate(previous => [saved, ...(previous ?? []).filter(item => item.ticker !== ticker)], { revalidate: true });
-      recordMilestone("following");
+      if (!replace && !different) recordMilestone("following");
       document.getElementById("follow-company")?.scrollIntoView({ block: "nearest" });
       if (intent) {
         finishFollow();

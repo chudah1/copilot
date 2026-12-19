@@ -1,21 +1,23 @@
 import { getApiBaseUrl } from "./api-base";
+import { activationHeaders } from "./activation";
 import { getStoredAccessToken, getStoredRefreshToken, storeTokens, clearStoredTokens } from "./auth-tokens";
 
 class ApiClient {
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const apiUrl = getApiBaseUrl();
     const accessToken = getStoredAccessToken();
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      ...(options.headers as Record<string, string>),
-    };
-
-    let response = await fetch(`${apiUrl}${path}`, {
+    // Read the current usage preference on every attempt, including retries.
+    const send = (token: string | null) => fetch(`${apiUrl}${path}`, {
       ...options,
-      headers,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...activationHeaders(options.method, path),
+        ...(options.headers as Record<string, string>),
+      },
       credentials: "include",
     });
+    let response = await send(accessToken);
 
     if (response.status === 401) {
       // Auth endpoints never need a refresh — surface the real error directly.
@@ -30,15 +32,7 @@ class ApiClient {
       }
       const refreshed = await this.tryRefresh();
       if (refreshed) {
-        const retryAccessToken = getStoredAccessToken();
-        response = await fetch(`${apiUrl}${path}`, {
-          ...options,
-          headers: {
-            ...headers,
-            ...(retryAccessToken ? { Authorization: `Bearer ${retryAccessToken}` } : {}),
-          },
-          credentials: "include",
-        });
+        response = await send(getStoredAccessToken());
       } else {
         if (typeof window !== "undefined") {
           window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;

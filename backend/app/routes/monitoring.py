@@ -1,8 +1,9 @@
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -10,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.services.activation import activation_report
 from app.services.relevance import compute_relevance_metrics
 from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.holding import Holding
@@ -751,10 +753,27 @@ async def get_thesis_coverage_retrieval_compare(
     )
 
 
-@router.get("/relevance")
+def require_metrics_token(x_metrics_token: str | None = Header(default=None)):
+    if not settings.metrics_token:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if not secrets.compare_digest((x_metrics_token or "").encode(), settings.metrics_token.encode()):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")
+
+
+@router.get("/activation", dependencies=[Depends(require_metrics_token)])
+async def activation_metrics(
+    response: Response,
+    days: int = Query(30, ge=1, le=90),
+    db: AsyncSession = Depends(get_db),
+):
+    """Aggregate funnel for opted-in browsers first seen in the past N days."""
+    response.headers["Cache-Control"] = "no-store"
+    return await activation_report(db, days, datetime.now(timezone.utc))
+
+
+@router.get("/relevance", dependencies=[Depends(require_metrics_token)])
 async def relevance_metrics(
     days: int = Query(14, ge=1, le=90),
-    x_metrics_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Global signal-quality read: of the events users reviewed, what fraction did
@@ -764,19 +783,13 @@ async def relevance_metrics(
     This is an ops endpoint, not user-facing — it deliberately uses a shared token
     rather than JWT so it can be curled while watching the first users go live.
     """
-    if not settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if x_metrics_token != settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")
-
     metrics = await compute_relevance_metrics(db, days=days)
     return metrics.to_dict()
 
 
-@router.post("/soak-report", response_model=MonitoringSoakReportResponse)
+@router.post("/soak-report", response_model=MonitoringSoakReportResponse, dependencies=[Depends(require_metrics_token)])
 async def monitoring_soak_report(
     request: MonitoringSoakReportRequest,
-    x_metrics_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Protected ops endpoint for launch-readiness soak reporting.
@@ -786,11 +799,6 @@ async def monitoring_soak_report(
     supplied, the report covers every holding with a live thesis — the same
     default the scheduled job uses.
     """
-    if not settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if x_metrics_token != settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")
-
     try:
         basket = (
             [
@@ -837,16 +845,10 @@ async def monitoring_soak_report(
     )
 
 
-@router.get("/soak-reports", response_model=list[MonitoringSoakSnapshotResponse])
+@router.get("/soak-reports", response_model=list[MonitoringSoakSnapshotResponse], dependencies=[Depends(require_metrics_token)])
 async def get_monitoring_soak_reports(
     limit: int = Query(10, ge=1, le=50),
-    x_metrics_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    if not settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if x_metrics_token != settings.metrics_token:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")
-
     rows = await latest_soak_reports(db, limit=limit)
     return [MonitoringSoakSnapshotResponse.model_validate(row) for row in rows]

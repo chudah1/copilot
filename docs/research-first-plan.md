@@ -245,6 +245,43 @@ The prompts compare business figures, not stock returns or investment skill.
 - Reuse the earnings or 90-day follow-up and show comparable position figures
   when available. A completed check is not a grade on the decision.
 
+### Phase 11A: measure the first visit and return
+
+**Question:** Where do people stop between researching a business and coming
+back to check their reason? Count opted-in browsers, not accounts, clicks or
+page views. A browser can use the product without answering the prompt.
+
+1. Deploy the backend migration (`alembic upgrade head`, automatic in Docker).
+   Set a private `METRICS_TOKEN` on the API and run one scheduler with
+   `ENABLE_SCHEDULER=true` for daily expiry. Never put that token in the frontend.
+2. Review the usage notice and privacy page before rollout. Build the frontend
+   with `NEXT_PUBLIC_ACTIVATION_METRICS=true` to offer the choice; default is off.
+   Decline, Do Not Track and Global Privacy Control prevent funnel collection.
+   Users can change their choice in the site footer or Settings.
+3. Read the aggregate from a trusted terminal with the token in the environment:
+
+   ```sh
+   curl -fsS -H "X-Metrics-Token: $METRICS_TOKEN" \
+     "https://api.penkeep.io/api/monitoring/activation?days=30" | python3 -m json.tool
+   ```
+
+- `visitors`: first observed in the trailing 1–90 days (default 30). One random
+  browser ID expires after 90 days. No account, ticker, URL, search term or note
+  is stored in the funnel. Clearing storage or switching browsers breaks continuity.
+- `ordered_funnel`: first search or report attempt → available report shown →
+  new follow committed → nonempty reason activated. Each conversion is a fraction
+  of the previous step. `lost` means not yet observed in this order, not permanent
+  abandonment. Failed searches and unsupported reports still count as attempts.
+- `milestones` counts each action independently, including new signups, so a
+  person who saves a reason first isn't missed. `follow_auth` shows how many
+  browsers were sent to sign in or register from Follow and how many later
+  registered or created a follow. A login is not a signup. These are browser-level
+  sequences, not proof that the follow and reason concern the same company.
+- `seven_day_return`: a foreground visit 24–168 hours after first visit, first
+  save, or a save in the ordered funnel. Only a full week of observation enters
+  the denominator. `pending` is still waiting; a null rate means no eligible
+  browsers. Use a window longer than seven days. Background jobs don't count.
+
 ### Voice experiment (not scheduled)
 
 First test “Ask about this report” with text and citations to the displayed

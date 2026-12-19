@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { prepareFollow } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { startResearch } from "@/lib/research-timing";
+import { recordVisit } from "@/lib/activation";
 import { useFollowing } from "@/components/research/use-following";
 import { storyQuestion, type BusinessStory, type StoryReport, type WatchTarget } from "@/lib/business-stories";
 import styles from "./stories.module.css";
@@ -78,6 +79,7 @@ export function FollowStory({ story, compare }: { story: WatchTarget; compare?: 
         return;
       }
       const next = prepareFollow(story.ticker, [question], "");
+      if (!isAuthenticated) recordVisit("follow_auth");
       router.push(isAuthenticated ? next : (REGISTRATION_OPEN ? "/register?" : "/login?") + new URLSearchParams({ next }));
     } catch {
       setError("Couldn’t prepare this figure. Try again or open the company report.");

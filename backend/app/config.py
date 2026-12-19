@@ -24,8 +24,7 @@ class Settings(BaseSettings):
     # True (+ redeploy) once real access is ready to open up.
     enable_public_registration: bool = True
     google_client_id: str = ""
-    # Shared secret that gates the global relevance-metrics endpoint
-    # (GET /api/monitoring/relevance). Empty disables the endpoint entirely.
+    # Gates activation, relevance and soak reports. Empty also disables activation writes.
     metrics_token: str = ""
 
     jwt_secret: str = "change-me-in-production"

@@ -15,6 +15,7 @@ import { CompanyValuation } from "@/components/research/research-valuation";
 import { Finding } from "@/components/research/research-questions";
 import { FollowCompany, useFollowing } from "@/components/research/following";
 import { startResearch, recordMilestone } from "@/lib/research-timing";
+import { getChoice, recordVisit, subscribeChoice } from "@/lib/activation";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { metricValue, questionId, readResearch, saveResearch, type FinancialSource, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
@@ -228,10 +229,19 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
     dedupingInterval: 60_000,
   });
   const historical = Boolean(appliedDate && appliedDate < today);
+  const usage = useSyncExternalStore(subscribeChoice, getChoice, () => "disabled" as const);
   useEffect(() => { startResearch(); }, []);
   useEffect(() => {
-    if (data?.status === "available" && !error) recordMilestone("report");
-  }, [data, error]);
+    if (data?.status !== "available" || error) return;
+    function viewed() {
+      if (document.visibilityState !== "visible") return;
+      recordVisit("report");
+      recordMilestone("report");
+    }
+    viewed();
+    document.addEventListener("visibilitychange", viewed);
+    return () => document.removeEventListener("visibilitychange", viewed);
+  }, [data, error, usage]);
   const { data: profile } = useSWR<CompanyProfile | null>(
     !historical && data?.status !== "unsupported" ? `/api/research/companies/${encodeURIComponent(ticker)}/profile` : null,
     fetcher,

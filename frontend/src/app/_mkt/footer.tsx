@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { UsagePreferences } from "@/components/usage-choice";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { PenKeepMark } from "./mark";
 
@@ -43,6 +44,7 @@ export function MarketingFooter() {
           <p className="mt-4 max-w-64 leading-relaxed text-muted-foreground">
             Research and record keeping. Not financial advice.
           </p>
+          <UsagePreferences />
         </div>
         {sections.map(({ title, links }) => (
           <div key={title}>

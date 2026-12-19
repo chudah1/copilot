@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { AppShell } from "@/components/layout/app-shell";
+import { UsagePreferences } from "@/components/usage-choice";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { PortfolioSummary, UserPreferences } from "@/types";
 
@@ -266,6 +267,8 @@ export default function SettingsPage() {
             </Select>
           </div>
         </Section>
+
+        <UsagePreferences settings />
 
         <div className="sticky bottom-20 flex items-center justify-end gap-4 border-t border-border bg-background py-4 md:bottom-0">
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
