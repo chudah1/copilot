@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { FollowingList, useFollowing } from "@/components/research/following";
-import { StoryShelf } from "@/components/stories/story-list";
+import { StoryShelf } from "@/components/stories/story-library";
 import { startResearch } from "@/lib/research-timing";
 import { StressTestSearch } from "../_mkt/stress-test-search";
 import styles from "./research.module.css";

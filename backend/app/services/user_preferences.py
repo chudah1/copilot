@@ -1,4 +1,6 @@
-from pydantic import BaseModel, field_validator
+from typing import Literal, get_args
+
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.user import User
 from app.services.display_currency import (
@@ -9,6 +11,7 @@ from app.services.display_currency import (
 VALID_FREQUENCIES = {"weekly", "fortnightly", "monthly", "none"}
 VALID_DAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 VALID_SENSITIVITIES = {"all", "thesis_breaking_only"}
+StoryTopic = Literal["Subscriptions", "Retail", "Technology", "Payments"]
 
 
 def _normalize_bool(value, *, default: bool) -> bool:
@@ -29,6 +32,7 @@ def _normalize_bool(value, *, default: bool) -> bool:
 
 class UserPreferences(BaseModel):
     display_name: str = ""
+    story_topics: list[StoryTopic] = Field(default_factory=list, max_length=4)
     digest_frequency: str = "weekly"
     digest_day: str = "sunday"
     digest_time: str = "17:00"
@@ -39,6 +43,11 @@ class UserPreferences(BaseModel):
     email_enabled: bool = True
     notification_sensitivity: str = "all"
     portfolio_currency: str = DEFAULT_PORTFOLIO_CURRENCY
+
+    @field_validator("story_topics")
+    @classmethod
+    def unique_topics(cls, values: list[StoryTopic]) -> list[StoryTopic]:
+        return list(dict.fromkeys(values))
 
     @field_validator("display_name")
     @classmethod
@@ -80,8 +89,10 @@ def get_user_prefs(user: User) -> UserPreferences:
     """Return normalized preferences for a user, applying defaults for missing keys."""
     raw = user.preferences or {}
     stored_name = raw.get("display_name")
+    topics = raw.get("story_topics")
     return UserPreferences(
         display_name=stored_name if isinstance(stored_name, str) else "",
+        story_topics=[t for t in get_args(StoryTopic) if isinstance(topics, list) and t in topics],
         digest_frequency=raw.get("digest_frequency", "weekly"),
         digest_day=raw.get("digest_day", "sunday"),
         digest_time=raw.get("digest_time", "17:00"),

@@ -116,7 +116,8 @@ export default function SettingsPage() {
     setSaving(true);
     setError("");
     try {
-      const updated = await api.put<UserPreferences>("/api/settings", prefs);
+      // Topics are edited on Stories and Research, possibly in another tab.
+      const updated = await api.put<UserPreferences>("/api/settings", { ...prefs, story_topics: undefined });
       setPrefs(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);

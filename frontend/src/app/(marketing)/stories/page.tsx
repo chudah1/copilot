@@ -20,10 +20,6 @@ export default function Stories() {
   };
   return <main className={styles.index}>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(list).replace(/</g, "\\u003c") }} />
-    <header>
-      <h1>Business stories</h1>
-      <p>How familiar companies make money, one question at a time.</p>
-    </header>
     <StoryLibrary />
     <TimeMachineLink />
   </main>;

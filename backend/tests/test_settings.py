@@ -81,6 +81,22 @@ async def test_display_name_defaults_empty_and_ignores_non_string(client, auth_h
     assert response.json()["display_name"] == ""
 
 
+async def test_story_topics_are_optional_and_independent_of_notifications(client, auth_headers, db, test_user):
+    test_user.preferences = {"story_topics": ["Retired", "Retail"], "email_enabled": False}
+    await db.commit()
+    url = "/api/settings"
+    assert (await client.get(url, headers=auth_headers)).json()["story_topics"] == ["Retail"]
+    saved = await client.put(url, headers=auth_headers, json={"story_topics": ["Payments", "Payments"]})
+    assert saved.json()["story_topics"] == ["Payments"]
+    assert saved.json()["email_enabled"] is False
+    updated = await client.put(url, headers=auth_headers, json={"display_name": "Sam"})
+    assert updated.json()["story_topics"] == ["Payments"]
+    invalid = await client.put(url, headers=auth_headers, json={"story_topics": ["Unknown"]})
+    assert invalid.status_code == 422
+    cleared = await client.put(url, headers=auth_headers, json={"story_topics": []})
+    assert cleared.json()["story_topics"] == []
+
+
 def test_display_name_capped_at_40_chars():
     prefs = UserPreferences(display_name="x" * 60)
     assert len(prefs.display_name) == 40

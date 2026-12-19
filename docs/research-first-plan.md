@@ -179,6 +179,48 @@ The prompts compare business figures, not stock returns or investment skill.
   secret. Use same-site frontend and API hosts for the sign-in challenge cookie.
   Existing email accounts sign in with their password; they are not auto-linked.
 
+## Discovery roadmap
+
+### Phase 7: personalised discovery
+
+- Reorder the existing Business stories library and the three story slots in
+  Research. Keep the editorial defaults when there is no match. Search and
+  the topic filters always cover the full library.
+- “Choose interests” is optional. Guests save topics in this browser. Signed-in
+  readers save them to customer preferences through a partial `/api/settings`
+  update. Never copy guest choices into an account automatically. Clearing
+  interests leaves follows, notifications and practice notes untouched.
+- Show chosen topics first, then editorial connections to other businesses
+  (e.g. Nvidia and Amazon through cloud computing), then stories that track
+  a figure the reader follows. Explain matches. Rotate within each group on
+  Monday UTC when there is more than one match. Use no holdings, private
+  notes, browsing history, model calls or additional market-data requests.
+- Test with returning readers: can they explain why a story appeared, find
+  a business they didn't know, and follow one useful figure? Compare second
+  story opens and seven-day returns against the editorial default before
+  expanding the catalogue or adding more personalisation.
+
+### Next experiments
+
+8. **Company comparisons.** Build on the existing comparison tools. Put two
+   business models side by side, with a question, dated figures and a clear
+   explanation when reporting periods or definitions differ.
+9. **Weekly briefing.** Use the existing digest and email preferences. Lead
+   with changes at followed companies and include one related story. Don't
+   send a second email or subscribe someone because they chose a topic.
+10. **Decision journal.** Connect real decisions to later evidence across
+    positions. Keep practice history separate from real decisions.
+
+### Voice experiment (not scheduled)
+
+First test “Ask about this report” with text and citations to the displayed
+filing. Then offer short, opt-in push-to-talk sessions with the same sources,
+an obvious stop control and a text alternative. The reader confirms any
+question before it is saved. Don't retain raw audio or provide trade advice.
+Compare comprehension, saved questions and cost per completed session with
+the text version. Only extend to Time Machine if the model can be restricted
+to the reports available at the current step without revealing the outcome.
+
 ## Boundaries and validation
 
 Do not imply that historical returns predict future returns or that a company

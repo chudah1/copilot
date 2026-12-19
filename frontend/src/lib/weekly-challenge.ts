@@ -16,6 +16,7 @@ export function weeklyChallenge(now: number) {
   const item = rotation[((index % rotation.length) + rotation.length) % rotation.length];
   return {
     ...item,
+    weekIndex: index,
     edition: start + ":" + item.id,
     next: start + week,
   };

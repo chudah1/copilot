@@ -86,12 +86,26 @@ div > .shelf { width: 100%; }
   padding: clamp(26px,4vw,60px) 0;
 }
 .reader h1 { margin-top: 16px; font-size: clamp(44px, 4.6vw, 66px); }
-.index header p, .reader header div > p:last-child, .column > p {
+.introduction > p, .reader header div > p:last-child, .column > p {
   line-height: 1.65;
   margin-top: 20px;
   font-size: clamp(16px,1.6vw,19px);
   color: #374239;
 }
+.introduction { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 20px; }
+.edit, .interests button { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; min-height: 44px; font-size: 14px; font-weight: 550; color: var(--pine); }
+.edit:hover, .interests button[type=button]:hover { text-decoration: underline; text-underline-offset: 4px; }
+.interests { flex: 0 0 100%; min-width: 0; margin-top: 8px; padding: 20px clamp(16px,3vw,32px); background: #edf1e9; border-radius: 10px; }
+.interests fieldset { min-width: 0; }
+.interests legend { font-size: 18px; font-weight: 550; }
+.interests fieldset > div { display: flex; align-items: center; flex-wrap: wrap; column-gap: 24px; margin-top: 10px; }
+.interests label { display: inline-flex; align-items: center; cursor: pointer; min-height: 44px; gap: 8px; font-size: 15px; }
+.interests input { accent-color: var(--pine); width: 17px; height: 17px; }
+.interests p, .reason { color: #526056; font-size: 14px; line-height: 1.55; }
+.interests button[type=submit] { background: var(--pine); padding: 0 16px; border-radius: 7px; color: white; }
+.interests [role=alert] { color: #863c21; margin-top: 10px; }
+.reason { display: block; margin-top: 8px; grid-column: 2; }
+.shelf .introduction + .grid { margin-top: 12px; }
 .column { max-width: 696px; margin: auto; }
 .guess, .follow { padding: clamp(20px, 3.2vw, 36px); border-radius: 12px; background: var(--paper); }
 .guess { margin-bottom: 32px; }
@@ -142,6 +156,9 @@ div > .shelf { width: 100%; }
   .reader header > svg { max-width: 440px; justify-self: center; }
 }
 @media (max-width: 570px) {
+  .interests fieldset > div:first-of-type { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 6px; }
+  .interests label { font-size: 13px; gap: 5px; }
+  .reason { font-size: 12px; }
   .tools > div { width: 100%; gap: 0; justify-content: space-between; }
   .tools > div button { font-size: clamp(11px, 3.5vw, 15px); }
   .feature p { font-size: 16px; }
