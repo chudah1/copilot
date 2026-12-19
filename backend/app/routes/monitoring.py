@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
@@ -489,6 +490,20 @@ async def check_now(
         next_available_at=None,
         snapshot=None,
     )
+
+
+@router.get("/decisions")
+async def decision_journal(
+    ticker: str | None = Query(default=None, max_length=20),
+    state: Literal["all", "pending", "checked"] = "all",
+    before: uuid.UUID | None = None,
+    limit: int = Query(default=20, ge=1, le=50),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.decision_journal import get_journal
+
+    return await get_journal(db, user.id, ticker=ticker, state=state, before=before, limit=limit)
 
 
 @router.get("/holdings/{holding_id}/decisions")

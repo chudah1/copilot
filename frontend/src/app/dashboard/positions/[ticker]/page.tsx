@@ -2,6 +2,7 @@
 
 import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
@@ -1629,11 +1630,14 @@ function PositionDetailInner() {
                         <aside className="space-y-5 xl:sticky xl:top-[7.5rem]">
                           <div className="product-panel p-5 sm:p-6">
                             <p className="ui-label text-muted-foreground">
-                              What this trail shows
+                              Decision journal
                             </p>
                             <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                              The point is not more notes. It shows what you believed, what you acted on, and what the market proved after.
+                              Compare your reviews across positions with the evidence that came later.
                             </p>
+                            <Link href="/journal" className="mt-3 inline-block text-sm font-medium text-primary underline underline-offset-4">
+                              View all decisions
+                            </Link>
                           </div>
 
                           {invalidatedTheses.length > 0 && (

@@ -83,6 +83,7 @@ async def _persist_snapshot(
     event: MonitoringEvent | None,
     notes: str | None,
     now: datetime,
+    thesis_action: str | None = None,
 ) -> DecisionSnapshot:
     """Build + add the snapshot shared by every capture site. The only differences
     between sites are the verdict/bucket/source, the bet text, and the event-linked
@@ -106,6 +107,8 @@ async def _persist_snapshot(
         next_test_at=await _next_test_at(db, holding.ticker, now=now),
         bet_text=bet_text,
         condition_snapshot={
+            "written_reason": thesis.why_own_it,
+            "thesis_action": thesis_action,
             "watch_hints": interpretation.get("watch_hints"),
             "monitorability": interpretation.get("monitorability"),
             "triggering_evidence": event.raw_data if event else None,
@@ -161,6 +164,7 @@ async def capture_check_in_decision(
     holding: Holding,
     bet_text: str,
     exited: bool,
+    thesis_action: str | None = None,
     notes: str | None = None,
     now: datetime | None = None,
 ) -> DecisionSnapshot | None:
@@ -174,6 +178,7 @@ async def capture_check_in_decision(
             verdict="exited" if exited else "held",
             bucket="exited" if exited else "held",
             decision_source="thesis_check_in",
+            thesis_action=thesis_action,
             bet_text=bet_text or thesis.why_own_it,
             event=None, notes=notes, now=now,
         )

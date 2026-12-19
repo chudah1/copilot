@@ -4,7 +4,10 @@ from datetime import datetime, timedelta, timezone
 from app.jobs.digest_builder import _render_digest_html
 from app.models.decision_snapshot import DecisionSnapshot
 from app.models.holding import Holding
+from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
+from app.models.thesis_review import ThesisReview
+from app.models.user import User
 from app.services.decision_mirror import (
     get_decision_patterns,
     get_decisions_for_holding,
@@ -36,6 +39,56 @@ def _snap(user_id, h, t, **kw):
         resolved_at=kw.get("resolved_at"), resolution_json=kw.get("resolution_json"),
         condition_snapshot={"watch_hints": []},
     )
+
+
+async def test_journal_scopes_pages_and_filters_to_the_account(client, auth_headers, db, test_user):
+    other = User(email="private@example.com", password_hash="unused")
+    db.add(other)
+    await db.flush()
+    for user, symbol in [(test_user, "V_US_EQ"), (test_user, "MA"), (other, "SECRET")]:
+        h, t = await _holding_thesis(db, user.id, symbol)
+        db.add(_snap(user.id, h, t, decided_at=_NOW, resolved_at=_NOW + timedelta(days=1) if symbol == "MA" else None))
+    await db.commit()
+    url = "/api/monitoring/decisions"
+    assert (await client.get(url)).status_code in (401, 403)
+    page = (await client.get(url + "?limit=1", headers=auth_headers)).json()
+    assert page["tickers"] == ["MA", "V_US_EQ"]
+    second = (await client.get(url, params={"before": page["next_cursor"]}, headers=auth_headers)).json()
+    assert second["next_cursor"] is None
+    assert sorted(e["ticker"] for e in page["entries"] + second["entries"]) == page["tickers"]
+    for params, expected in [({"state": "checked"}, ["MA"]), ({"state": "pending"}, ["V_US_EQ"]),
+                             ({"ticker": "MA"}, ["MA"]), ({"ticker": "SECRET"}, [])]:
+        result = (await client.get(url, params=params, headers=auth_headers)).json()
+        assert [e["ticker"] for e in result["entries"]] == expected
+
+
+async def test_journal_only_links_later_relevant_evidence_in_window(client, auth_headers, db, test_user):
+    import uuid
+    h, t = await _holding_thesis(db, test_user.id)
+    snap = _snap(test_user.id, h, t, decided_at=_NOW, resolved_at=_NOW + timedelta(days=8),
+                 resolution_json={"conditions": [{"metric": "pe_ratio", "held": True, "value_now": 12,
+                                                  "threshold": 15, "operator": "<"}]})
+    snap.claim_id = uuid.uuid4()
+    snap.bet_text = "Your reason: Cloud grows\nWhat changed: Revenue slowed."
+    db.add(snap)
+    for day, title in [(-1, "Too early"), (1, "First"), (2, "Second"), (3, "Other claim"),
+                       (4, "Dismissed"), (5, "Backfill"), (9, "Too late")]:
+        event = MonitoringEvent(holding_id=h.id, thesis_id=t.id, title=title, summary=title,
+                                severity="info", event_type="gemini_news", created_at=_NOW + timedelta(days=day),
+                                claim_id=uuid.uuid4() if day == 3 else snap.claim_id,
+                                source_url="javascript:alert(1)" if day == 1 else "https://example.org/report",
+                                raw_data={"evidence": {"published_at": "2025-02-01"}} if day == 5 else {})
+        db.add(event)
+        await db.flush()
+        if day == 4:
+            db.add(ThesisReview(thesis_id=t.id, monitoring_event_id=event.id, action="not_relevant"))
+    await db.commit()
+    response = await client.get("/api/monitoring/decisions", headers=auth_headers)
+    entry, = response.json()["entries"]
+    assert entry["context"] == "Revenue slowed." and entry["reason"] == "Cloud grows"
+    assert [item["fact"] for item in entry["evidence"]] == ["Second", "First"]
+    assert entry["evidence"][1]["source_url"] is None
+    assert entry["conditions"][0]["value_now"] == 12 and entry["follow_up_at"] is None
 
 
 async def test_get_mirror_returns_period_reads_and_open_bets(db, test_user):

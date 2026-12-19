@@ -46,6 +46,7 @@ export const config = {
     "/onboarding",
     "/onboarding/:path*",
     "/digests",
+    "/journal",
     "/digests/:path*",
     "/settings",
     "/settings/:path*",

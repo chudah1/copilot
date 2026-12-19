@@ -317,6 +317,7 @@ async def submit_claim_reviews(
         holding=holding,
         bet_text=bet_text,
         exited=thesis.status == "invalidated",
+        thesis_action=thesis_action if any_broken else None,
         notes=notes,
         now=now,
     )

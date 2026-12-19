@@ -232,10 +232,18 @@ The prompts compare business figures, not stock returns or investment skill.
   The frontend test checks that the separately deployed worker has the same
   titles, links and connections. No model or market data call is needed.
 
-### Next experiments
+### Phase 10: decision journal
 
-10. **Decision journal.** Connect real decisions to later evidence across
-    positions. Keep practice history separate from real decisions.
+- Open Journal to see your evidence reviews, check-ins and quarterly answers
+  across positions. Filter by company or follow-up status. Time Machine practice
+  stays separate.
+- Save the written reason and check-in action with each new decision. Show
+  what was recorded, not today's edited reason or a presumed trade.
+- Show up to two later evidence items tied to the same case and, where
+  applicable, the reviewed assumption or signal. Exclude dismissed items and
+  older articles picked up by a lookback. Stop at the follow-up date.
+- Reuse the earnings or 90-day follow-up and show comparable position figures
+  when available. A completed check is not a grade on the decision.
 
 ### Voice experiment (not scheduled)
 

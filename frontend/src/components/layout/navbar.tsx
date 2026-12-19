@@ -7,7 +7,7 @@ import { cleanTicker } from "@/components/portfolio/position-card";
 import { Menu } from "@base-ui/react/menu";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, ChevronRight, X, BookOpenText, BriefcaseBusiness, CircleUserRound, Search, Settings, LogOut } from "lucide-react";
+import { Bell, ChevronRight, X, BookOpenText, BriefcaseBusiness, CircleUserRound, NotebookPen, Search, Settings, LogOut } from "lucide-react";
 import useSWR from "swr";
 import { useAuth } from "@/lib/auth";
 import { fetcher } from "@/lib/api";
@@ -19,6 +19,7 @@ import { PenKeepMark } from "@/app/_mkt/mark";
 const NAV_LINKS = [
   { href: "/dashboard", label: "Portfolio" },
   { href: "/research", label: "Research" },
+  { href: "/journal", label: "Journal" },
   { href: "/digests", label: "Digests" },
 ];
 
@@ -110,6 +111,7 @@ export function Navbar() {
     { href: "/dashboard", label: "Portfolio", icon: BriefcaseBusiness },
     { href: "/research", label: "Research", icon: Search },
     { label: "Review" },
+    { href: "/journal", label: "Journal", icon: NotebookPen },
     { href: "/digests", label: "Digests", icon: BookOpenText },
   ];
 
@@ -155,7 +157,7 @@ export function Navbar() {
         </div>
       </nav>
       <nav aria-label="Mobile" className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-card px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-2 md:hidden">
-          <div className="mx-auto grid max-w-md grid-cols-4">
+          <div className="mx-auto grid max-w-md grid-cols-5">
             {mobileLinks.map(({ href, label, icon: Icon }) => {
               if (!href || !Icon) return <ReviewMenu key={label} mobile {...reviews} />;
               const active = pathname === href || pathname.startsWith(href + "/");

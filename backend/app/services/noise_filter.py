@@ -32,7 +32,7 @@ _STATELESS_EVENT_TYPES = frozenset({
 })
 
 
-def _candidate_event_date(candidate: dict[str, Any]) -> datetime | None:
+def candidate_event_date(candidate: dict[str, Any]) -> datetime | None:
     """Return the event datetime from a candidate's evidence dict, UTC-aware."""
     ev = candidate.get("evidence") or {}
     for key in ("call_date", "published_at", "transaction_date", "filing_date", "date"):
@@ -93,7 +93,7 @@ def apply_thesis_floor(
         if candidate.get("event_type") in _STATELESS_EVENT_TYPES:
             surviving.append(candidate)
             continue
-        event_date = _candidate_event_date(candidate)
+        event_date = candidate_event_date(candidate)
         if event_date is None or event_date >= floor:
             surviving.append(candidate)
     return surviving

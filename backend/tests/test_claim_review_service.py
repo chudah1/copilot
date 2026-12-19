@@ -20,6 +20,7 @@ from app.services.claim_review import (
     compute_check_in,
     submit_claim_reviews,
 )
+from app.services.decision_journal import get_journal
 
 
 async def _make_thesis(db, test_user, *, with_decomposition=True):
@@ -87,6 +88,21 @@ def _event(thesis, holding, *, severity="warning", verdict="threatens", claim_id
         signal_id=signal_id,
         created_at=created_at or datetime.now(timezone.utc),
     )
+
+
+@pytest.mark.asyncio
+async def test_journal_follows_signal_to_reviewed_claim(db, test_user):
+    holding, thesis, claim, signal = await _make_thesis(db, test_user)
+    await submit_claim_reviews(
+        db, thesis=thesis, holding=holding, user_id=test_user.id,
+        decisions=[{"claim_id": claim.id, "status": "weakened"}],
+    )
+    db.add(_event(thesis, holding, signal_id=signal.id))
+    db.add(_event(thesis, holding))  # General evidence is not about this claim.
+    await db.commit()
+
+    page = await get_journal(db, test_user.id)
+    assert len(page["entries"][0]["evidence"]) == 1
 
 
 @pytest.mark.asyncio

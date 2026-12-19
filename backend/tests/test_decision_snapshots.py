@@ -140,6 +140,14 @@ async def test_check_in_endpoint_writes_a_snapshot(client, auth_headers, db, tes
     assert snaps[0].bucket == "held"
     assert snaps[0].decision_source == "thesis_check_in"
     assert snaps[0].condition_snapshot["verdict_note"] == "Still believe Azure re-accelerates."
+    thesis.why_own_it = "A different reason now."
+    await db.commit()
+    result = await client.get("/api/monitoring/decisions", headers=auth_headers)
+    entry, = result.json()["entries"]
+    assert entry["reason"] == "Cloud + AI compounding."
+    assert entry["answers"][0]["status"] == "holds"
+    assert entry["note"] == "Still believe Azure re-accelerates."
+    assert entry["follow_up_at"] and not entry["checked_at"]
 
 
 # ── Quarterly re-underwrite capture ──────────────────────────────────────────
