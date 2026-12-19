@@ -82,6 +82,10 @@
 .finish { margin-top: 32px; --paper: #faf7ef; }
 .finish > div { padding: 24px 0; }
 .finish h2 { margin-bottom: 22px; }
+.challenge { margin-bottom: 12px; }
+.challenge h2 { margin-bottom: 12px; }
+.challenge p { max-width: 42ch; color: var(--muted); line-height: 1.55; margin-bottom: 20px; }
+.challenge input { width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--line); font-size: 16px; }
 @media (max-width: 930px) {
   .page { width: min(620px, 90%); }
   .cover, .spread, .call, .finish { grid-template-columns: minmax(0,1fr); gap: 24px; }

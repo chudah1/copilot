@@ -5,6 +5,7 @@ import { ArchiveClock } from "@/components/stories/archive-clock";
 import { StoryChart } from "@/components/stories/story-chart";
 import { getStory } from "@/lib/business-stories";
 import { featuredCase } from "@/lib/time-machine";
+import { challengePath } from "@/lib/time-machine-challenge";
 import { MarketingNav } from "./_mkt/nav";
 import { MarketingFooter } from "./_mkt/footer";
 import { StressTestSearch } from "./_mkt/stress-test-search";
@@ -58,7 +59,7 @@ export default function LandingPage() {
               <h2 id="archive-title">Would you have invested?</h2>
               <p>This chipmaker’s sales grew {growth}% in a year. Now its distributors have more gaming chips than they can sell.</p>
             </div>
-            <Link href={"/time-machine?case=" + featuredCase.id}>Play the mystery <ArrowRight size={17} /></Link>
+            <Link href={challengePath(featuredCase.id)}>Play the mystery <ArrowRight size={17} /></Link>
           </div>
         </section>
         <section id="how-it-works" className={styles.section}>

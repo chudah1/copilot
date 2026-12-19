@@ -1,15 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, featuredCase, featuredOpening, round } from "../src/lib/time-machine.ts";
+import { cases, featuredCase, mysteryOpening, round } from "../src/lib/time-machine.ts";
+import { challengeInvite } from "../src/lib/time-machine-challenge.ts";
 import { storyQuestion } from "../src/lib/business-stories.ts";
 
 test("the homepage opens the advertised mystery without exposing the answer", () => {
-  const opening = featuredOpening(featuredCase.id);
+  const opening = mysteryOpening(featuredCase.id);
   assert.deepEqual(opening, round(featuredCase, "opening", true));
   assert.equal(opening?.title, "Can a chipmaker grow beyond gaming?");
-  assert.equal(featuredOpening(undefined), undefined);
-  assert.equal(featuredOpening("unknown"), undefined);
-  assert.equal(featuredOpening(featuredCase.ticker), undefined);
+  assert.equal(mysteryOpening(undefined), undefined);
+  assert.equal(mysteryOpening("unknown"), undefined);
+  assert.equal(mysteryOpening(featuredCase.ticker), undefined);
+});
+
+test("each challenge is a fresh, anonymous replay of the same first report", () => {
+  for (const item of cases) {
+    const named = round(item, "opening", false);
+    const sender = { ...named, note: "private note", choice: "Pass" };
+    const invite = challengeInvite(sender);
+    const url = new URL(invite.path, "https://penkeep.io");
+    assert.equal(url.pathname, "/time-machine");
+    assert.deepEqual([...url.searchParams], [["case", item.id]]);
+    const opening = mysteryOpening(url.searchParams.get("case")!);
+    assert.deepEqual(opening, round(item, "opening", true));
+    assert.equal(invite.year, item.opening.filed.slice(0, 4));
+    assert.ok(invite.text.includes(item.opening.title));
+    for (const spoiler of [item.company, item.ticker, item.opening.accession, item.next.title, item.final.title, sender.note, sender.choice]) {
+      assert.ok(!JSON.stringify(invite).includes(spoiler), spoiler);
+    }
+  }
 });
 
 test("each case spans three fiscal years and links to three dated filings", () => {

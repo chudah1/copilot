@@ -22,6 +22,16 @@ function PenKeepMark() {
 }
 
 export function renderSocialCard(story?: { company: string; title: string; intro: string }) {
+  return renderCard({
+    section: story ? "Business stories" : "Company research",
+    heading: story?.company ?? "Understand the business",
+    title: story?.title ?? "behind the stock.",
+    intro: story?.intro ?? "See how a company makes money, follow its results and check whether your reasons for investing still hold.",
+    footer: story ? "2025 annual report" : "Private · read-only tracking · not financial advice",
+  });
+}
+
+export function renderCard(card: { section: string; heading: string; title: string; intro: string; footer: string }) {
   return new ImageResponse(
     (
       <div
@@ -50,7 +60,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
                 textTransform: "uppercase",
               }}
             >
-              {story ? "Business stories" : "Company research"}
+              {card.section}
             </span>
           </div>
         </div>
@@ -65,7 +75,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               letterSpacing: "-0.045em",
             }}
           >
-            {story?.company ?? "Understand the business"}
+            {card.heading}
           </div>
           <div
             style={{
@@ -77,7 +87,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               letterSpacing: "-0.045em",
             }}
           >
-            {story?.title ?? "behind the stock."}
+            {card.title}
           </div>
           <div
             style={{
@@ -89,7 +99,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               lineHeight: 1.4,
             }}
           >
-            {story?.intro ?? "See how a company makes money, follow its results and check whether your reasons for investing still hold."}
+            {card.intro}
           </div>
         </div>
 
@@ -105,7 +115,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
           }}
         >
           <span style={{ color: "#1E5C3A", fontWeight: 700 }}>penkeep.io</span>
-          <span>{story ? "2025 annual report" : "Private · read-only tracking · not financial advice"}</span>
+          <span>{card.footer}</span>
         </div>
       </div>
     ),

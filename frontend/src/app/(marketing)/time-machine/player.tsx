@@ -2,10 +2,11 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import { ArrowLeft, ArrowRight, ArrowUpRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Share2 } from "lucide-react";
 import { api, fetcher } from "@/lib/api";
 import { StressTestSearch } from "@/app/_mkt/stress-test-search";
 import type { Round, Listing } from "@/lib/time-machine";
+import { challengeInvite, challengePath } from "@/lib/time-machine-challenge";
 import { metricValue } from "@/lib/research-intent";
 import { FollowStory } from "@/components/stories/story-actions";
 import { ArchiveClock } from "@/components/stories/archive-clock";
@@ -64,6 +65,39 @@ function CallLog({ calls }: { calls: Call[] }) {
     </div>)}</div>;
 }
 
+function Challenge({ opening }: { opening: Round }) {
+  const [status, setStatus] = useState("");
+  const [manual, setManual] = useState("");
+  async function share() {
+    setStatus("");
+    setManual("");
+    const { path, title, text } = challengeInvite(opening);
+    const url = new URL(path, window.location.origin).href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title, text, url });
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatus("Challenge link copied.");
+    } catch {
+      setManual(url);
+      setStatus("Select the link below to copy it.");
+    }
+  }
+  return <section className={styles.challenge}>
+    <h2>Would a friend make the same call?</h2>
+    <p>They’ll start with the same clues. The company name, your choices and your notes stay out of the invite.</p>
+    <button type="button" className={styles.primary} onClick={share}><Share2 size={17} aria-hidden /> Challenge a friend</button>
+    <div className={styles.status} role="status">{status}</div>
+    {manual && <input aria-label="Challenge link" readOnly value={manual} onFocus={e => e.currentTarget.select()} />}
+  </section>;
+}
+
 export function Player({ count, initialTicker, initialCase }: { count: number; initialTicker?: string; initialCase?: Round }) {
   const [ticker, setTicker] = useState(initialTicker);
   const [current, setCurrent] = useState<Round | undefined>(initialCase);
@@ -114,6 +148,7 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         }
         next = await response.json();
         setTicker(undefined);
+        if (step === "opening") window.history.replaceState(null, "", mystery ? challengePath(next.id) : "/time-machine");
         if (step === "final" && !seen.includes(next.id)) setSeen([...seen, next.id]);
         if (step === "opening" && seen.length === count) setSeen([]);
       }
@@ -166,7 +201,10 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
       </section> : <p className={styles.fine}>For companies with comparable US annual filings. No account needed. Your notes stay on this page.</p>}
     </> : <>
       <div className={styles.bar}>
-        <button disabled={busy} onClick={() => { setTicker(undefined); setCurrent(undefined); setCalls([]); resetInput(); }}><ArrowLeft size={16} /> All cases</button>
+        <button disabled={busy} onClick={() => {
+          window.history.replaceState(null, "", "/time-machine");
+          setTicker(undefined); setCurrent(undefined); setCalls([]); resetInput();
+        }}><ArrowLeft size={16} /> All cases</button>
         <ol aria-label="Timeline">{["Start", "Year 1", "Year 3"].map((label, i) =>
           <li key={label} aria-current={calls.length === i ? "step" : undefined}>{label}</li>)}</ol>
       </div>
@@ -197,7 +235,11 @@ export function Player({ count, initialTicker, initialCase }: { count: number; i
         <Investment ticker={report.ticker} start={calls[0].report.filed} />
         <div className={styles.finish}>
           <FollowStory story={report} />
-          <div><h2>{seen.length === count ? "You’ve played every case." : "One more?"}</h2>{start}{notice}</div>
+          <div>
+            {!ticker ? <Challenge key={report.id} opening={calls[0].report} /> : <h2>Try a mystery company</h2>}
+            {seen.length === count && <p className={styles.fine}>You’ve played every case.</p>}
+            {start}{notice}
+          </div>
         </div>
       </> : <form className={styles.call} onSubmit={e => {
         e.preventDefault();
