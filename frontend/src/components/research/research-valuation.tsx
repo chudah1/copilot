@@ -2,17 +2,16 @@
 
 import { useState } from "react";
 import useSWR from "swr";
-import { ArrowUpRight, X } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { fetcher } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
-import { TickerSearch } from "@/components/portfolio/ticker-search";
+import { CompareCompanies, MarketCapInput } from "./compare-companies";
 import { earningsScenarioValue, manualMultiples, researchValuationPath, type ResearchValuation } from "@/lib/research-valuation";
 
 const compact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 });
 const dollars = (value: number | null | undefined) => value == null ? "—" : compact.format(value);
 const ratio = (value: number | null | undefined) => value == null ? "—" : `${value.toFixed(1)}×`;
-const percent = (value: number | null | undefined) => value == null ? "—" : `${value.toFixed(1)}%`;
 const formatDay = (value: string) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
 
 function SourceLinks({ sources }: { sources?: { url: string; period_end: string; filed_at: string }[] }) {
@@ -23,13 +22,6 @@ function SourceLinks({ sources }: { sources?: { url: string; period_end: string;
       Filing{unique.length > 1 ? ` ${index + 1}` : ""} ↗
     </a>
   )}</div>;
-}
-
-function MarketCapInput({ ticker, value, onChange }: { ticker: string; value: string; onChange: (value: string) => void }) {
-  return <label className="block text-xs text-muted-foreground">
-    {ticker} market value ($bn)
-    <input type="number" min="0" step="any" placeholder="e.g. 125" value={value} onChange={event => onChange(event.target.value)} className="mt-1 block w-full min-w-0 border border-border bg-background px-2.5 py-2 text-sm text-foreground tabular-nums" />
-  </label>;
 }
 
 function ScenarioCalculator({ data }: { data: ResearchValuation }) {
@@ -68,68 +60,24 @@ function ScenarioCalculator({ data }: { data: ResearchValuation }) {
   </section>;
 }
 
-function ComparisonRow({ ticker, cutoff, onRemove, sharedCap }: { ticker: string; cutoff: string; onRemove?: () => void; sharedCap?: { value: string; setValue: (value: string) => void } }) {
-  const { data, isLoading, error } = useSWR<ResearchValuation>(researchValuationPath(ticker, cutoff), fetcher, { shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 60_000 });
-  const [localCap, setLocalCap] = useState("");
-  const manualCap = sharedCap?.value ?? localCap;
-  const setManualCap = sharedCap?.setValue ?? setLocalCap;
-  const multiples = data ? (manualCap.trim() ? manualMultiples(data, manualCap) : data.multiples) : null;
-  return <tr className="border-b border-border/60 align-top">
-    <th scope="row" className="sticky left-0 z-10 min-w-[130px] bg-card py-3 pr-3 text-left">
-      <div className="flex items-center gap-2">{onRemove ? <>
-        <a href={`/research/${encodeURIComponent(ticker)}${cutoff ? `?as_of=${cutoff}` : ""}`} className="font-semibold text-primary underline underline-offset-2">{ticker}</a>
-        <button type="button" aria-label={`Remove ${ticker}`} onClick={onRemove}><X className="size-4 text-muted-foreground" /></button>
-      </> : <span className="font-semibold text-primary">{ticker}</span>}</div>
-      <p className="mt-1 max-w-36 text-xs font-normal text-muted-foreground">{data?.company_name ?? ""}</p>
-      <p className="mt-1 text-[10px] font-normal text-muted-foreground">{error ? "Could not load" : isLoading ? "Loading…" : data?.period_end ? `12m to ${formatDay(data.period_end)}` : "No comparable financials"}</p>
-      {data?.status === "available" && <div className="mt-2 font-normal"><MarketCapInput ticker={ticker} value={manualCap} onChange={setManualCap} /></div>}
-    </th>
-    <td className="min-w-28 px-3 py-3"><p>{dollars(data?.revenue)}</p><p className="text-[10px] text-muted-foreground">{data?.revenue_label}</p><SourceLinks sources={data?.financial_sources.revenue} /></td>
-    <td className="px-3 py-3"><p>{percent(data?.revenue_growth)}</p><SourceLinks sources={data?.financial_sources.revenue_growth} /></td>
-    <td className="px-3 py-3"><p>{dollars(data?.net_income)}</p><SourceLinks sources={data?.financial_sources.net_income} /></td>
-    <td className="px-3 py-3"><p>{percent(data?.operating_margin)}</p><SourceLinks sources={data?.financial_sources.operating_margin} /></td>
-    <td className="px-3 py-3"><p>{dollars(data?.free_cash_flow)}</p><SourceLinks sources={data?.financial_sources.free_cash_flow} /></td>
-    <td className="px-3 py-3"><p>{ratio(multiples?.price_earnings)}</p><p className="text-[10px] text-muted-foreground">{manualCap.trim() && multiples ? "Your input" : multiples && data?.quote ? `Close ${formatDay(data.quote.date)}` : ""}</p></td>
-    <td className="px-3 py-3">{ratio(multiples?.price_sales)}</td>
-    <td className="px-3 py-3"><p>{ratio(multiples?.price_book)}</p>{data?.equity_source && <SourceLinks sources={[data.equity_source]} />}</td>
-  </tr>;
-}
-
-function CompareCompanies({ ticker, cutoff, sharedCap }: { ticker: string; cutoff: string; sharedCap: { value: string; setValue: (value: string) => void } }) {
-  const [query, setQuery] = useState("");
-  const [peers, setPeers] = useState<string[]>([]);
-  return <section className="space-y-3 border-t border-border/70 pt-5" aria-label="Compare companies">
-    <div><h3 className="type-title text-xl">Compare companies</h3>
-      <p className="mt-1 text-sm text-muted-foreground">Choose up to two other companies. Figures use the same research date and the latest comparable twelve-month period for each business.</p></div>
-    {peers.length < 2 && <div className="max-w-sm"><TickerSearch value={query} onChange={setQuery} onSelect={symbol => {
-      const next = symbol.toUpperCase();
-      if (next !== ticker && !peers.includes(next)) setPeers(current => [...current, next].slice(0, 2));
-      setQuery("");
-    }} placeholder="Search another company" /></div>}
-    <div className="overflow-x-auto border border-border/60">
-      <table className="w-full min-w-[780px] border-collapse text-left text-xs tabular-nums">
-        <thead className="border-b border-border bg-muted/35 text-muted-foreground"><tr>{["Company", "Revenue", "Growth", "Profit", "Operating margin", "Free cash flow", "P/E", "Price/sales", "Price/book"].map((label, index) => <th key={label} scope="col" className={`px-3 py-2 font-medium ${index === 0 ? "sticky left-0 z-10 bg-card" : ""}`}>{label}</th>)}</tr></thead>
-        <tbody>{[ticker, ...peers].map(symbol => <ComparisonRow key={`${symbol}:${cutoff}`} ticker={symbol} cutoff={cutoff} sharedCap={symbol === ticker ? sharedCap : undefined} onRemove={symbol === ticker ? undefined : () => setPeers(current => current.filter(item => item !== symbol))} />)}</tbody>
-      </table>
-    </div>
-    <p className="text-xs leading-relaxed text-muted-foreground">Scroll horizontally for valuation ratios. Different companies may report on different fiscal dates. Net revenue for banks and revenue for other companies are different concepts. Use market values in USD from the selected date; entered values are not verified. Missing and non-positive denominators are not assigned a multiple.</p>
-  </section>;
-}
-
-export function CompanyValuation({ ticker, cutoff }: { ticker: string; cutoff: string }) {
-  const { data, error, isLoading, mutate } = useSWR<ResearchValuation>(researchValuationPath(ticker, cutoff), fetcher, { shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 60_000 });
-  const [capInput, setCapInput] = useState({ cutoff, value: "" });
-  const manualCap = capInput.cutoff === cutoff ? capInput.value : "";
-  const setManualCap = (value: string) => setCapInput({ cutoff, value });
-  return <section className="space-y-5 border-t border-border/70 p-5 sm:p-6" aria-label="Valuation and comparisons">
+export function CompanyValuation({ ticker, cutoff, comparing }: { ticker: string; cutoff: string; comparing: boolean }) {
+  const primary = useSWR<ResearchValuation>(researchValuationPath(ticker, cutoff), fetcher, { shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 60_000 });
+  const { data, error, isLoading, mutate } = primary;
+  const [caps, setCaps] = useState<Record<string, string>>({});
+  const setCap = (symbol: string, value: string) => setCaps(current => ({ ...current, [symbol]: value }));
+  const manualCap = caps[ticker] ?? "";
+  return <>
+    {comparing && <CompareCompanies ticker={ticker} cutoff={cutoff} primary={primary} caps={caps} setCap={setCap} />}
+    <section hidden={comparing} className="space-y-5 border-t border-border/70 p-5 sm:p-6" aria-label="Valuation and comparisons">
     <div><p className="ui-label text-primary">Valuation</p><h2 className="mt-2 type-title text-[1.8rem]">What does the market value imply?</h2>
       <p className="mt-2 text-sm text-muted-foreground">Compare the value of all the company’s shares with its profit, revenue and cash flow over the last 12 months.</p></div>
     {isLoading && <p role="status" className="text-sm text-muted-foreground">Loading valuation inputs…</p>}
-    {error && <div className="border border-border p-3 text-sm">Valuation inputs couldn&apos;t be loaded. <Button className="mt-2" variant="outline" onClick={() => void mutate()}>Try again</Button></div>}
+    {!!error && <div className="border border-border p-3 text-sm">Valuation inputs couldn&apos;t be loaded. <Button className="mt-2" variant="outline" onClick={() => void mutate()}>Try again</Button></div>}
     {data?.status !== "available" && data && <p className="text-sm text-muted-foreground">A comparable twelve-month financial period is unavailable for this date. No valuation has been inferred from annual figures.</p>}
-    {data?.status === "available" && <ValuationInputs key={`${ticker}:${cutoff}`} data={data} ticker={ticker} manualCap={manualCap} setManualCap={setManualCap} />}
-    <CompareCompanies ticker={ticker} cutoff={cutoff} sharedCap={{ value: manualCap, setValue: setManualCap }} />
-  </section>;
+    {data?.status === "available" && <ValuationInputs data={data} ticker={ticker} manualCap={manualCap} setManualCap={value => setCap(ticker, value)} />}
+    <a href="#compare" className="inline-flex text-sm text-primary underline">Compare with another company</a>
+    </section>
+  </>;
 }
 
 function ValuationInputs({ data, ticker, manualCap, setManualCap }: { data: ResearchValuation; ticker: string; manualCap: string; setManualCap: (value: string) => void }) {

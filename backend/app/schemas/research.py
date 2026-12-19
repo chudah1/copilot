@@ -108,7 +108,10 @@ class ResearchValuationResponse(BaseModel):
     company_name: str
     as_of: date
     status: Literal["available", "unavailable", "unsupported"]
+    period_start: date | None = None
     period_end: date | None = None
+    revenue_tag: str | None = None
+    net_income_tag: str | None = None
     revenue: float | None = None
     revenue_label: str = "Revenue"
     net_income: float | None = None

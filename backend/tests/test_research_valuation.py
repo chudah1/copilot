@@ -24,6 +24,9 @@ def valuation_payload():
 def test_as_of_valuation_uses_ttm_and_point_in_time_shares():
     result = build_valuation_inputs("TEST", "1", valuation_payload(), CUTOFF, single_class=True)
     assert result["revenue"] == 500
+    assert result["period_start"] == date(2024, 4, 1)
+    assert result["revenue_tag"] == "RevenueFromContractWithCustomerExcludingAssessedTax"
+    assert result["net_income_tag"] == "NetIncomeLoss"
     assert result["net_income"] == 50
     assert result["free_cash_flow"] == 90
     assert result["shares"] == 100
@@ -79,6 +82,9 @@ async def test_public_valuation_route_historical_never_calls_quote_or_current_pr
         response = await client.get("/api/research/companies/TEST/valuation?as_of=2025-05-05")
         assert response.status_code == 200
         result = response.json()
+        assert result["period_start"] == "2024-04-01"
+        assert result["revenue_tag"] == "RevenueFromContractWithCustomerExcludingAssessedTax"
+        assert result["net_income_tag"] == "NetIncomeLoss"
         assert result["net_income"] == 50
         assert result["shares"] is None
         assert result["quote"] is None

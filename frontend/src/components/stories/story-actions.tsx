@@ -96,7 +96,7 @@ export function FollowStory({ story, compare }: { story: WatchTarget; compare?: 
           {busy ? "Checking filings…" : "Follow " + story.watch.label.toLowerCase()} <ArrowRight size={16} />
         </button>}
       <Link href={report} onClick={startResearch}>Research {story.company} <ArrowRight size={16} /></Link>
-      {compare && <Link href={"/research/" + compare.ticker} onClick={startResearch}>Research {compare.company} <ArrowRight size={16} /></Link>}
+      {compare && <Link href={report + "?compare=" + compare.ticker + "#compare"} onClick={startResearch}>Compare {story.company} and {compare.company} <ArrowRight size={16} /></Link>}
     </div>
     {error && <p role="alert">{error}</p>}
   </section>;

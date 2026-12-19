@@ -200,11 +200,23 @@ The prompts compare business figures, not stock returns or investment skill.
   story opens and seven-day returns against the editorial default before
   expanding the catalogue or adding more personalisation.
 
+### Phase 8: company comparisons
+
+- Open Compare on a company report, or follow a pair link such as
+  `/research/V?compare=MA#compare`. Search for up to two other companies.
+  The URL keeps tickers and any research date, never manual market values.
+- Growth uses the previous four quarters as its baseline. Profit and Cash
+  show net income and free cash flow per $100 of revenue. Preserve losses;
+  never calculate a ratio from missing or non-positive revenue.
+- Reuse the valuation endpoint. Include each reporting window and the SEC
+  concepts for revenue and net income. Explain differences without ranking
+  companies. Keep the filing links and market-value assumptions available.
+- Current reports offer context for four pairs: Visa/Mastercard, Nvidia/Amazon,
+  Costco/Netflix and McDonald’s/Starbucks. Historical comparisons omit current
+  descriptions and pair suggestions.
+
 ### Next experiments
 
-8. **Company comparisons.** Build on the existing comparison tools. Put two
-   business models side by side, with a question, dated figures and a clear
-   explanation when reporting periods or definitions differ.
 9. **Weekly briefing.** Use the existing digest and email preferences. Lead
    with changes at followed companies and include one related story. Don't
    send a second email or subscribe someone because they chose a topic.

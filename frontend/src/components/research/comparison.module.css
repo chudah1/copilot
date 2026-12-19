@@ -1,0 +1,56 @@
+.compare { padding: clamp(16px, 3vw, 34px); color: var(--ink); }
+.top, .compare header, .compare dl div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.top { gap: 18px; flex-wrap: wrap; }
+.top > div:nth-child(2) { width: min(100%, 340px); }
+.compare :is(h2,h3,h4) { font-weight: 600; line-height: 1.2; letter-spacing: -.035em; }
+.compare h2 { font-size: 23px; }
+.compare h3 { font-size: clamp(20px, 2.2vw, 28px); }
+.compare h4 { font-size: 19px; }
+.compare p, .compare details, .compare dl { font-size: 14px; line-height: 1.55; }
+.compare p { color: var(--subtle); margin-top: 6px; }
+.compare button, .compare summary, .compare a { cursor: pointer; color: var(--green); }
+.compare summary, .compare details a { padding: 10px 0; }
+.compare details a { display: block; }
+.compare details + details { border-top: 1px solid var(--rule); }
+.compare details[open] { padding-bottom: 10px; }
+.compare aside { margin-top: 14px; padding-left: 14px; border-left: 2px solid #a47637; }
+.compare aside p { color: #78501b; }
+.switches { display: flex; gap: 24px; border-bottom: 1px solid var(--rule); margin: 16px 0 22px; }
+.switches button { padding: 12px 0; font-size: 15px; color: var(--subtle); border-bottom: 2px solid transparent; }
+.switches [aria-pressed=true] { color: var(--green); border-color: currentColor; font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; margin: 26px 0 14px; }
+.grid[data-count="3"] { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.grid article { border-top: 2px solid var(--green); padding: 10px 0; min-width: 0; overflow-wrap: anywhere; }
+.grid header { min-height: 40px; }
+.grid header button { display: grid; place-items: center; min-width: 36px; height: 40px; }
+.grid .name { margin: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.result { margin: 16px 0; }
+.result strong { font-size: clamp(25px,3vw,34px); letter-spacing: -.04em; font-weight: 550; font-variant-numeric: tabular-nums; }
+.result p, .compare > p { font-size: 13px; }
+.grid dl { border-block: 1px solid var(--rule); padding: 10px 0; font-variant-numeric: tabular-nums; }
+.grid dl div { padding: 6px 0; }
+.grid dd { font-weight: 550; }
+.grid details dl { margin-top: 12px; }
+.empty { align-self: center; padding: 24px; background: #f0f3ec; border-radius: 10px; }
+.empty button { font-weight: 550; margin-top: 8px; min-height: 44px; }
+.compare .context { max-width: 80ch; color: var(--ink); margin-top: 14px; }
+/* Share row heights when dates, labels or ticker symbols wrap. */
+.grid:not([data-count="1"]) article { display: grid; grid-row: span 11; grid-template-rows: subgrid; row-gap: 0; }
+.grid:not([data-count="1"]) article > dl { grid-row: span 5; display: grid; grid-template-rows: subgrid; }
+.grid:not([data-count="1"]) article > dl div { justify-content: space-between; }
+.grid:not([data-count="1"]) article > details { align-self: start; }
+.grid:not([data-count="1"]) article > p:not(.name) { grid-row: span 10; }
+@media (max-width: 760px) {
+  .grid { gap: 14px; }
+  .top > div:nth-child(2) { width: 100%; }
+  .grid[data-count="1"] { grid-template-columns: 1fr; }
+  .empty { grid-row: 1; padding: 14px; }
+  .grid dl div { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .grid dt, .grid .name, .grid details, .result p { font-size: 12px; }
+  .grid dd { font-size: 15px; }
+  .grid[data-count="3"] header { flex-direction: column; align-items: flex-start; position: relative; }
+  .grid[data-count="3"] header button { position: absolute; right: -5px; top: -8px; }
+  .grid[data-count="3"] h4 { max-width: calc(100% - 24px); font-size: 15px; }
+  .grid[data-count="3"] .result p { font-size: 11px; }
+  .grid[data-count="3"] .result strong { font-size: clamp(17px,4.5vw,24px); }
+}

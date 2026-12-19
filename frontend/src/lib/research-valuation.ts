@@ -9,6 +9,9 @@ export interface ResearchValuation {
   company_name: string;
   as_of: string;
   status: "available" | "unavailable" | "unsupported";
+  period_start?: string | null;
+  revenue_tag?: string | null;
+  net_income_tag?: string | null;
   period_end: string | null;
   revenue: number | null;
   revenue_label: string;

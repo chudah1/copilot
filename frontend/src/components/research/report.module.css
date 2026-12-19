@@ -151,7 +151,7 @@
   .follow form > p:not([role]) { display: none; }
   .identity h1 { font-size: 30px; }
   .tabs { margin: 10px 0 16px; }
-  .tabs a { font-size: clamp(11px, 3.4vw, 14px); }
+  .tabs a { font-size: clamp(11px, 3.15vw, 14px); }
   .period { flex-direction: column-reverse; align-items: stretch; font-size: 12px; gap: 12px; }
   .period .switches { flex: 1; }
   .switches button { padding: 9px 4px; flex: auto; font-size: clamp(11px, 3.1vw, 13px); white-space: nowrap; }
@@ -177,6 +177,10 @@
   .date label { width: 100%; }
   .date input { flex: 1; font-size: 16px; }
   .tableWrap { font-size: 12px; }
+}
+@media (max-width: 370px) {
+  .tabs { display: grid; grid-template-columns: repeat(3,1fr); text-align: center; }
+  .tabs a { font-size: 13px; }
 }
 @media (max-width: 345px) {
   .selectors svg { display: none; }

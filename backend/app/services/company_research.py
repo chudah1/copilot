@@ -404,6 +404,7 @@ def _period_report(ticker: str, cik: str, data: dict, cutoff: date, period: str)
     period_label = "quarter" if period == "quarterly" else "four quarters"
     comparison = "same quarter a year earlier" if period == "quarterly" else "preceding four quarters"
     bank_revenue = revenue.tag == "RevenuesNetOfInterestExpense"
+    result.update(revenue_tag=revenue.tag, net_income_tag=net.tag if net else None)
     metric("revenue", "Net revenue" if bank_revenue else "Revenue", "How much does the business earn?" if bank_revenue else "How much does the business sell?", "Revenue after interest expense, before non-interest expenses." if bank_revenue else f"Total revenue over the {period_label}, before expenses.", revenue.value, "USD", revenue)
     metric("revenue_growth", "Net revenue growth" if bank_revenue else "Sales growth", "Is the business growing?", f"Change in revenue versus the {comparison}.", (revenue.value / prior.value - 1) * 100 if prior and prior.value > 0 else None, "percent", revenue, prior)
     if not bank_revenue:

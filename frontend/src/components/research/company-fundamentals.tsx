@@ -52,7 +52,7 @@ const PERIODS: { key: ResearchPeriod; label: string }[] = [
 ];
 
 
-const sections = ["Overview", "Financials", "Valuation", "Risks", "History"];
+const sections = ["Overview", "Financials", "Compare", "Valuation", "Risks", "History"];
 
 function subscribeSection(onChange: () => void) {
   window.addEventListener("hashchange", onChange);
@@ -193,7 +193,8 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
     }
   }, [section]);
   const [valuationDate, setValuationDate] = useState<string | null>(null);
-  if (section === "valuation" && valuationDate !== appliedDate) setValuationDate(appliedDate);
+  const showValuation = section === "valuation" || section === "compare";
+  if (showValuation && valuationDate !== appliedDate) setValuationDate(appliedDate);
   const router = useRouter();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [questions, setQuestions] = useState<ResearchQuestion[]>([]);
@@ -398,9 +399,9 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
         {error || isLoading || data?.status === "unsupported" ? status : <HistoryTable history={history} />}
         <p className="mt-4 text-xs text-muted-foreground">A dash means the figure wasn’t available. Reporting definitions can change across years.</p>
       </div>}
-      {valuationDate === appliedDate && <div hidden={section !== "valuation"} className="product-panel">
+      {valuationDate === appliedDate && <div hidden={!showValuation} className="product-panel">
         {data?.status === "unsupported" ? <p className="p-5 text-sm">Valuation isn’t available for this company.</p>
-          : <CompanyValuation key={appliedDate} ticker={ticker} cutoff={appliedDate} />}
+          : <CompanyValuation key={appliedDate} ticker={ticker} cutoff={appliedDate} comparing={section === "compare"} />}
       </div>}
       {section === "risks" && (historical ? <div className={styles.sheet}>
         <h2>Risk checks use current information</h2>
