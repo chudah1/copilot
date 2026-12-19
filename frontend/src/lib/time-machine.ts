@@ -84,6 +84,12 @@ export const cases = [
 }>;
 
 type Scenario = typeof cases[number];
+export const featuredCase = cases.find(item => item.id === "elm")!;
+
+export function featuredOpening(id: string | undefined) {
+  return id === featuredCase.id ? round(featuredCase, "opening", true) : undefined;
+}
+
 export type Listing = { company: string; ticker: string; year: string };
 
 function snapshot({ filed, end, figures, title, text }: Filing) {

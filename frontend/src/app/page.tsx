@@ -1,15 +1,19 @@
 import Link from "next/link";
-import { ArrowRight, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import { InfoTip } from "@/components/ui/info-tip";
-import { StoryShelf } from "@/components/stories/story-list";
+import { ArchiveClock } from "@/components/stories/archive-clock";
+import { StoryChart } from "@/components/stories/story-chart";
+import { getStory } from "@/lib/business-stories";
+import { featuredCase } from "@/lib/time-machine";
 import { MarketingNav } from "./_mkt/nav";
 import { MarketingFooter } from "./_mkt/footer";
 import { StressTestSearch } from "./_mkt/stress-test-search";
-import { ExampleReport, PositionExamples } from "./_mkt/home-examples";
+import { ExampleReport, FeaturedQuestion, PositionExamples } from "./_mkt/home-examples";
+import { Restaurant } from "./_mkt/restaurant";
 import styles from "./_mkt/home.module.css";
 
 export const metadata = {
-  title: "penKeep · Research a stock before you buy",
+  title: "penKeep · Understand the companies you invest in",
   description: "Look up a company’s sales, profit and cash flow. Read the filings, follow the figures you care about and keep track of why you invest.",
 };
 
@@ -22,28 +26,50 @@ const questions = [
 ];
 
 export default function LandingPage() {
+  const story = getStory("mcdonalds-rent")!;
+  const growth = Math.round((featuredCase.opening.figures[0] / featuredCase.prior[0] - 1) * 100);
   return (
     <div className={styles.home}>
       <MarketingNav />
       <main>
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
-            <h1 id="home-title">Understand a stock<br />before you buy it.</h1>
-            <p>See how sales, profit and cash flow have changed. No account needed.</p>
+            <h1 id="home-title">Understand the business<br />behind the stock.</h1>
+            <p>Explore sales, profit and cash flow. <span>No account needed.</span></p>
             <StressTestSearch />
           </div>
         </section>
 
-        <StoryShelf />
+        <FeaturedQuestion choices={story.choices} answer={story.answer} art={<Restaurant />}>
+          <p>{story.takeaway}</p>
+          <StoryChart chart={story.chart} />
+          <p>Many restaurant owners pay McDonald’s twice: rent for the site and royalties for using the brand.</p>
+          <div className={styles.references}>
+            <Link href={"/stories/" + story.slug}>Read the story <ArrowRight size={15} /></Link>
+            <a href={story.source} target="_blank" rel="noreferrer">Annual report <ArrowUpRight size={15} /></a>
+          </div>
+        </FeaturedQuestion>
+
+        <section className={styles.archive} aria-labelledby="archive-title">
+          <div className={styles.edition}>
+            <ArchiveClock />
+            <div>
+              <p className={styles.kicker}>Time Machine · {featuredCase.opening.filed.slice(0, 4)}</p>
+              <h2 id="archive-title">Would you have invested?</h2>
+              <p>This chipmaker’s sales grew {growth}% in a year. Now its distributors have more gaming chips than they can sell.</p>
+            </div>
+            <Link href={"/time-machine?case=" + featuredCase.id}>Play the mystery <ArrowRight size={17} /></Link>
+          </div>
+        </section>
         <section id="how-it-works" className={styles.section}>
           <ExampleReport />
         </section>
 
         <section id="try-it" className={styles.ownership}>
           <div className={styles.section}>
-            <p className={styles.kicker}>After you buy</p>
-            <h2>What would change your mind?</h2>
-            <p className={styles.description}>Write down why you invested. If a filing or news story challenges your reason, see it next to your original note.</p>
+            <p className={styles.kicker}>For shares you own</p>
+            <h2>Would you still buy it today?</h2>
+            <p className={styles.description}>Write down why you invested. When news or results challenge that reason, compare them with your original note.</p>
             <PositionExamples />
             <div className={styles.terms}>
               <span>Decision record <InfoTip label="Decision record" align="center">Your original reason, the evidence you reviewed and what you decided to do, saved together.</InfoTip></span>

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, ArrowUpRight } from "lucide-react";
 import { getStory, stories } from "@/lib/business-stories";
 import { StoryArt } from "@/components/stories/story-art";
+import { StoryChart } from "@/components/stories/story-chart";
 import { CopyLink, FollowStory, Guess } from "@/components/stories/story-actions";
 import { StoryList } from "@/components/stories/story-list";
 import styles from "@/components/stories/stories.module.css";
@@ -29,8 +30,6 @@ export async function generateMetadata({ params }: Props) {
 export default async function StoryPage({ params }: Props) {
   const story = getStory((await params).slug);
   if (!story) notFound();
-  const { chart } = story;
-  const max = chart.unit === "%" ? 100 : Math.max(...chart.values.map(([, n]) => n));
   const index = stories.indexOf(story);
   const next = [...stories.slice(index + 1), ...stories.slice(0, index)].slice(0, 3);
   return <main className={styles.reader}>
@@ -50,14 +49,7 @@ export default async function StoryPage({ params }: Props) {
       <div className={styles.column}>
         <Guess key={story.slug} story={story}>
           <p>{story.takeaway}</p>
-          <figure className={styles.chart}>
-            <figcaption>{chart.caption}</figcaption>
-            {chart.values.map(([name, amount]) => <div key={name}>
-              <span>{name}</span>
-              <div><div style={{ width: amount / max * 100 + "%" }} /></div>
-              <strong>{chart.unit === "%" ? amount + "%" : "$" + amount.toFixed(2) + "bn"}</strong>
-            </div>)}
-          </figure>
+          <StoryChart chart={story.chart} />
         </Guess>
         <p>{story.explanation}</p>
         <p>{story.caveat}</p>

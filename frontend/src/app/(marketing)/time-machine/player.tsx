@@ -64,9 +64,9 @@ function CallLog({ calls }: { calls: Call[] }) {
     </div>)}</div>;
 }
 
-export function Player({ count, initialTicker }: { count: number; initialTicker?: string }) {
+export function Player({ count, initialTicker, initialCase }: { count: number; initialTicker?: string; initialCase?: Round }) {
   const [ticker, setTicker] = useState(initialTicker);
-  const [current, setCurrent] = useState<Round>();
+  const [current, setCurrent] = useState<Round | undefined>(initialCase);
   const opening = useSWR<Round>(ticker && !current ? replayPath(ticker, "opening") : null, fetcher, frozen);
   const report = current ?? opening.data;
   const [calls, setCalls] = useState<Call[]>([]);

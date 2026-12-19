@@ -50,7 +50,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
                 textTransform: "uppercase",
               }}
             >
-              {story ? "Business stories" : "Decision memory for investors"}
+              {story ? "Business stories" : "Company research"}
             </span>
           </div>
         </div>
@@ -65,7 +65,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               letterSpacing: "-0.045em",
             }}
           >
-            {story?.company ?? "Your broker records the trade."}
+            {story?.company ?? "Understand the business"}
           </div>
           <div
             style={{
@@ -77,7 +77,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               letterSpacing: "-0.045em",
             }}
           >
-            {story?.title ?? "penKeep remembers the decision."}
+            {story?.title ?? "behind the stock."}
           </div>
           <div
             style={{
@@ -89,7 +89,7 @@ export function renderSocialCard(story?: { company: string; title: string; intro
               lineHeight: 1.4,
             }}
           >
-            {story?.intro ?? "Write down why you bought. See those notes again when something important changes."}
+            {story?.intro ?? "See how a company makes money, follow its results and check whether your reasons for investing still hold."}
           </div>
         </div>
 

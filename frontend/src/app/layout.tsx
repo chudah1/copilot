@@ -3,9 +3,9 @@ import { Cormorant, JetBrains_Mono, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth";
 
-const siteTitle = "penKeep · Your investment decisions, remembered";
+const siteTitle = "penKeep · Understand the companies you invest in";
 const siteDescription =
-  "Record what you believed, watch the evidence, and revisit the decision when reality has tested it.";
+  "See how a business makes money, follow its results and check whether your reasons for investing still hold.";
 
 const cormorant = Cormorant({
   subsets: ["latin"],

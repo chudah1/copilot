@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, round } from "../src/lib/time-machine.ts";
+import { cases, featuredCase, featuredOpening, round } from "../src/lib/time-machine.ts";
 import { storyQuestion } from "../src/lib/business-stories.ts";
+
+test("the homepage opens the advertised mystery without exposing the answer", () => {
+  const opening = featuredOpening(featuredCase.id);
+  assert.deepEqual(opening, round(featuredCase, "opening", true));
+  assert.equal(opening?.title, "Can a chipmaker grow beyond gaming?");
+  assert.equal(featuredOpening(undefined), undefined);
+  assert.equal(featuredOpening("unknown"), undefined);
+  assert.equal(featuredOpening(featuredCase.ticker), undefined);
+});
 
 test("each case spans three fiscal years and links to three dated filings", () => {
   assert.equal(cases.length, 5);

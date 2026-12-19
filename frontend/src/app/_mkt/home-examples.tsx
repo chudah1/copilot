@@ -1,10 +1,43 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowRight, ArrowUpRight, Check, Mail } from "lucide-react";
+import type { BusinessStory } from "@/lib/business-stories";
 import { startResearch } from "@/lib/research-timing";
 import styles from "./home.module.css";
+
+export function FeaturedQuestion({ choices, answer, art, children }: Pick<BusinessStory, "choices" | "answer"> & {
+  art: React.ReactNode; children: React.ReactNode;
+}) {
+  const [choice, choose] = useState<number | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  return <section className={styles.feature} aria-labelledby="business-question">
+    <div>
+      <div className={styles.byline}>
+        <span>Business stories · 2025</span>
+        <Link href="/stories">All stories <ArrowRight size={15} /></Link>
+      </div>
+      <h2 id="business-question">Did McDonald’s collect more in rent or royalties?</h2>
+      <div className={styles.choices} role="group" aria-labelledby="business-question">
+        {choices.map((name, i) => <button key={name} aria-pressed={choice === i} data-correct={choice !== null && i === answer}
+          onClick={() => {
+            choose(i);
+            requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest" }));
+          }}>{choice !== null && i === answer && <Check size={16} aria-hidden />}{name}</button>)}
+      </div>
+    </div>
+    <div className={styles.reveal} ref={panel}>
+      {choice === null && art}
+      <div role="status" aria-atomic="true">
+        {choice !== null && <>
+          <strong>{choice === answer ? "That’s right." : "It was " + choices[answer].toLowerCase() + "."}</strong>
+          {children}
+        </>}
+      </div>
+    </div>
+  </section>;
+}
 
 const examples = [
   { label: "Your reason", title: "What needs to stay true?",
@@ -33,9 +66,13 @@ export function ExampleReport() {
   return (
     <div className={styles.example}>
       <div>
-        <p className={styles.kicker}>Inside a report</p>
-        <h2>Read the numbers<br />in plain English.</h2>
-        <p className={styles.description}>Compare six years of Apple’s results, then check the numbers in its annual reports. Follow Apple to see what changes in the next filing, even if you don’t own shares.</p>
+        <p className={styles.kicker}>Following a company</p>
+        <h2>What changed since you last looked?</h2>
+        <p className={styles.description}>Pick a figure to follow, even if you don’t own shares. When Apple reports again, you can get the new number by email.</p>
+        <div className={styles.email} aria-live="polite">
+          <span><Mail size={16} aria-hidden /> Sample email · Apple’s 2025 results</span>
+          <p>{label === "Cash flow" ? "Operating cash flow" : label} {amounts[5] > amounts[4] ? "rose" : "fell"} from <strong>{billions(amounts[4])}</strong> in 2024 to <strong>{billions(amounts[5])}</strong> in 2025.</p>
+        </div>
         <Link href="/research/AAPL" onClick={startResearch} className={styles.link}>Explore Apple’s report <ArrowRight size={17} /></Link>
       </div>
       <article className={styles.report} aria-label="Apple financial report example">
