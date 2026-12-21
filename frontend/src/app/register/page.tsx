@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
+import { FollowPreview } from "@/components/auth/follow-preview";
+import { followPreview } from "@/lib/following";
 import { Button } from "@/components/ui/button";
 import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
@@ -13,7 +15,7 @@ import { safeAuthRedirect } from "@/lib/auth-redirect";
 import { WaitlistForm } from "@/app/_mkt/waitlist-form";
 
 function RegisterPageInner() {
-  const { register } = useAuth();
+  const { register, isLoading } = useAuth();
   const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -21,7 +23,7 @@ function RegisterPageInner() {
   const [loading, setLoading] = useState(false);
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/research") : null;
-  const followTicker = redirectTo?.match(/^\/research\/([A-Z0-9._-]+)\?follow=/)?.[1];
+  const follow = isLoading ? null : followPreview(redirectTo);
 
   const passwordOk = password.length >= 8;
 
@@ -67,8 +69,9 @@ function RegisterPageInner() {
   return (
     <AuthShell
 
-      title={followTicker ? `Follow ${followTicker}` : "Create your account"}
-      description="Save companies and see what changes in their filings. No portfolio needed."
+      title={follow?.questions ? `Follow ${follow.ticker}` : "Create your account"}
+      description={follow ? undefined : "Save companies and see what changes in their filings. No portfolio needed."}
+      context={follow && <FollowPreview follow={follow} />}
       footer={(
         <p className="text-sm text-muted-foreground text-center">
           Already have an account?{" "}
@@ -126,7 +129,7 @@ function RegisterPageInner() {
           )}
 
           <Button type="submit" className="h-12 w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
-            <span className="text-sm font-medium">Create account</span>
+            <span className="text-sm font-medium">{follow?.questions ? `Create account and follow ${follow.ticker}` : "Create account"}</span>
           </Button>
         </form>
       </div>

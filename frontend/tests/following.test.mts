@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, reasonStarter, type Follow } from "../src/lib/following.ts";
+import test, { type TestContext } from "node:test";
+import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, followPreview, pendingFollow, prepareFollow, reasonStarter, type Follow } from "../src/lib/following.ts";
 import type { ResearchQuestion } from "../src/lib/research-intent.ts";
 
 const original: ResearchQuestion = {
@@ -55,25 +55,68 @@ test("a starter uses the selected figure and leaves the reason to the investor",
   assert.equal(reasonStarter("TEST", [original]), "Operating margin was 18.0% for the quarter ending 31 Mar 2025. I own TEST because ");
 });
 
-test("auth continuation needs an unexpired intent in this tab, not just a URL", t => {
-  let stored = "";
+function mockTab(t: TestContext) {
+  const tab = { stored: "" };
   const prior = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
   t.after(() => {
     if (prior) Object.defineProperty(globalThis, "sessionStorage", prior);
     else Reflect.deleteProperty(globalThis, "sessionStorage");
   });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
-    getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; }, removeItem: () => { stored = ""; },
+    getItem: () => tab.stored, setItem: (_key: string, value: string) => { tab.stored = value; }, removeItem: () => { tab.stored = ""; },
   } });
-  const next = new URL(prepareFollow("TEST", [original], original.as_of), "https://penkeep.io");
-  assert.equal(next.searchParams.get("as_of"), original.as_of);
-  assert.ok(!next.toString().includes("margin"));
-  const id = next.searchParams.get("follow")!;
+  return tab;
+}
+
+test("auth preview keeps the report period and date in the URL but the questions in this tab", t => {
+  const tab = mockTab(t);
+  const next = prepareFollow("TEST", [original], original.as_of, "quarterly");
+  const url = new URL(next, "https://penkeep.io");
+  const id = url.searchParams.get("follow")!;
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(Object.fromEntries(url.searchParams), { follow: id, as_of: original.as_of, period: "quarterly" });
+  assert.equal(url.hash, "");
+  assert.deepEqual(followPreview(next), { ticker: "TEST", questions: [original] });
+  assert.equal(followPreview("/research/TEST?period=quarterly"), null);
+  assert.equal(followPreview("https://example.com" + next), null);
   assert.equal(pendingFollow("OTHER", id), null);
   assert.equal(pendingFollow("TEST", "invalid"), null);
-  assert.deepEqual(pendingFollow("TEST", id), [original]);
-  stored = JSON.stringify({ ...JSON.parse(stored), at: Date.now() - 3_600_001 });
-  assert.equal(pendingFollow("TEST", id), null);
-  finishFollow();
-  assert.equal(pendingFollow("TEST", id), null);
+  tab.stored = "";
+  assert.deepEqual(followPreview(next), { ticker: "TEST", questions: null });
+});
+
+test("a pending follow expires at exactly one hour and cannot start in the future", t => {
+  mockTab(t);
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const next = prepareFollow("TEST", [original], "");
+  now = start - 1;
+  assert.equal(followPreview(next)?.questions, null);
+  now = start + 3_599_999;
+  assert.deepEqual(followPreview(next)?.questions, [original]);
+  now++;
+  assert.equal(followPreview(next)?.questions, null);
+});
+
+test("invalid selections cannot be prepared or resumed from storage", t => {
+  const tab = mockTab(t);
+  const next = prepareFollow("TEST", [original], "");
+  const draft = JSON.parse(tab.stored);
+  for (const questions of [[], [original, original], [{ ...original, question: "  " }], [{ ...original, sources: [] }]]) {
+    assert.throws(() => prepareFollow("TEST", questions, ""), /Choose/);
+    tab.stored = JSON.stringify({ ...draft, questions });
+    assert.equal(followPreview(next)?.questions, null);
+  }
+});
+
+test("completion of an earlier save cannot erase a newer intent for the same company", t => {
+  mockTab(t);
+  const prepare = () => new URL(prepareFollow("TEST", [original], ""), "https://penkeep.io").searchParams.get("follow")!;
+  const older = prepare();
+  const newer = prepare();
+  finishFollow(older);
+  assert.deepEqual(pendingFollow("TEST", newer), [original]);
+  finishFollow(newer);
+  assert.equal(pendingFollow("TEST", newer), null);
 });

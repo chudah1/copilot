@@ -40,6 +40,11 @@ function isQuestion(q: ResearchQuestion) {
       && Number.isFinite(Date.parse(s.filed_at)) && Number.isFinite(Date.parse(s.period_end)));
 }
 
+export function isQuestionSelection(items: unknown): items is ResearchQuestion[] {
+  return Array.isArray(items) && items.length >= 1 && items.length <= 3 && items.every(isQuestion)
+    && new Set(items.map(questionId)).size === items.length;
+}
+
 export function loggedQuestions(entry: ConvictionLogEntry): ResearchQuestion[] {
   const saved = entry.metadata_json?.research_questions;
   return Array.isArray(saved) ? saved.filter(isQuestion) : [];
@@ -65,8 +70,7 @@ export function readResearch(ticker: string): CaseResearch | null {
   try {
     const { research, savedAt } = JSON.parse(sessionStorage.getItem(storageKey(ticker)) ?? "{}");
     if (!Number.isFinite(savedAt) || Date.now() - savedAt > 86_400_000 || savedAt > Date.now()
-      || research?.ticker !== ticker.toUpperCase() || !Array.isArray(research.questions)
-      || !research.questions.length || research.questions.length > 3 || !research.questions.every(isQuestion)) return null;
+      || research?.ticker !== ticker.toUpperCase() || !isQuestionSelection(research.questions)) return null;
     return research;
   } catch {
     return null;

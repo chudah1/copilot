@@ -132,12 +132,15 @@ export function CompanyFundamentals({ ticker }: ReportProps) {
   </Suspense>;
 }
 
-function applyDate(date: string) {
+function applyReportOption(key: "as_of" | "period", value: string) {
   const url = new URL(window.location.href);
-  if (date) url.searchParams.set("as_of", date);
-  else url.searchParams.delete("as_of");
+  if (value) url.searchParams.set(key, value);
+  else url.searchParams.delete(key);
   window.history.replaceState(null, "", url);
 }
+
+const applyDate = (date: string) => applyReportOption("as_of", date);
+const setPeriod = (period: ResearchPeriod) => applyReportOption("period", period);
 
 function DatedFundamentals({ ticker }: ReportProps) {
   const appliedDate = useSearchParams().get("as_of") ?? "";
@@ -182,8 +185,9 @@ function FinancialReport({ ticker, appliedDate, today }: ReportProps & { applied
     const next = "/connect?" + new URLSearchParams({ source: "research", ticker });
     router.push(auth ? `/${auth}?${new URLSearchParams({ next })}` : next);
   }
-  const [period, setPeriod] = useState<ResearchPeriod>();
-  const editingQuestions = useSearchParams().get("edit_questions") === "1";
+  const params = useSearchParams();
+  const period = PERIODS.find(option => option.key === params.get("period"))?.key;
+  const editingQuestions = params.get("edit_questions") === "1";
   useEffect(() => {
     if (!editingQuestions) return;
     const draft = readResearch(ticker);
@@ -266,7 +270,7 @@ function FinancialReport({ ticker, appliedDate, today }: ReportProps & { applied
           </div>}
         </div>
         <div className={styles.follow} id="follow-company">
-          <FollowCompany ticker={ticker} defaults={defaults} historical={historical}
+          <FollowCompany ticker={ticker} defaults={defaults} historical={historical} period={period}
             questions={questions} restoreQuestions={setQuestions} />
           {questions.length > 0 && <a className="mt-2 inline-block text-xs underline" href="#research-questions">Review questions ({questions.length})</a>}
         </div>

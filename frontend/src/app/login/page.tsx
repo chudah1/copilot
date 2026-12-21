@@ -6,6 +6,8 @@ import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
+import { FollowPreview } from "@/components/auth/follow-preview";
+import { followPreview } from "@/lib/following";
 import { Button } from "@/components/ui/button";
 import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
@@ -13,7 +15,7 @@ import { REGISTRATION_OPEN } from "@/lib/registration";
 import { safeAuthRedirect } from "@/lib/auth-redirect";
 
 function LoginPageInner() {
-  const { login } = useAuth();
+  const { login, isLoading } = useAuth();
   const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -23,7 +25,7 @@ function LoginPageInner() {
   const [showPassword, setShowPassword] = useState(false);
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/dashboard") : null;
-  const followTicker = redirectTo?.match(/^\/research\/([A-Z0-9._-]+)\?follow=/)?.[1];
+  const follow = isLoading ? null : followPreview(redirectTo);
   const destination = redirectTo?.startsWith("/research") ? "Opening research" :
     !redirectTo || redirectTo === "/dashboard" ? "Opening your portfolio" : "Opening your page";
 
@@ -45,8 +47,8 @@ function LoginPageInner() {
   return (
     <AuthShell
 
-      title={followTicker ? `Follow ${followTicker}` : "Welcome back"}
-      description={followTicker ? "Sign in to save this company. No shares needed." : undefined}
+      title={follow?.questions ? `Follow ${follow.ticker}` : "Welcome back"}
+      context={follow && <FollowPreview follow={follow} />}
       footer={(
         <p className="text-sm font-medium text-center">
           No account?{" "}
@@ -128,7 +130,7 @@ function LoginPageInner() {
 
           <Button type="submit" className="h-12 w-full" loading={loading || handoff}>
             <span className="text-sm font-medium">
-              {handoff ? destination : loading ? "Signing in" : "Sign in"}
+              {handoff ? destination : loading ? "Signing in" : follow?.questions ? `Sign in and follow ${follow.ticker}` : "Sign in"}
             </span>
           </Button>
         </form>

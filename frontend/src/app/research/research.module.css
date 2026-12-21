@@ -1,11 +1,11 @@
 .page {
   --forest: #174e37;
-  --muted: #585d51;
   --rule: #dcdace;
   width: min(1120px, 100% - 64px);
   margin: 40px auto 76px;
   color: #1c3027;
 }
+.page > header { --muted: #585d51; }
 .page h1 {
   font: 600 clamp(30px, 3vw, 38px)/1.16 var(--font-geist), sans-serif;
   letter-spacing: -.04em;

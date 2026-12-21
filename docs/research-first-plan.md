@@ -298,6 +298,21 @@ page views. A browser can use the product without answering the prompt.
 - Check first-report time alongside research attempts → reports and reports →
   follows. A faster local test does not establish a change in real conversion.
 
+### Phase 11C: first follow
+
+- On a report, name the figures Follow will compare when the company reports
+  again. Start with the report defaults or use up to three edited questions.
+- Show the selected figures, values and reporting periods on both sign-up and
+  sign-in. Keep personal questions in this tab, not in the URL. Return to the
+  same report date and manual period. A copied, invalid or expired request
+  cannot follow a company by itself.
+- After a successful save, show the figures the server returned and link to
+  the expanded company in Following. Existing questions are never silently
+  replaced. A failed save keeps the selection for retry. Email stays optional.
+- Compare the ordered report → follow rate, Follow → auth completion and time
+  to first follow with the 11B baseline. Check seven-day returns once a full
+  week has elapsed. No new telemetry, model calls or email jobs are required.
+
 ### Voice experiment (not scheduled)
 
 First test “Ask about this report” with text and citations to the displayed

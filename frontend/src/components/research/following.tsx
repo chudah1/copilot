@@ -10,9 +10,10 @@ import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, type Follow } from "@/lib/following";
-import { metricValue, questionId, saveResearch, type ResearchQuestion } from "@/lib/research-intent";
+import { metricValue, questionId, saveResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 import { Button } from "@/components/ui/button";
 import { ResearchQuestions } from "./research-questions";
+import { FollowFigures, figurePeriod } from "./follow-figures";
 import styles from "./following.module.css";
 import { recordMilestone } from "@/lib/research-timing";
 import { recordVisit } from "@/lib/activation";
@@ -37,7 +38,6 @@ function FilingLinks({ item, label }: { item: ResearchQuestion; label: string })
 }
 
 function ComparedFigure({ prior, latest }: Change) {
-  const period = { quarterly: "Quarter", ttm: "12 months", annual: "Year" }[latest.period];
   const values = comparedValues(prior, latest);
   return <div className={styles.figure}>
     <div className={styles.caption}><span>{latest.label}</span><span>{figureUpdate(prior, latest)}</span></div>
@@ -46,7 +46,7 @@ function ComparedFigure({ prior, latest }: Change) {
       {[prior, latest].map((item, index) => <div key={index}>
         <span>{index ? "Latest" : "Previous"}</span>
         <strong>{values[index]}</strong>
-        <span>{["current_ratio", "deposits"].includes(item.key) ? "As of" : period + " ended"} {dateText(item.period_end)}</span>
+        <span>{figurePeriod(item)}</span>
         <FilingLinks item={item} label={index ? "Latest" : "Previous"} />
       </div>)}
       <ArrowRight size={17} aria-hidden="true" />
@@ -121,7 +121,7 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
         <h3>New filing updates</h3>
         {changes.map((change, index) => <ComparedFigure key={index} {...change} />)}
         <Button size="lg" disabled={busy} onClick={() => void update(false)}><Check /> Mark as read</Button>
-      </> : !missing && <p>No unread updates.</p>}
+      </> : inline && !missing && <p>No unread updates.</p>}
       {row.latest.map((q, index) => q && !changes.some(change => change.latest === q) && <div key={index}>
         <div className={styles.current}><span>{q.label} · {dateText(q.period_end)}</span><strong>{metricValue(q)}</strong></div>
         <FilingLinks item={q} label={q.label} />
@@ -133,6 +133,7 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
       </details>
       <div className={styles.actions}>
         {!inline && <Link href={reportPath}>Open report <ArrowRight size={14} /></Link>}
+        {inline && <Link href="/settings#following-emails">Choose email updates</Link>}
         <button onClick={addPosition}>I own {row.ticker} · Use this research</button>
         {confirm ? <div className={styles.confirm}>
           <span>Remove {row.ticker} and its questions from Following?</span>
@@ -177,8 +178,8 @@ export function FollowingList({ full = false, company }: { full?: boolean; compa
   </section>;
 }
 
-export function FollowCompany({ ticker, questions, defaults, historical, restoreQuestions }: {
-  ticker: string; questions: ResearchQuestion[]; defaults: ResearchQuestion[]; historical: boolean;
+export function FollowCompany({ ticker, questions, defaults, historical, period, restoreQuestions }: {
+  ticker: string; questions: ResearchQuestion[]; defaults: ResearchQuestion[]; historical: boolean; period?: ResearchPeriod;
   restoreQuestions: (items: ResearchQuestion[]) => void;
 }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -186,61 +187,69 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
   const router = useRouter();
   const params = useSearchParams();
   const intent = params.get("follow");
-  const started = useRef(false);
+  const started = useRef<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [alreadyFollowing, setAlreadyFollowing] = useState(false);
+  const [result, setResult] = useState<"tracking" | "existing" | "expired" | null>(null);
   const row = data?.find(item => item.ticker === ticker);
   const follow = useCallback(async (selected: ResearchQuestion[], replace = false) => {
+    if (!selected.length) return;
     setBusy(true);
     setError("");
+    setResult(null);
     try {
       if (!isAuthenticated) {
-        const next = prepareFollow(ticker, selected, params.get("as_of") ?? "");
+        const next = prepareFollow(ticker, selected, params.get("as_of") ?? "", period);
         recordVisit("follow_auth");
         router.push((REGISTRATION_OPEN ? "/register?" : "/login?") + new URLSearchParams({ next }));
         return;
       }
-      const body = { ticker, research: selected.length ? { ticker, questions: selected } : undefined };
+      const body = { ticker, research: { ticker, questions: selected } };
       const saved = replace ? await api.put<Follow>(endpoint + "/" + ticker, body) : await api.post<Follow>(endpoint, body);
-      const different = !replace && selected.length > 0 && (saved.questions.length !== selected.length ||
+      const different = !replace && (saved.questions.length !== selected.length ||
         selected.some((q, i) => questionId(q) !== questionId(saved.questions[i]) || q.question.trim() !== saved.questions[i].question));
-      setAlreadyFollowing(different);
+      setResult(different ? "existing" : "tracking");
       if (different) restoreQuestions(selected);
-      await mutate(previous => [saved, ...(previous ?? []).filter(item => item.ticker !== ticker)], { revalidate: true });
+      void mutate(previous => [saved, ...(previous ?? []).filter(item => item.ticker !== ticker)], { revalidate: true });
       if (!replace && !different) recordMilestone("following");
-      document.getElementById("follow-company")?.scrollIntoView({ block: "nearest" });
       if (intent) {
-        finishFollow();
+        finishFollow(intent);
         const url = new URL(window.location.href);
+        if (url.searchParams.get("follow") !== intent) return;
         url.searchParams.delete("follow");
         window.history.replaceState(null, "", url);
       }
+      document.getElementById("follow-company")?.scrollIntoView({ block: "nearest" });
     } catch (cause) {
       if (intent && !replace) restoreQuestions(selected);
       setError(getErrorMessage(cause, "We couldn’t save this company. Try again."));
     } finally { setBusy(false); }
-  }, [isAuthenticated, intent, mutate, params, restoreQuestions, router, ticker]);
+  }, [isAuthenticated, intent, mutate, params, period, restoreQuestions, router, ticker]);
   useEffect(() => {
-    if (!intent || isLoading || !isAuthenticated || started.current) return;
-    const selected = pendingFollow(ticker, intent);
-    if (selected === null) return;
+    if (!intent || isLoading || !isAuthenticated || started.current === intent) return;
     const timer = window.setTimeout(() => {
-      started.current = true;
-      void follow(selected);
+      started.current = intent;
+      const selected = pendingFollow(ticker, intent);
+      if (selected) void follow(selected);
+      else setResult("expired");
     }, 0);
     return () => window.clearTimeout(timer);
   }, [follow, intent, isAuthenticated, isLoading, ticker]);
+  const expired = result === "expired" && <p role="status" className="text-sm text-muted-foreground">
+    Your selection is no longer available in this tab. Nothing changed. <a className="underline" href="#financials">Choose figures again</a>
+  </p>;
+  const destination = `/research?company=${encodeURIComponent(ticker)}`;
   if (row) return <div className="space-y-2">
     <form id="follow-research" onSubmit={event => {
       event.preventDefault();
       if (!busy && questions.length && window.confirm("Replace your followed questions and reset their comparisons?")) void follow(questions, true);
     }} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {alreadyFollowing && questions.length > 0 && <p className="text-sm" role="status">
+    {expired}
+    {result === "existing" && questions.length > 0 && <p className="text-sm" role="status">
       You already follow {ticker}. We kept your original questions. <a className="underline" href="#research-questions">Review your new selection</a>
     </p>}
-    {historical ? <p className="text-sm" role="status">Following {ticker}. <Link className="underline" href="/research">See the latest figures in Following</Link></p>
+    {historical ? <p className="text-sm" role="status">Following {ticker}</p>
       : <>
         <Button variant="outline" size="lg" popoverTarget="following-details">
           <Check /> Following {ticker} <ChevronDown />
@@ -252,22 +261,29 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
           </div>
           <FollowCard row={row} changes={changedFigures(row)} inline />
         </div>
-        {changedFigures(row).length > 0 && <button popoverTarget="following-details" className="block text-sm text-primary underline">See updates</button>}
       </>}
-    <Link className="block text-xs text-primary underline underline-offset-4" href="/settings#following-emails">Choose email updates</Link>
+    {result === "tracking" && <div role="status" className="space-y-2">
+      <span className="sr-only">Following {ticker}</span>
+      <FollowFigures questions={row.questions} />
+    </div>}
+    <Link className="inline-flex items-center gap-1 text-sm text-primary" href={destination}>
+      {historical ? "See latest figures in Following" : changedFigures(row).length ? "See updates in Following" : "View in Following"} <ArrowRight size={14} />
+    </Link>
   </div>;
-  if (!defaults.length && !intent && !questions.length) return null;
   const tracking = questions.length ? questions : defaults;
+  if (intent && !isLoading && isAuthenticated && !error && !result) return <p role="status" className="text-sm">Saving your figures…</p>;
+  if (!tracking.length) return expired || null;
   return <form id="follow-research" className="space-y-2" onSubmit={event => {
     event.preventDefault();
-    if (!busy && !isLoading) void follow(questions.length ? questions : defaults);
+    if (!busy && !isLoading) void follow(tracking);
   }}>
     <Button type="submit" size="lg" className="h-11 px-4" loading={busy} disabled={isLoading || questions.some(q => !q.question.trim())}>
       {!busy && <Plus />} Follow {ticker}
     </Button>
-    {tracking.length > 0 && <p className="text-xs leading-relaxed text-muted-foreground">
-      Track {new Intl.ListFormat("en-GB").format(tracking.map(q => q.label.toLowerCase()))}.
-    </p>}
+    <p className="text-xs leading-relaxed text-muted-foreground">
+      Compare {new Intl.ListFormat("en-GB").format(tracking.map(q => q.label.toLowerCase()))} when {ticker} reports again.
+    </p>
+    {expired}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }

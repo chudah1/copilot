@@ -3,10 +3,11 @@ import Link from "next/link";
 import { PenKeepMark } from "@/app/_mkt/mark";
 
 export function AuthShell({
-  title, description, children, footer,
+  title, description, context, children, footer,
 }: {
   title: string;
   description?: string;
+  context?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
 }) {
@@ -23,6 +24,7 @@ export function AuthShell({
           <header>
             <h1 className="type-title text-3xl sm:text-4xl">{title}</h1>
             {description && <p className="mt-3 leading-relaxed text-muted-foreground">{description}</p>}
+            {context}
           </header>
           {children}
           {footer}

@@ -1,4 +1,4 @@
-import { metricValue, type ResearchQuestion } from "./research-intent.ts";
+import { isQuestionSelection, metricValue, type ResearchPeriod, type ResearchQuestion } from "./research-intent.ts";
 
 export interface Follow {
   ticker: string;
@@ -57,23 +57,40 @@ export function reasonStarter(ticker: string, questions: ResearchQuestion[]) {
 
 // A copied URL must never be enough to subscribe another account.
 const KEY = "penkeep:follow-request";
-export function prepareFollow(ticker: string, questions: ResearchQuestion[], date: string) {
+export function prepareFollow(ticker: string, questions: ResearchQuestion[], date: string, period?: ResearchPeriod) {
+  if (!isQuestionSelection(questions)) throw new Error("Choose up to three figures with a question for each.");
   const id = crypto.randomUUID();
-  sessionStorage.setItem(KEY, JSON.stringify({ id, ticker, questions, at: Date.now() }));
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify({ id, ticker, questions, at: Date.now() }));
+  } catch {
+    throw new Error("Allow storage in this tab to keep your figures while you sign in.");
+  }
   const params = new URLSearchParams({ follow: id });
   if (date) params.set("as_of", date);
+  if (period) params.set("period", period);
   return `/research/${encodeURIComponent(ticker)}?${params}`;
 }
 
 export function pendingFollow(ticker: string, id: string): ResearchQuestion[] | null {
   try {
     const draft = JSON.parse(sessionStorage.getItem(KEY) ?? "{}");
-    if (draft.id !== id || draft.ticker !== ticker || !Array.isArray(draft.questions)
-      || !Number.isFinite(draft.at) || Date.now() - draft.at > 3_600_000) return null;
+    const age = Date.now() - draft.at;
+    if (!id || draft.id !== id || draft.ticker !== ticker || !isQuestionSelection(draft.questions)
+      || !Number.isFinite(draft.at) || age < 0 || age >= 3_600_000) return null;
     return draft.questions;
   } catch { return null; }
 }
 
-export function finishFollow() {
-  try { sessionStorage.removeItem(KEY); } catch { /* Already saved remotely. */ }
+export function followPreview(next: string | null) {
+  const match = next?.match(/^\/research\/([A-Z0-9][A-Z0-9._-]{0,19})\?([^#]+)/);
+  if (!match) return null;
+  const [, ticker, query] = match;
+  const id = new URLSearchParams(query).get("follow");
+  return id ? { ticker, questions: pendingFollow(ticker, id) } : null;
+}
+
+export function finishFollow(id: string) {
+  try {
+    if (JSON.parse(sessionStorage.getItem(KEY) ?? "{}").id === id) sessionStorage.removeItem(KEY);
+  } catch { /* Already saved remotely. */ }
 }
