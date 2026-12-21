@@ -282,6 +282,22 @@ page views. A browser can use the product without answering the prompt.
   the denominator. `pending` is still waiting; a null rate means no eligible
   browsers. Use a window longer than seven days. Background jobs don't count.
 
+### Phase 11B: first useful report
+
+- Keep the homepage search and one-click examples. Exact matches for familiar
+  names and tickers resolve locally. Submit skips the typing delay. If lookup
+  fails, the reader can explicitly open a ticker; don't guess a share class.
+- Start the filing request on selection, not on hover or while typing. Reuse
+  that request on the report. Load valuation, comparison and risk tools on demand.
+- Lead with the change in sales and net profit or loss per $100 of sales, using
+  sourced figures from the selected period only. Label banks' net revenue.
+  Keep the company description expandable and name the figures Follow will save.
+- Only the default undated report requests `period=ttm&fallback=annual`. If a
+  full 12 months cannot be verified, show the verified financial year with its
+  date and an explanation. Keep manual periods and dated requests exact.
+- Check first-report time alongside research attempts → reports and reports →
+  follows. A faster local test does not establish a change in real conversion.
+
 ### Voice experiment (not scheduled)
 
 First test “Ask about this report” with text and citations to the displayed

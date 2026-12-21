@@ -10,7 +10,7 @@ class ApiClient {
     const send = (token: string | null) => fetch(`${apiUrl}${path}`, {
       ...options,
       headers: {
-        "Content-Type": "application/json",
+        ...(options.body != null ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...activationHeaders(options.method, path),
         ...(options.headers as Record<string, string>),

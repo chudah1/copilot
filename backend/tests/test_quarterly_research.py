@@ -135,3 +135,43 @@ async def test_endpoint_accepts_period_and_rejects_unknown_period(client):
         assert metrics(response.json())["revenue"]["value"] == 500
         response = await client.get("/api/research/companies/TEST?period=monthly")
         assert response.status_code == 422
+
+
+def annual_only():
+    return {"entityName": "Test", "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+        row(460, "2024-01-01", "2024-12-31", "2025-02-20", 4, "10-K"),
+    ]}}}}}
+
+
+async def test_first_report_can_fall_back_to_a_verified_annual_filing(client):
+    with patch("app.routes.research.get_company_facts", AsyncMock(return_value=("1", annual_only()))) as fetch:
+        response = await client.get("/api/research/companies/TEST?period=ttm&fallback=annual")
+        fetch.assert_awaited_once_with("TEST")
+    assert response.status_code == 200
+    report = response.json()
+    assert (report["period"], report["status"]) == ("annual", "available")
+    assert report["period_end"] == "2024-12-31"
+    assert metrics(report)["revenue"]["value"] == report["history"][0]["revenue"] == 460
+    assert report["source_url"] == report["history"][0]["source"]["url"]
+
+
+async def test_no_fallback_for_explicit_or_dated_periods(client):
+    with patch("app.routes.research.get_company_facts", AsyncMock(return_value=("1", annual_only()))):
+        for query, period in [
+            ("period=ttm", "ttm"),
+            ("period=ttm&fallback=annual&as_of=2025-05-01", "ttm"),
+            ("period=quarterly&fallback=annual", "quarterly"),
+        ]:
+            report = (await client.get("/api/research/companies/TEST?" + query)).json()
+            assert (report["period"], report["status"]) == (period, "unavailable")
+
+
+async def test_fallback_preserves_available_ttm_unsupported_and_unverifiable_reports(client):
+    stale = annual_only()
+    stale["facts"]["us-gaap"]["NetIncomeLoss"] = {"units": {"USD": [
+        row(50, "2025-01-01", "2025-12-31", "2026-02-20", 5, "10-K"),
+    ]}}
+    for company, status in [(("1", payload()), "available"), (None, "unsupported"), (("1", stale), "unavailable")]:
+        with patch("app.routes.research.get_company_facts", AsyncMock(return_value=company)):
+            report = (await client.get("/api/research/companies/TEST?period=ttm&fallback=annual")).json()
+            assert (report["period"], report["status"]) == ("ttm", status)

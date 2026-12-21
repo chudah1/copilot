@@ -29,13 +29,17 @@
   line-height: 1.06;
 }
 .identity h1 { font-size: clamp(30px, 3.8vw, 44px); margin: 5px 0 10px; overflow-wrap: anywhere; }
-.description { max-width: 78ch; margin-top: 10px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
-.description button { color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+.lead { max-width: 66ch; font-size: clamp(17px, 1.45vw, 20px); line-height: 1.45; text-wrap: pretty; margin: 12px 0; }
+.fallback { margin-bottom: 16px; font-size: 14px; color: var(--subtle); }
+.description summary { cursor: pointer; color: var(--green); font-weight: 500; }
+.description summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.description[open] { order: 1; width: 100%; }
+.description p { max-width: 78ch; margin-top: 8px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .description span { color: var(--subtle); font-size: 12px; }
 .meta, .chartFoot, .period, .sources { color: var(--subtle); font-size: 13px; }
 .meta, .period, .chartFoot, .date, .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .meta a svg, .period a svg, .chartFoot svg, .more svg, .watch a svg, .date a svg, .tableWrap svg { width: 15px; height: 15px; }
-.follow { text-align: right; max-width: 320px; scroll-margin-top: 120px; }
+.follow { text-align: right; max-width: 230px; scroll-margin-top: 120px; }
 .follow:empty { display: none; }
 .tabs { display: flex; gap: 36px; border-bottom: 1px solid var(--border); margin: 14px 0 24px; }
 .tabs a { color: var(--subtle); font-size: 15px; padding: 15px 0 13px; margin-bottom: -1px; border-bottom: 3px solid transparent; }
@@ -146,9 +150,14 @@
 @media (max-width: 600px) {
   .report { margin: 12px auto 32px; }
   .heading { display: flex; flex-wrap: wrap; gap: 16px 8px; justify-content: space-between; }
-  .identity { order: 2; width: 100%; }
-  .follow { max-width: 100%; }
-  .follow form > p:not([role]) { display: none; }
+  .identity { width: 100%; }
+  .follow { max-width: 100%; text-align: left; }
+  .follow form:not(:empty) { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .follow form > button { margin: 0; }
+  .follow form > p:not([role]) { flex: 1; min-width: 115px; text-wrap: pretty; }
+  .follow form > [role=alert] { width: 100%; }
+  .lead { margin: 8px 0; }
+  .meta { gap: 8px 14px; }
   .identity h1 { font-size: 30px; }
   .tabs { margin: 10px 0 16px; }
   .tabs a { font-size: clamp(11px, 3.15vw, 14px); }

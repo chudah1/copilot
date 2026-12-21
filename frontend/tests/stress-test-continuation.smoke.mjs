@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const [researchSource, authSource, connectSource, onboardingSource] = await Promise.all([
-  readFile(new URL("../src/app/research/[ticker]/page.tsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/components/research/risk-check.tsx", import.meta.url), "utf8"),
   readFile(new URL("../src/lib/auth.tsx", import.meta.url), "utf8"),
   readFile(new URL("../src/app/connect/page.tsx", import.meta.url), "utf8"),
   readFile(new URL("../src/app/onboarding/page.tsx", import.meta.url), "utf8"),

@@ -4,6 +4,39 @@ export interface TickerResult {
   exchange: string;
 }
 
+// A small fast path for the examples and familiar searches. Keep the full
+// symbol lookup for ambiguous inputs; in particular don't guess a share class.
+export const searchExamples = [
+  { ticker: "NVDA", name: "NVIDIA" },
+  { ticker: "AAPL", name: "Apple" },
+  { ticker: "MSFT", name: "Microsoft" },
+];
+const commonCompanies = [
+  ...searchExamples,
+  { ticker: "AMZN", name: "Amazon" },
+  { ticker: "COST", name: "Costco" },
+  { ticker: "MCD", name: "McDonald’s" },
+  { ticker: "NFLX", name: "Netflix" },
+  { ticker: "SBUX", name: "Starbucks" },
+  { ticker: "UBER", name: "Uber" },
+  { ticker: "TSLA", name: "Tesla" },
+  { ticker: "META", name: "Meta" },
+  { ticker: "AMD", name: "Advanced Micro Devices" },
+  { ticker: "V", name: "Visa" },
+  { ticker: "MA", name: "Mastercard" },
+];
+const normalize = (term: string) => term.trim().toUpperCase().replace(/['’]/g, "");
+
+export function instantCompany(query: string) {
+  const term = normalize(query);
+  return commonCompanies.find(row => row.ticker === term || normalize(row.name) === term);
+}
+
+export function directSymbol(query: string) {
+  const term = query.trim().toUpperCase();
+  return /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(term) ? term : null;
+}
+
 function getSearchPriority(query: string, result: TickerResult) {
   const normalizedQuery = query.trim().toUpperCase();
   const ticker = result.ticker.toUpperCase();

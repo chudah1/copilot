@@ -5,13 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Link2 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { api } from "@/lib/api";
 import { prepareFollow } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { startResearch } from "@/lib/research-timing";
+import { prepareReport } from "@/lib/report-request";
 import { recordVisit } from "@/lib/activation";
 import { useFollowing } from "@/components/research/use-following";
-import { storyQuestion, type BusinessStory, type StoryReport, type WatchTarget } from "@/lib/business-stories";
+import { storyQuestion, type BusinessStory, type WatchTarget } from "@/lib/business-stories";
 import styles from "./stories.module.css";
 
 export function CopyLink() {
@@ -69,9 +68,8 @@ export function FollowStory({ story, compare }: { story: WatchTarget; compare?: 
   async function follow() {
     setBusy(true);
     setError("");
-    startResearch();
     try {
-      const result = await api.get<StoryReport>("/api/research/companies/" + story.ticker + "?period=ttm");
+      const result = await prepareReport(story.ticker);
       const question = storyQuestion(story, result);
       if (!question) {
         setError("This figure isn’t available for the latest 12 months. Open the company report to see what’s available.");
@@ -97,8 +95,8 @@ export function FollowStory({ story, compare }: { story: WatchTarget; compare?: 
         !existing && <button className={styles.primary} onClick={follow} disabled={busy || isLoading}>
           {busy ? "Checking filings…" : "Follow " + story.watch.label.toLowerCase()} <ArrowRight size={16} />
         </button>}
-      <Link href={report} onClick={startResearch}>Research {story.company} <ArrowRight size={16} /></Link>
-      {compare && <Link href={report + "?compare=" + compare.ticker + "#compare"} onClick={startResearch}>Compare {story.company} and {compare.company} <ArrowRight size={16} /></Link>}
+      <Link href={report} onNavigate={() => void prepareReport(story.ticker)}>Research {story.company} <ArrowRight size={16} /></Link>
+      {compare && <Link href={report + "?compare=" + compare.ticker + "#compare"} onNavigate={() => void prepareReport(story.ticker)}>Compare {story.company} and {compare.company} <ArrowRight size={16} /></Link>}
     </div>
     {error && <p role="alert">{error}</p>}
   </section>;

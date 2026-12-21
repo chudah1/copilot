@@ -257,6 +257,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
     <Link className="block text-xs text-primary underline underline-offset-4" href="/settings#following-emails">Choose email updates</Link>
   </div>;
   if (!defaults.length && !intent && !questions.length) return null;
+  const tracking = questions.length ? questions : defaults;
   return <form id="follow-research" className="space-y-2" onSubmit={event => {
     event.preventDefault();
     if (!busy && !isLoading) void follow(questions.length ? questions : defaults);
@@ -264,7 +265,9 @@ export function FollowCompany({ ticker, questions, defaults, historical, restore
     <Button type="submit" size="lg" className="h-11 px-4" loading={busy} disabled={isLoading || questions.some(q => !q.question.trim())}>
       {!busy && <Plus />} Follow {ticker}
     </Button>
-    <p className="text-xs text-muted-foreground">{questions.length ? `Track ${questions.length} selected figure${questions.length === 1 ? "" : "s"}.` : "Track new filings."}</p>
+    {tracking.length > 0 && <p className="text-xs leading-relaxed text-muted-foreground">
+      Track {new Intl.ListFormat("en-GB").format(tracking.map(q => q.label.toLowerCase()))}.
+    </p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }

@@ -5,20 +5,15 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
-import { rankMatches, type TickerResult } from "@/lib/ticker-matches";
+import { directSymbol, instantCompany, rankMatches, searchExamples, type TickerResult } from "@/lib/ticker-matches";
 import { startResearch } from "@/lib/research-timing";
+import { prepareReport } from "@/lib/report-request";
 import { recordVisit } from "@/lib/activation";
 import styles from "./home.module.css";
 
-const examples = [
-  { ticker: "NVDA", name: "NVIDIA" },
-  { ticker: "AAPL", name: "Apple" },
-  { ticker: "MSFT", name: "Microsoft" },
-];
-
 export function SearchExamples() {
   return <div className={styles.examples}><span>Try</span>
-    {examples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onClick={startResearch}>{name}</Link>)}
+    {searchExamples.map(({ ticker, name }) => <Link key={ticker} href={`/research/${ticker}`} onNavigate={() => void prepareReport(ticker)}>{name}</Link>)}
   </div>;
 }
 
@@ -38,6 +33,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
   const [index, setIndex] = useState(-1);
   const [open, setOpen] = useState(false);
   const show = open && Boolean(query.trim());
+  const direct = !onSelect && !matches.length && (status === "done" || status === "error") ? directSymbol(query) : null;
 
   useEffect(() => () => { clearTimeout(timer.current); request.current++; }, []);
 
@@ -55,7 +51,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
       onSelect(ticker);
       return;
     }
-    startResearch();
+    void prepareReport(ticker);
     router.push(`/research/${encodeURIComponent(ticker)}`);
   }
 
@@ -73,7 +69,14 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
       startResearch();
       recordVisit("research_started");
     }
+    const instant = instantCompany(term);
+    if (instant) {
+      setMatches([{ ...instant, exchange: "" }]);
+      setStatus("done");
+      return;
+    }
     timer.current = setTimeout(async () => {
+      timer.current = undefined;
       try {
         const results = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(term)}`);
         if (version !== request.current) return;
@@ -89,12 +92,12 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
 
   function submitSearch() {
     const term = query.trim().toUpperCase();
-    const example = examples.find(e => e.ticker === term || e.name.toUpperCase() === term);
+    const example = instantCompany(term);
     if (!term) field.current?.focus();
     else if (matches[index]) go(matches[index].ticker);
     else if (example) go(example.ticker);
     else if (matches.length) go(matches[0].ticker);
-    else if (show && status === "loading") submitPending.current = true;
+    else if (show && status === "loading" && !timer.current) submitPending.current = true;
     else lookup(query, true);
   }
 
@@ -126,8 +129,11 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
       {show && <div className={styles.dropdown}>
         <div role="status" className={matches.length ? "sr-only" : styles.message}>
           {status === "loading" ? "Searching…" : status === "error" ? "Search is unavailable. Please try again." :
-            matches.length ? `${matches.length} matches` : "No matches found. Try another name or ticker."}
+            matches.length ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}` : "No results. Try another name or ticker."}
         </div>
+        {direct && <button type="button" className={styles.direct} onMouseDown={e => e.preventDefault()} onClick={() => go(direct)}>
+          Open {direct} as a ticker <ArrowRight size={16} />
+        </button>}
         <ul id="company-matches" aria-label="Matching companies" role="listbox">
           {matches.map((m, i) => <li key={m.ticker} id={"match-" + i} role="option" aria-selected={index === i}
             onMouseDown={e => e.preventDefault()} onClick={() => go(m.ticker)}>

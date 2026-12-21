@@ -1,6 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rankMatches } from "../src/lib/ticker-matches.ts";
+import { directSymbol, instantCompany, rankMatches, searchExamples } from "../src/lib/ticker-matches.ts";
+
+test("exact names and symbols open locally without guessing incomplete or ambiguous names", () => {
+  for (const row of searchExamples) {
+    assert.equal(instantCompany(row.name.toUpperCase())?.ticker, row.ticker);
+    assert.equal(instantCompany(row.ticker.toLowerCase())?.ticker, row.ticker);
+  }
+  assert.equal(instantCompany("  costco ")?.ticker, "COST");
+  assert.equal(instantCompany("McDonald's")?.ticker, "MCD");
+  for (const term of ["", "Alphabet", "Goog", "micros", "AAPL.L", "McDonald’s Corp"]) {
+    assert.equal(instantCompany(term), undefined);
+  }
+});
+
+test("direct lookup after a failed search only offers a ticker-shaped option", () => {
+  for (const symbol of ["brk.b", "SHEL.L", "jpm", "F", "BRK-B"]) {
+    assert.equal(directSymbol(symbol), symbol.toUpperCase());
+  }
+  for (const query of ["", "a company", "longname", "../x", "AMZN?period=ttm", "_"]) {
+    assert.equal(directSymbol(query), null);
+  }
+});
 
 test("search ranks an exact ticker ahead of name and prefix matches without reordering the input", () => {
   const rows = [

@@ -90,6 +90,8 @@
   font-size: 15px;
 }
 .message { padding: 14px; }
+.direct { display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-weight: 500; color: var(--forest); }
+.direct:hover { text-decoration: underline; text-underline-offset: 4px; }
 .feature, .edition {
   width: min(1200px, 90%);
   margin: auto;

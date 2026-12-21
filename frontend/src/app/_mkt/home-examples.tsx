@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { ArrowRight, ArrowUpRight, Check, Mail } from "lucide-react";
 import type { BusinessStory } from "@/lib/business-stories";
-import { startResearch } from "@/lib/research-timing";
+import { prepareReport } from "@/lib/report-request";
 import styles from "./home.module.css";
 
 export function FeaturedQuestion({ choices, answer, art, children }: Pick<BusinessStory, "choices" | "answer"> & {
@@ -73,7 +73,7 @@ export function ExampleReport() {
           <span><Mail size={16} aria-hidden /> Sample email · Apple’s 2025 results</span>
           <p>{label === "Cash flow" ? "Operating cash flow" : label} {amounts[5] > amounts[4] ? "rose" : "fell"} from <strong>{billions(amounts[4])}</strong> in 2024 to <strong>{billions(amounts[5])}</strong> in 2025.</p>
         </div>
-        <Link href="/research/AAPL" onClick={startResearch} className={styles.link}>Explore Apple’s report <ArrowRight size={17} /></Link>
+        <Link href="/research/AAPL" onNavigate={() => void prepareReport("AAPL")} className={styles.link}>Explore Apple’s report <ArrowRight size={17} /></Link>
       </div>
       <article className={styles.report} aria-label="Apple financial report example">
         <div className={styles.reportHead}>

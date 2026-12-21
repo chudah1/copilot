@@ -462,7 +462,14 @@ def _annual_history(data: dict, cik: str, cutoff: date) -> list[dict]:
     return history
 
 
-def build_company_research(ticker: str, cik: str, data: dict[str, Any], as_of: date, period: str = "annual") -> dict:
+def build_company_research(
+    ticker: str, cik: str, data: dict[str, Any], as_of: date, period: str = "annual", *,
+    fallback_to_annual: bool = False,
+) -> dict:
     report = _annual_report(ticker, cik, data, as_of) if period == "annual" else _period_report(ticker, cik, data, as_of, period)
+    if fallback_to_annual and period == "ttm" and report["status"] == "unavailable":
+        annual = _annual_report(ticker, cik, data, as_of)
+        if annual["status"] == "available":
+            report = annual
     report["history"] = _annual_history(data, cik, as_of)
     return report

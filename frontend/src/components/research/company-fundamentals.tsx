@@ -1,49 +1,32 @@
 "use client";
 
-import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowRight, ArrowUpRight, CalendarDays, Search } from "lucide-react";
 import Link from "next/link";
-import type { AnnualResult } from "@/lib/annual-trends";
+import { growthSentence, reportLead, reportPath, type FinancialMetric, type ResearchSnapshot } from "@/lib/research-report";
+import { fetchReport } from "@/lib/report-request";
 import { AnnualTrends, HistoryTable, dateLabel } from "./annual-trends";
 import styles from "./report.module.css";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
-import { CompanyValuation } from "@/components/research/research-valuation";
 import { Finding } from "@/components/research/research-questions";
 import { FollowCompany, useFollowing } from "@/components/research/following";
 import { startResearch, recordMilestone } from "@/lib/research-timing";
 import { getChoice, recordVisit, subscribeChoice } from "@/lib/activation";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { metricValue, questionId, readResearch, saveResearch, type FinancialSource, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
+import { metricValue, questionId, readResearch, saveResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 
-interface FinancialMetric {
-  key: string;
-  label: string;
-  question: string;
-  definition: string;
-  value: number | null;
-  unit: "USD" | "percent" | "ratio";
-  sources: FinancialSource[];
-}
-
-interface ResearchSnapshot {
-  ticker: string;
-  company_name: string;
-  as_of: string;
-  status: "available" | "unavailable" | "unsupported";
-  period_start: string | null;
-  period_end: string | null;
-  filed_at: string | null;
-  source_url: string | null;
-  currency: "USD";
-  period?: ResearchPeriod;
-  metrics: FinancialMetric[];
-  history?: AnnualResult[];
-}
+const RiskCheck = dynamic(() => import("./risk-check"), {
+  loading: () => <p role="status">Loading risk check…</p>,
+});
+const CompanyValuation = dynamic(() => import("./research-valuation").then(m => m.CompanyValuation), {
+  loading: () => <p role="status">Loading financial tools…</p>,
+});
 
 type CompanyProfile = { name: string; description?: string | null; industry: string | null; exchange: string | null; fiscal_year_end: string | null; filings_url: string };
 const PERIODS: { key: ResearchPeriod; label: string }[] = [
@@ -70,20 +53,6 @@ function useReportSection() {
   return "overview";
 }
 
-function BusinessDescription({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const sentenceEnd = text.search(/(?<=.{45})[.!?](?=\s|$)/);
-  const cut = sentenceEnd > 0 && sentenceEnd < 225 ? sentenceEnd + 1 : text.lastIndexOf(" ", 200);
-  const short = cut > 0 && cut < text.length - 20 && text.length > 160;
-  return <p className={styles.description}>
-    {expanded || !short ? text : text.slice(0, cut) + (cut === sentenceEnd + 1 ? "" : "…")}{" "}
-    {short && <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? "Show less" : "Read more"}
-    </button>}
-    {(!short || expanded) && <span> · Yahoo Finance</span>}
-  </p>;
-}
-
 function watchQuestion(metrics: FinancialMetric[]) {
   const value = (key: string) => metrics.find(metric => metric.key === key)?.value;
   const cash = metrics.find(metric => metric.key === "operating_cash_flow");
@@ -102,9 +71,7 @@ function metricContext(metric: FinancialMetric, period: ResearchPeriod) {
   const value = metric.value;
   if (value === null) return "No comparable figure was available in this filing.";
   if (metric.key === "revenue_growth") {
-    const comparison = period === "quarterly" ? "the same quarter last year" : period === "ttm" ? "the preceding twelve months" : "the previous year";
-    const subject = metric.label === "Net revenue growth" ? "Net revenue" : "Sales";
-    return value === 0 ? `${subject} stayed flat compared with ${comparison}.` : `${subject} ${value > 0 ? "rose" : "fell"} ${Math.abs(value).toFixed(1)}% compared with ${comparison}.`;
+    return growthSentence(value, metric.label === "Net revenue growth", period);
   }
   if (metric.key === "operating_margin") {
     return value < 0 ? `The company lost about ${Math.abs(value).toFixed(1)} cents from operations for each dollar of sales.` : `About ${value.toFixed(1)} cents per dollar of sales remained as operating profit.`;
@@ -157,11 +124,11 @@ function MetricCard({ metric, period, selected, full, toggle }: {
   );
 }
 
-type ReportProps = { ticker: string; children: ReactNode };
+type ReportProps = { ticker: string };
 
-export function CompanyFundamentals({ ticker, children }: ReportProps) {
+export function CompanyFundamentals({ ticker }: ReportProps) {
   return <Suspense fallback={<p role="status">Loading financial research…</p>}>
-    <DatedFundamentals ticker={ticker}>{children}</DatedFundamentals>
+    <DatedFundamentals ticker={ticker} />
   </Suspense>;
 }
 
@@ -172,7 +139,7 @@ function applyDate(date: string) {
   window.history.replaceState(null, "", url);
 }
 
-function DatedFundamentals({ ticker, children }: ReportProps) {
+function DatedFundamentals({ ticker }: ReportProps) {
   const appliedDate = useSearchParams().get("as_of") ?? "";
   const today = new Date().toISOString().slice(0, 10);
   if (appliedDate && (!/^\d{4}-\d{2}-\d{2}$/.test(appliedDate) || appliedDate > today ||
@@ -182,11 +149,16 @@ function DatedFundamentals({ ticker, children }: ReportProps) {
       <Button variant="outline" onClick={() => applyDate("")}>View latest filings</Button>
     </div>;
   }
-  return <FinancialReport ticker={ticker} appliedDate={appliedDate} today={today}>{children}</FinancialReport>;
+  return <FinancialReport ticker={ticker} appliedDate={appliedDate} today={today} />;
 }
 
-function FinancialReport({ ticker, appliedDate, today, children }: ReportProps & { appliedDate: string; today: string }) {
+function FinancialReport({ ticker, appliedDate, today }: ReportProps & { appliedDate: string; today: string }) {
   const section = useReportSection();
+  const historical = Boolean(appliedDate && appliedDate < today);
+  const showRisk = section === "risks" && !historical;
+  // Load on first use and keep the draft and any running check across tabs.
+  const [riskOpened, setRiskOpened] = useState(showRisk);
+  if (showRisk && !riskOpened) setRiskOpened(true);
   // The draft form may not have mounted when the browser first follows the hash.
   useEffect(() => {
     if (section === "financials" && window.location.hash === "#research-questions") {
@@ -210,7 +182,7 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
     const next = "/connect?" + new URLSearchParams({ source: "research", ticker });
     router.push(auth ? `/${auth}?${new URLSearchParams({ next })}` : next);
   }
-  const [period, setPeriod] = useState<ResearchPeriod>("ttm");
+  const [period, setPeriod] = useState<ResearchPeriod>();
   const editingQuestions = useSearchParams().get("edit_questions") === "1";
   useEffect(() => {
     if (!editingQuestions) return;
@@ -222,17 +194,18 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
     }, 0);
     return () => window.clearTimeout(restore);
   }, [editingQuestions, ticker]);
-  const key = `/api/research/companies/${encodeURIComponent(ticker)}?period=${period}${appliedDate ? `&as_of=${appliedDate}` : ""}`;
-  const { data, error, isLoading, mutate } = useSWR<ResearchSnapshot>(key, fetcher, {
+  const key = reportPath(ticker, period, appliedDate);
+  const { data, error, isLoading, mutate } = useSWR<ResearchSnapshot>(key, fetchReport, {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
     dedupingInterval: 60_000,
   });
-  const historical = Boolean(appliedDate && appliedDate < today);
   const usage = useSyncExternalStore(subscribeChoice, getChoice, () => "disabled" as const);
+  const overview = section === "overview";
+  const financials = section === "financials";
   useEffect(() => { startResearch(); }, []);
   useEffect(() => {
-    if (data?.status !== "available" || error) return;
+    if (!(overview || financials) || data?.status !== "available" || error) return;
     function viewed() {
       if (document.visibilityState !== "visible") return;
       recordVisit("report");
@@ -241,24 +214,24 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
     viewed();
     document.addEventListener("visibilitychange", viewed);
     return () => document.removeEventListener("visibilitychange", viewed);
-  }, [data, error, usage]);
+  }, [data, error, usage, overview, financials]);
   const { data: profile } = useSWR<CompanyProfile | null>(
     !historical && data?.status !== "unsupported" ? `/api/research/companies/${encodeURIComponent(ticker)}/profile` : null,
     fetcher,
     { revalidateOnFocus: false, shouldRetryOnError: false, dedupingInterval: 60_000 },
   );
-  const reportedPeriod = data?.period ?? period;
+  const reportedPeriod = data?.period ?? period ?? "ttm";
   const defaults = data?.status === "available" && !error
     ? ["revenue_growth", "net_income", "operating_cash_flow", "revenue"].flatMap(key => {
       const metric = data.metrics.find(m => m.key === key);
       if (!metric || metric.value === null || !metric.sources.length || !data.period_end) return [];
       return [{ ...metric, value: metric.value, period: reportedPeriod, period_end: data.period_end, as_of: data.as_of }];
     }).slice(0, 3) : [];
-  const periodLabel = reportedPeriod === "quarterly" ? "Quarter ended" : reportedPeriod === "ttm" ? "12 months ended" : "FY ended";
+  const periodLabel = reportedPeriod === "quarterly" ? "Quarter ended" : reportedPeriod === "ttm" ? "12 months ended" : "Financial year ended";
   const history = data?.history ?? [];
-  const financials = section === "financials";
-  const overview = section === "overview";
   const available = data?.status === "available" && !error;
+  const lead = overview && available ? reportLead(data.metrics, reportedPeriod) : null;
+  const usedAnnual = period === undefined && !appliedDate && reportedPeriod === "annual";
   const name = profile?.name || data?.company_name || ticker;
   const status = <>
         {isLoading && <div className="space-y-3" role="status"><p className="text-sm text-muted-foreground">Reading financial filings…</p><div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{[1, 2, 3].map((item) => <div key={item} className="h-28 animate-pulse border border-border/60 bg-muted/40" />)}</div></div>}
@@ -267,8 +240,8 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
           <p className="text-sm leading-relaxed text-muted-foreground">Financial research is currently available for companies we can match to US SEC filings. We don&apos;t have coverage for this ticker yet. <a className="underline" href="#risks">Open the risk check</a>.</p>
         )}
         {data?.status === "unavailable" && !error && (
-          <div className="space-y-3"><p className="text-sm leading-relaxed text-muted-foreground">No complete comparable {period === "ttm" ? "four-quarter period" : period === "quarterly" ? "quarter" : "financial year"} was available by {dateLabel(data.as_of)}. </p>
-            {period !== "annual" && <Button variant="outline" onClick={() => setPeriod("annual")}>View financial year instead</Button>}
+          <div className="space-y-3"><p className="text-sm leading-relaxed text-muted-foreground">No complete comparable {reportedPeriod === "ttm" ? "four-quarter period" : reportedPeriod === "quarterly" ? "quarter" : "financial year"} was available by {dateLabel(data.as_of)}. </p>
+            {reportedPeriod !== "annual" && <Button variant="outline" onClick={() => setPeriod("annual")}>View financial year instead</Button>}
           </div>
         )}
 
@@ -282,11 +255,15 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
         <div className={styles.identity}>
           <p className={styles.eyebrow}>{ticker}{!historical && profile?.exchange && " · " + profile.exchange}</p>
           <h1>{name}</h1>
+          {lead && <p className={styles.lead} aria-live="polite">{lead}</p>}
           {!historical && profile && <div className={styles.meta}>
             {profile.industry && <span>{profile.industry}</span>}
+            {overview && profile.description && <details className={styles.description}>
+              <summary>About the business</summary>
+              <p>{profile.description} <span>· Yahoo Finance</span></p>
+            </details>}
             <a href={profile.filings_url} target="_blank" rel="noreferrer">SEC filings <ArrowUpRight /></a>
           </div>}
-          {overview && !historical && profile?.description && <BusinessDescription text={profile.description} />}
         </div>
         <div className={styles.follow} id="follow-company">
           <FollowCompany ticker={ticker} defaults={defaults} historical={historical}
@@ -312,11 +289,14 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
           </div>
           <div className="flex items-center gap-2">
             <div role="group" className={styles.switches} aria-label="Financial period">
-              {PERIODS.map(option => <button key={option.key} aria-pressed={period === option.key} onClick={() => setPeriod(option.key)}>{option.label}</button>)}
+              {PERIODS.map(option => <button key={option.key} aria-pressed={reportedPeriod === option.key} onClick={() => {
+                if (reportedPeriod !== option.key) setPeriod(option.key);
+              }}>{option.label}</button>)}
             </div>
             <InfoTip label="Financial period">A quarter covers three months. Last 12 months ends at the latest reported quarter. Financial year uses the annual report. The trend chart always shows full financial years.</InfoTip>
           </div>
         </div>
+        {available && usedAnnual && <p className={styles.fallback}>We couldn’t verify the latest 12 months, so these figures cover the last reported financial year.</p>}
         <div aria-live="polite">{status}</div>
       </>}
 
@@ -333,7 +313,7 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
                   <dd className={metric.value !== null && metric.value < 0 ? styles.loss : ""}>
                     {metric.value === null ? "—" : metricValue(metric)}
                   </dd>
-                  {key !== "revenue" && <dd>{metricContext(metric, reportedPeriod)}</dd>}
+                  {(key === "operating_cash_flow" || metric.value === null) && <dd>{metricContext(metric, reportedPeriod)}</dd>}
                 </div>;
               })}
             </dl>
@@ -413,11 +393,12 @@ function FinancialReport({ ticker, appliedDate, today, children }: ReportProps &
         {data?.status === "unsupported" ? <p className="p-5 text-sm">Valuation isn’t available for this company.</p>
           : <CompanyValuation key={appliedDate} ticker={ticker} cutoff={appliedDate} comparing={section === "compare"} />}
       </div>}
-      {section === "risks" && (historical ? <div className={styles.sheet}>
+      {section === "risks" && historical && <div className={styles.sheet}>
         <h2>Risk checks use current information</h2>
         <p className="my-4 text-sm">Return to the latest filings to run a risk check for {ticker}.</p>
         <Button onClick={() => applyDate("")}>Use latest filings</Button>
-      </div> : children)}
+      </div>}
+      {riskOpened && <div hidden={!showRisk}><RiskCheck ticker={ticker} /></div>}
     </section>
   );
 }

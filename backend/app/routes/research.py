@@ -121,7 +121,10 @@ async def unfollow(ticker: str, user: User = Depends(get_current_user), db: Asyn
 
 @router.get("/companies/{ticker}", response_model=CompanyResearchResponse)
 @limiter.limit("20/minute")
-async def company_research(request: Request, ticker: str, as_of: date | None = None, period: Literal["annual", "quarterly", "ttm"] = "annual"):
+async def company_research(
+    request: Request, ticker: str, as_of: date | None = None,
+    period: Literal["annual", "quarterly", "ttm"] = "annual", fallback: Literal["annual"] | None = None,
+):
     symbol = ticker.strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,19}", symbol):
         raise HTTPException(400, "Invalid ticker")
@@ -137,7 +140,9 @@ async def company_research(request: Request, ticker: str, as_of: date | None = N
     if company is None:
         return CompanyResearchResponse(ticker=symbol, company_name=symbol, as_of=cutoff, status="unsupported", period=period)
     cik, data = company
-    return build_company_research(symbol, cik, data, cutoff, period)
+    return build_company_research(
+        symbol, cik, data, cutoff, period, fallback_to_annual=fallback == "annual" and as_of is None,
+    )
 
 
 @router.get("/companies/{ticker}/profile", response_model=CompanyProfile | None)
