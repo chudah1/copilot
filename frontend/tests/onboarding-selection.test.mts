@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   recoverWizardStateForMissingHolding,
+  researchPosition,
   resolveInitialWizardState,
   selectLargestUncoveredHolding,
   type WizardState,
@@ -33,6 +34,23 @@ function holding(
     last_updated_at: "2026-07-22T12:00:00Z",
   };
 }
+
+test("research never selects a different position just because it is larger", () => {
+  const other = holding("big", "COST.L", 100, 500, null);
+  const owned = holding("small", "cost", 1, 500, null);
+  const otherReason = { holding_id: other.id, status: "active" } as Thesis;
+  assert.deepEqual(researchPosition("COST", [other], [otherReason]), { action: "add" });
+  assert.deepEqual(researchPosition("COST", [other, owned], [otherReason]), { action: "write", holdingId: owned.id });
+  assert.deepEqual(researchPosition("COST", [owned, { ...owned, id: "duplicate" }], []), { action: "ambiguous" });
+});
+
+test("an existing reason, including an unfinished draft, can only receive a note", () => {
+  const owned = holding("position", "COST", 1, 500, null);
+  for (const status of ["draft", "active", "needs_review"]) {
+    const thesis = { holding_id: owned.id, status } as Thesis;
+    assert.deepEqual(researchPosition("COST", [owned], [thesis]), { action: "attach", holdingId: owned.id, thesis });
+  }
+});
 
 test("selects the largest uncovered holding by cost when live values are unavailable", () => {
   const smallFirst = holding("small", "SMALL", 1, 100, null);

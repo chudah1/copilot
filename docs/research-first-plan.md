@@ -313,6 +313,22 @@ page views. A browser can use the product without answering the prompt.
   to first follow with the 11B baseline. Check seven-day returns once a full
   week has elapsed. No new telemetry, model calls or email jobs are required.
 
+### Phase 11D: from following to a first reason
+
+- After a follow, offer owners a way to write their reason beside the link to
+  Following. Use the saved questions and original dated figures, not a newer
+  comparison. Following on its own never adds a position.
+- Look up the exact position before writing. Ask for shares and average cost
+  only if the company is missing. Stop on an ambiguous match. If a reason or
+  draft already exists, offer to attach the questions as a note instead.
+- Show both prompts together, with the original questions and filings available
+  on demand. Keep unfinished answers in this tab by holding. Going back to the
+  report does not skip onboarding. A successful save opens the first evidence
+  check; a failed save keeps the answers for retry.
+- Compare the ordered follow → reason rate and seven-day returns with 11C.
+  Notes and draft edits are not activations. The funnel cannot tell us which
+  followers own shares, so a follow without a reason is not necessarily a loss.
+
 ### Voice experiment (not scheduled)
 
 First test “Ask about this report” with text and citations to the displayed

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, followPreview, pendingFollow, prepareFollow, reasonStarter, type Follow } from "../src/lib/following.ts";
+import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, followPreview, pendingFollow, prepareFollow, type Follow } from "../src/lib/following.ts";
 import type { ResearchQuestion } from "../src/lib/research-intent.ts";
 
 const original: ResearchQuestion = {
@@ -49,10 +49,6 @@ test("comparisons reveal small revisions without expanding ordinary figures", ()
   const ratio = { ...original, unit: "ratio" as const, value: 1.231 };
   assert.deepEqual(comparedValues(ratio, { ...ratio, value: 1.232 }), ["1.231×", "1.232×"]);
   assert.deepEqual(comparedValues(original, original), ["18.0%", "18.0%"]);
-});
-
-test("a starter uses the selected figure and leaves the reason to the investor", () => {
-  assert.equal(reasonStarter("TEST", [original]), "Operating margin was 18.0% for the quarter ending 31 Mar 2025. I own TEST because ");
 });
 
 function mockTab(t: TestContext) {

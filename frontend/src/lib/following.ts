@@ -45,16 +45,6 @@ export function comparedValues(prior: ResearchQuestion, latest: ResearchQuestion
   });
 }
 
-export function reasonStarter(ticker: string, questions: ResearchQuestion[]) {
-  const observations = questions.map(q => {
-    const period = q.period === "ttm" ? "12 months" : q.period === "quarterly" ? "quarter" : "year";
-    const date = new Date(q.period_end + "T00:00:00Z").toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
-    const when = ["current_ratio", "deposits"].includes(q.key) ? `on ${date}` : `for the ${period} ending ${date}`;
-    return `${q.label} was ${metricValue(q)} ${when}`;
-  });
-  return `${observations.join(". ")}. I own ${ticker} because `;
-}
-
 // A copied URL must never be enough to subscribe another account.
 const KEY = "penkeep:follow-request";
 export function prepareFollow(ticker: string, questions: ResearchQuestion[], date: string, period?: ResearchPeriod) {

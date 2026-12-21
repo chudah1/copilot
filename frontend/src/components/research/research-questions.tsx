@@ -1,4 +1,5 @@
 import { metricValue, type ResearchQuestion } from "@/lib/research-intent";
+import { FollowFigures } from "./follow-figures";
 
 const periods = { annual: "Year", quarterly: "Quarter", ttm: "12 months" };
 
@@ -27,4 +28,15 @@ export function ResearchQuestions({ questions }: { questions: ResearchQuestion[]
     </div>)}
     <p className="text-xs text-muted-foreground">These are reference figures, not alert thresholds.</p>
   </section>;
+}
+
+export function ResearchSummary({ questions }: { questions: ResearchQuestion[] }) {
+  if (!questions.length) return null;
+  return <div className="rounded-lg bg-muted/60 px-4 pt-3 text-sm">
+    <FollowFigures questions={questions} />
+    <details className="mt-2 border-t border-border">
+      <summary className="cursor-pointer py-2.5 font-medium text-primary">Questions and filings</summary>
+      <div className="flow-root"><ResearchQuestions questions={questions} /></div>
+    </details>
+  </div>;
 }

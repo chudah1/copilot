@@ -16,6 +16,19 @@ export const EMPTY_WIZARD_STATE: WizardState = {
   answer2: "",
 };
 
+// Research always refers to an explicit company. Never fall back to the
+// largest holding or choose between duplicate imports on the user's behalf.
+export function researchPosition(ticker: string, holdings: Holding[], current: Thesis[]) {
+  const matches = holdings.filter(h => h.ticker.toUpperCase() === ticker.toUpperCase());
+  if (!matches.length) return { action: "add" } as const;
+  if (matches.length > 1) return { action: "ambiguous" } as const;
+  const holdingId = matches[0].id;
+  const thesis = current.find(t => t.holding_id === holdingId);
+  return thesis
+    ? { action: "attach", holdingId, thesis } as const
+    : { action: "write", holdingId } as const;
+}
+
 export function resolveInitialWizardState(
   stored: WizardState,
   options: { queryHoldingId: string | null; freshImport: boolean },

@@ -1,12 +1,12 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import useSWR from "swr";
 import Link from "next/link";
+import { researchPosition } from "@/lib/onboarding-wizard";
 import { clearResearch, editQuestionsHref, readResearch } from "@/lib/research-intent";
 import { positionMonitoringHref } from "@/lib/position-links";
-import { ResearchQuestions } from "@/components/research/research-questions";
+import { ResearchSummary } from "@/components/research/research-questions";
 import { api } from "@/lib/api";
 import { getApiBaseUrl } from "@/lib/api-base";
 import { AuthGuard } from "@/components/layout/auth-guard";
@@ -71,27 +71,40 @@ function Note({ children }: { children: React.ReactNode }) {
 
 const inputCls = "auth-input";
 
-function ResearchSetup({ ticker, manualForm, next }: {
-  ticker: string; manualForm: React.ReactNode; next: (id: string) => string;
+function writingHref(source: string, holdingId: string, ticker: string) {
+  return `/onboarding?source=${source}&holding_id=${encodeURIComponent(holdingId)}&ticker=${encodeURIComponent(ticker)}`;
+}
+
+function ResearchSetup({ ticker, manualForm }: {
+  ticker: string; manualForm: React.ReactNode;
 }) {
   const router = useRouter();
   const [research] = useState(() => readResearch(ticker));
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
-  const { data, error, mutate } = useSWR(research ? ["research-position", ticker] : null, async () => {
-    const [holdings, theses] = await Promise.all([
+  const [position, setPosition] = useState<ReturnType<typeof researchPosition> | { action: "failed" } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!research) return;
+    // A cached lookup could redirect to a previous session or a now-covered holding.
+    let ignore = false;
+    Promise.all([
       api.get<Holding[]>("/api/portfolio/holdings"), api.get<Thesis[]>("/api/theses/current"),
-    ]);
-    const holding = holdings.find(h => h.ticker.toUpperCase() === ticker);
-    return { holding, thesis: theses.find(t => t.holding_id === holding?.id) };
-  }, { revalidateOnFocus: false, shouldRetryOnError: false, dedupingInterval: 0 });
+    ]).then(([holdings, theses]) => {
+      if (ignore) return;
+      const match = researchPosition(ticker, holdings, theses);
+      if (match.action === "write") router.replace(writingHref("research", match.holdingId, ticker));
+      else setPosition(match);
+    }).catch(() => { if (!ignore) setPosition({ action: "failed" }); });
+    return () => { ignore = true; };
+  }, [attempt, research, router, ticker]);
 
   async function attachQuestions() {
-    if (!research || !data?.holding || !data.thesis || saving) return;
+    if (!research || position?.action !== "attach" || saving) return;
     setSaving(true);
     setMessage("");
     try {
-      await api.post(`/api/portfolio/holdings/${data.holding.id}/conviction-log`, {
+      await api.post(`/api/portfolio/holdings/${position.holdingId}/conviction-log`, {
         content: "Questions to revisit at the next review.", research,
       });
       clearResearch(ticker);
@@ -102,25 +115,29 @@ function ResearchSetup({ ticker, manualForm, next }: {
     }
   }
 
+  if (research && !position) return <p role="status" className="text-center text-sm text-muted-foreground">Checking your portfolio for {ticker}…</p>;
   return <section className="product-panel mx-auto max-w-xl space-y-4 p-5 sm:p-7">
-    <h1 className="type-title text-3xl">Your {ticker} research</h1>
+    <h1 className="type-title text-2xl">{position?.action === "add"
+      ? `Add ${ticker} to your portfolio` : `Your ${ticker} research`}</h1>
     {!research ? <p>This draft expired or was opened in a different tab. Select your questions again.</p>
       : <>
-        <ResearchQuestions questions={research.questions} />
-        {error ? <Button variant="outline" onClick={() => void mutate()}>Retry portfolio lookup</Button>
-          : !data ? <p role="status">Checking your portfolio…</p>
-          : data.thesis ? <>
-            <h2 className="text-sm font-medium">Your current reason</h2>
-            <p className="text-sm text-muted-foreground">{data.thesis.why_own_it}</p>
-            <p className="text-sm">Save these questions in Monitoring and History without changing your reason.</p>
+        <ResearchSummary questions={research.questions} />
+        {position?.action === "failed" ? <>
+          <p role="alert">We couldn’t check your portfolio.</p>
+          <Button variant="outline" onClick={() => { setPosition(null); setAttempt(n => n + 1); }}>Try again</Button>
+        </> : position?.action === "ambiguous" ? <p>There’s more than one {ticker} position. <Link href="/dashboard" className="underline">Check your portfolio</Link> before adding these questions.</p>
+          : position?.action === "attach" ? <>
+            <h2 className="text-sm font-medium">{position.thesis.status === "draft" ? "Your draft reason" : "Your current reason"}</h2>
+            <p className="break-words text-sm text-muted-foreground">{position.thesis.why_own_it}</p>
+            <p className="text-sm">Save these questions as a note. Your reason won’t change.</p>
             <Button loading={saving} onClick={attachQuestions}>Save questions</Button>
             {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
-          </> : data.holding ? <Button onClick={() => router.push(next(data.holding!.id))}>Write my reason for owning {ticker}</Button>
-          : manualForm}
+          </> : position?.action === "add" && manualForm}
       </>}
-    <Link href={research ? editQuestionsHref(research) : `/research/${encodeURIComponent(ticker)}`} className="block text-sm text-primary underline">
-      {research ? "Edit questions in the report" : "Back to the report"}
-    </Link>
+    {!saving && <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-primary underline-offset-4">
+      <Link href={`/research/${encodeURIComponent(ticker)}`} className="hover:underline">Back to research</Link>
+      {research && <Link href={editQuestionsHref(research)} className="hover:underline">Edit questions in the report</Link>}
+    </div>}
   </section>;
 }
 
@@ -140,7 +157,7 @@ function ConnectPageInner() {
   const isResearchFlow = entrySource === "research" && Boolean(stressTestTicker);
   const afterImport = (holdingId?: string) =>
     (isStressTestFlow || isResearchFlow) && holdingId
-      ? `/onboarding?source=${entrySource}&holding_id=${encodeURIComponent(holdingId)}&ticker=${encodeURIComponent(stressTestTicker!)}`
+      ? writingHref(entrySource, holdingId, stressTestTicker!)
       : returnTo === "dashboard" ? "/dashboard"
       : returnTo === "settings" ? "/settings"
         : "/onboarding?source=import";
@@ -202,7 +219,8 @@ function ConnectPageInner() {
       setName("");
       setQuantity("");
       setAvgCost("");
-      router.push(afterImport(holding.id));
+      if (isResearchFlow) router.replace(afterImport(holding.id));
+      else router.push(afterImport(holding.id));
     } catch (error: unknown) {
       setManualError(getErrorMessage(error, "Failed to add holding"));
     } finally {
@@ -240,7 +258,7 @@ function ConnectPageInner() {
 
   const manualForm = (
     <form onSubmit={handleManual} className="space-y-4">
-      {isResearchFlow ? <p className="text-sm">If you own {stressTestTicker}, add your shares and average cost. Next, write why you own it and what would change your mind.</p> : <>
+      {isResearchFlow ? <p className="text-sm">Enter your shares and average cost per share in the stock’s trading currency. Next, write why you own {stressTestTicker}.</p> : <>
       <div className="space-y-2">
         <p className="ui-label text-muted-foreground">
           {activeTab.formTitle}
@@ -290,9 +308,9 @@ function ConnectPageInner() {
         </Field>
       </div>
       {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
-      <Button type="submit" loading={manualLoading} disabled={!ticker || !quantity || !avgCost}>
+      <Button type="submit" loading={manualLoading} disabled={(!isResearchFlow && !ticker) || !quantity || !avgCost}>
         <span className="ui-label">
-          {isStressTestFlow || isResearchFlow ? `Continue with ${stressTestTicker}` : "Add holding"}
+          {isResearchFlow ? `Add ${stressTestTicker} and continue` : isStressTestFlow ? `Continue with ${stressTestTicker}` : "Add holding"}
         </span>
       </Button>
     </form>
@@ -303,7 +321,7 @@ function ConnectPageInner() {
       <Navbar />
       <main className="mx-auto max-w-2xl px-4 pt-10 pb-28 sm:px-8 md:pb-12">
         {isResearchFlow && stressTestTicker
-          ? <ResearchSetup key={stressTestTicker} ticker={stressTestTicker} manualForm={manualForm} next={afterImport} />
+          ? <ResearchSetup key={stressTestTicker} ticker={stressTestTicker} manualForm={manualForm} />
           : <section className="space-y-6">
             <header>
               <h1 className="type-title text-3xl sm:text-4xl">

@@ -8,8 +8,7 @@ import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { formatCurrency } from "@/lib/utils";
 import { readResearch, clearResearch, editQuestionsHref } from "@/lib/research-intent";
-import { ResearchQuestions } from "@/components/research/research-questions";
-import { reasonStarter } from "@/lib/following";
+import { ResearchSummary } from "@/components/research/research-questions";
 import Link from "next/link";
 import {
   clearPendingStressTest,
@@ -57,10 +56,19 @@ const PROFILE_CONTENT: Record<
 const STORAGE_KEY = "copilot_onboarding_wizard";
 const STEPS: Step[] = ["QUESTION_1", "QUESTION_2"];
 
-function loadState(): WizardState {
+// Research can be started while a different onboarding answer is unfinished.
+// Keep its text in the same tab as the questions, isolated by position.
+function draftStore(researchId: string | null) {
+  return researchId
+    ? { storage: sessionStorage, key: `penkeep:reason:${researchId}` }
+    : { storage: localStorage, key: STORAGE_KEY };
+}
+
+function loadState(researchId: string | null): WizardState {
   if (typeof window === "undefined") return EMPTY_WIZARD_STATE;
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<WizardState>;
+    const { storage, key } = draftStore(researchId);
+    const parsed = JSON.parse(storage.getItem(key) ?? "{}") as Partial<WizardState>;
     return {
       holdingId: typeof parsed.holdingId === "string" ? parsed.holdingId : null,
       investorProfile: parsed.investorProfile === "hearsay_driven" ? "hearsay_driven" : "thesis_driven",
@@ -72,15 +80,17 @@ function loadState(): WizardState {
   }
 }
 
-function saveState(state: WizardState) {
+function saveState(state: WizardState, researchId: string | null) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const { storage, key } = draftStore(researchId);
+    storage.setItem(key, JSON.stringify(state));
   } catch {}
 }
 
-function clearState() {
+function clearState(researchId: string | null = null) {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    const { storage, key } = draftStore(researchId);
+    storage.removeItem(key);
   } catch {}
 }
 
@@ -95,7 +105,8 @@ function WizardInner() {
   const source = searchParams.get("source");
   const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
   const [research] = useState(() => source === "research" && stressTestTicker ? readResearch(stressTestTicker) : null);
-  const storedState = loadState();
+  const researchId = source === "research" ? queryHoldingId : null;
+  const [storedState] = useState(() => loadState(researchId));
   const freshImport = source === "import" || source === "stress-test" ||
     (source === "research" && storedState.holdingId !== queryHoldingId);
   const initialState = resolveInitialWizardState(storedState, {
@@ -110,9 +121,7 @@ function WizardInner() {
     : initialState;
 
   const [step, setStep] = useState<Step>(() =>
-    source === "stress-test" ? "QUESTION_1" :
-      research && resumedInitialState.answer1.trim() === reasonStarter(research.ticker, research.questions).trim()
-        ? "QUESTION_1" : inferInitialStep(resumedInitialState));
+    source === "stress-test" ? "QUESTION_1" : inferInitialStep(resumedInitialState));
   const [wizardState, setWizardState] = useState<WizardState>(resumedInitialState);
   const [holding, setHolding] = useState<HoldingContext | null>(null);
   const [error, setError] = useState("");
@@ -120,14 +129,21 @@ function WizardInner() {
   const [drafting, setDrafting] = useState(false);
   const [openingCheck, setOpeningCheck] = useState(false);
 
-  const profileContent = PROFILE_CONTENT[wizardState.investorProfile];
+  const profileContent = research ? {
+    q1: "Why do you own it?",
+    q2: "What would change your mind?",
+    q1Placeholder: "What do you expect the business to keep doing?",
+    q2Placeholder: "What would you need to see to know you were wrong?",
+  } : PROFILE_CONTENT[wizardState.investorProfile];
   const currentStepIndex = STEPS.indexOf(step);
+  const matchesResearch = research && holding && holding.ticker.toUpperCase() === research.ticker &&
+    holding.holding_id === queryHoldingId && wizardState.holdingId === queryHoldingId && research.ticker === stressTestTicker;
 
   useEffect(() => {
-    if (source !== "research" || (research && holding?.ticker.toUpperCase() === research.ticker)) {
-      saveState(wizardState);
+    if (!openingCheck && (source !== "research" || matchesResearch)) {
+      saveState(wizardState, researchId);
     }
-  }, [wizardState, source, research, holding]);
+  }, [wizardState, source, matchesResearch, openingCheck, researchId]);
 
   useEffect(() => {
     if (source !== "import") return;
@@ -225,6 +241,7 @@ function WizardInner() {
 
   const handleSave = async () => {
     if (saving || openingCheck || !wizardState.holdingId || !holding) return;
+    if (source === "research" && !matchesResearch) return;
     if (wizardState.answer1.trim().length < 5 || wizardState.answer2.trim().length < 5) return;
 
     setSaving(true);
@@ -240,7 +257,7 @@ function WizardInner() {
         complete_wizard: true,
         research: research ?? undefined,
       });
-      clearState();
+      clearState(researchId);
       if (research) clearResearch(research.ticker);
       else if (stressTestTicker) clearPendingStressTest(stressTestTicker);
       setOpeningCheck(true);
@@ -302,16 +319,6 @@ function WizardInner() {
         </h1>
       </div>
 
-      {research && <div>
-        <ResearchQuestions questions={research.questions} />
-        {key === "answer1" && !wizardState.answer1.trim() && (
-          <Button type="button" className="mb-3 block" variant="outline" onClick={() =>
-            setWizardState(previous => ({ ...previous, answer1: reasonStarter(research.ticker, research.questions) }))}>
-            Start with these figures
-          </Button>
-        )}
-        {!saving && !openingCheck && <Link href={editQuestionsHref(research)} className="text-sm text-primary underline">Edit questions in the report</Link>}
-      </div>}
       <div className="rounded-md border border-input p-4 focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/10">
         <textarea
           aria-labelledby="question"
@@ -338,11 +345,9 @@ function WizardInner() {
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-4">
-          {research && key === "answer2" && <Button type="button" variant="outline" disabled={saving || openingCheck} onClick={() => goTo("QUESTION_1")}>Back</Button>}
           <Button
             type="submit"
-            disabled={openingCheck || !holding || wizardState[key].trim().length < 5 ||
-              Boolean(research && key === "answer1" && wizardState.answer1.trim() === reasonStarter(research.ticker, research.questions).trim())}
+            disabled={openingCheck || !holding || wizardState[key].trim().length < 5}
             loading={key === "answer2" && saving}
           >
             {key === "answer2"
@@ -362,7 +367,7 @@ function WizardInner() {
             Skip for now
           </button>
         </div>
-        {!research && wizardState[key].trim().length < 10 && (
+        {wizardState[key].trim().length < 10 && (
           <button
             type="button"
             onClick={handleDraftForMe}
@@ -381,10 +386,46 @@ function WizardInner() {
     ? formatCurrency(holding.current_value, holding.portfolio_currency ?? "GBP")
     : "Value unavailable";
 
-  if (source === "research" && (!research || !queryHoldingId || (holding && holding.ticker.toUpperCase() !== research.ticker))) {
-    return <main className="product-panel mx-auto my-10 max-w-xl space-y-3 p-6">
-      <p>We couldn’t match these questions to this position. Reopen the report to select them again.</p>
-      <Link className="text-primary underline" href={`/research/${encodeURIComponent(stressTestTicker ?? "")}`}>Back to research</Link>
+  if (source === "research") {
+    const busy = saving || openingCheck;
+    const back = <Link className="text-sm text-primary underline-offset-4 hover:underline"
+      href={`/research/${encodeURIComponent(stressTestTicker ?? "")}`}>Back to research</Link>;
+    if (!research || !queryHoldingId || !matchesResearch) {
+      const loading = research && queryHoldingId && !holding && !error;
+      return <main className="mx-auto my-10 max-w-xl space-y-3 px-6">
+        {loading ? <p role="status">Loading your position…</p>
+          : <p role="alert">{error || "We couldn’t match these questions to this position. Reopen the report to select them again."}</p>}
+        {back}
+      </main>;
+    }
+    return <main className="mx-auto max-w-xl px-4 py-5 sm:py-10">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <span className="wordmark text-primary">penKeep</span>
+        {!busy && back}
+      </div>
+      <form className="product-panel space-y-5 p-5 sm:p-7" onSubmit={event => { event.preventDefault(); void handleSave(); }}>
+        <h1 className="type-title text-2xl">{holding?.name && holding.name !== research.ticker ? `${holding.name} (${research.ticker})` : research.ticker}</h1>
+        <ResearchSummary questions={research.questions} />
+        {(["answer1", "answer2"] as const).map(key => <div key={key} className="space-y-2">
+          <label className="block font-medium" htmlFor={key}>{key === "answer1" ? profileContent.q1 : profileContent.q2}</label>
+          <textarea id={key} rows={3} required minLength={5} disabled={busy} value={wizardState[key]}
+            className="auth-input block h-auto resize-y py-3 leading-snug"
+            onChange={event => setWizardState(previous => ({ ...previous, [key]: event.target.value }))}
+            placeholder={key === "answer1" ? profileContent.q1Placeholder : profileContent.q2Placeholder} />
+        </div>)}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground" role="status">
+            {openingCheck ? "Opening your first evidence check…" : saving ? "Saving your reason…" :
+              "After you save, penKeep will check the evidence against what you wrote."}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+            <Button type="submit" disabled={busy || wizardState.answer1.trim().length < 5 || wizardState.answer2.trim().length < 5}
+              loading={busy}>Save reason</Button>
+            {!busy && <Link href={editQuestionsHref(research)} className="text-sm text-primary underline-offset-4 hover:underline">Edit questions in the report</Link>}
+          </div>
+        </div>
+      </form>
     </main>;
   }
 

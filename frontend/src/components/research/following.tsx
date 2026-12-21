@@ -54,8 +54,32 @@ function ComparedFigure({ prior, latest }: Change) {
   </div>;
 }
 
-function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { row: Follow; changes: Change[]; inline?: boolean; initiallyOpen?: boolean }) {
+export function UseResearch({ ticker, questions, compact = false }: {
+  ticker: string; questions: ResearchQuestion[]; compact?: boolean;
+}) {
   const router = useRouter();
+  const { isAuthenticated, isLoading } = useAuth();
+  const [storageError, setStorageError] = useState(false);
+  function start() {
+    if (!saveResearch({ ticker, questions })) {
+      setStorageError(true);
+      return;
+    }
+    const next = "/connect?" + new URLSearchParams({ source: "research", ticker });
+    const auth = REGISTRATION_OPEN ? "/register?" : "/login?";
+    router.push(isAuthenticated ? next : auth + new URLSearchParams({ next }));
+  }
+  return <>
+    <Button type="button" variant={compact ? "link" : "outline"}
+      className={compact ? "h-auto min-h-10 whitespace-normal px-0 text-left" : undefined}
+      disabled={isLoading || questions.some(q => !q.question.trim())} onClick={start}>
+      I own {ticker}{compact && " · Add my reason"}
+    </Button>
+    {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
+  </>;
+}
+
+function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { row: Follow; changes: Change[]; inline?: boolean; initiallyOpen?: boolean }) {
   const { mutate } = useFollowing();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,13 +108,6 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
       setError(getErrorMessage(cause, "Couldn’t update this company. Try again."));
       await mutate();
     } finally { setBusy(false); }
-  }
-  function addPosition() {
-    if (!saveResearch({ ticker: row.ticker, questions: row.questions })) {
-      setError("Enable storage in this tab to carry your questions over.");
-      return;
-    }
-    router.push("/connect?" + new URLSearchParams({ source: "research", ticker: row.ticker }));
   }
   return <article className={styles.card} aria-label={row.ticker} data-inline={inline}>
     {inline ? <p className={styles.inlineTitle} role="status">Following {row.ticker} · Checking filings daily</p> :
@@ -134,7 +151,7 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
       <div className={styles.actions}>
         {!inline && <Link href={reportPath}>Open report <ArrowRight size={14} /></Link>}
         {inline && <Link href="/settings#following-emails">Choose email updates</Link>}
-        <button onClick={addPosition}>I own {row.ticker} · Use this research</button>
+        <UseResearch ticker={row.ticker} questions={row.questions} compact />
         {confirm ? <div className={styles.confirm}>
           <span>Remove {row.ticker} and its questions from Following?</span>
           <button disabled={busy} onClick={() => void update(true)}>Remove</button>
@@ -266,9 +283,12 @@ export function FollowCompany({ ticker, questions, defaults, historical, period,
       <span className="sr-only">Following {ticker}</span>
       <FollowFigures questions={row.questions} />
     </div>}
-    <Link className="inline-flex items-center gap-1 text-sm text-primary" href={destination}>
-      {historical ? "See latest figures in Following" : changedFigures(row).length ? "See updates in Following" : "View in Following"} <ArrowRight size={14} />
-    </Link>
+    <div className="flex flex-wrap items-center gap-x-4 sm:justify-end">
+      <Link className="inline-flex min-h-10 items-center gap-1 text-sm text-primary" href={destination}>
+        {historical ? "See latest figures in Following" : changedFigures(row).length ? "See updates in Following" : "View in Following"} <ArrowRight size={14} />
+      </Link>
+      {result === "tracking" && !historical && <UseResearch ticker={row.ticker} questions={row.questions} compact />}
+    </div>
   </div>;
   const tracking = questions.length ? questions : defaults;
   if (intent && !isLoading && isAuthenticated && !error && !result) return <p role="status" className="text-sm">Saving your figures…</p>;

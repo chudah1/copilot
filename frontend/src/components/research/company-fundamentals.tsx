@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowRight, ArrowUpRight, CalendarDays, Search } from "lucide-react";
 import Link from "next/link";
@@ -14,12 +14,11 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { Button } from "@/components/ui/button";
 import { fetcher } from "@/lib/api";
 import { Finding } from "@/components/research/research-questions";
-import { FollowCompany, useFollowing } from "@/components/research/following";
+import { FollowCompany, UseResearch, useFollowing } from "@/components/research/following";
 import { startResearch, recordMilestone } from "@/lib/research-timing";
 import { getChoice, recordVisit, subscribeChoice } from "@/lib/activation";
 import { useAuth } from "@/lib/auth";
-import { REGISTRATION_OPEN } from "@/lib/registration";
-import { metricValue, questionId, readResearch, saveResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
+import { metricValue, questionId, readResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 
 const RiskCheck = dynamic(() => import("./risk-check"), {
   loading: () => <p role="status">Loading risk check…</p>,
@@ -171,20 +170,10 @@ function FinancialReport({ ticker, appliedDate, today }: ReportProps & { applied
   const [valuationDate, setValuationDate] = useState<string | null>(null);
   const showValuation = section === "valuation" || section === "compare";
   if (showValuation && valuationDate !== appliedDate) setValuationDate(appliedDate);
-  const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { isLoading: authLoading } = useAuth();
   const [questions, setQuestions] = useState<ResearchQuestion[]>([]);
   const { data: follows } = useFollowing();
   const followed = follows?.some(item => item.ticker === ticker);
-  const [storageError, setStorageError] = useState(false);
-  function continueWithResearch(auth?: "login" | "register") {
-    if (!saveResearch({ ticker, questions })) {
-      setStorageError(true);
-      return;
-    }
-    const next = "/connect?" + new URLSearchParams({ source: "research", ticker });
-    router.push(auth ? `/${auth}?${new URLSearchParams({ next })}` : next);
-  }
   const params = useSearchParams();
   const period = PERIODS.find(option => option.key === params.get("period"))?.key;
   const editingQuestions = params.get("edit_questions") === "1";
@@ -366,12 +355,8 @@ function FinancialReport({ ticker, appliedDate, today }: ReportProps & { applied
             <Button type="submit" form="follow-research" disabled={authLoading || questions.some(q => !q.question.trim())}>
               {followed ? "Replace followed questions" : `Follow ${ticker} with these questions`}
             </Button>
-            <Button variant="outline" disabled={authLoading || questions.some(q => !q.question.trim())}
-              onClick={() => continueWithResearch(isAuthenticated ? undefined : REGISTRATION_OPEN ? "register" : "login")}>
-              I own {ticker}
-            </Button>
+            <UseResearch ticker={ticker} questions={questions} />
           </div>
-          {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
         </section>}
 
       </div>}
