@@ -6,7 +6,8 @@ import { formatCurrency } from "@/lib/utils";
 import type { HealthCheckResult } from "@/types";
 
 const ASSESSMENT_CONFIG = {
-  all_clear: { label: "All clear", className: "bg-emerald-500/15 text-emerald-700" },
+  all_clear: { label: "Nothing flagged", className: "bg-emerald-500/15 text-emerald-700" },
+  partial: { label: "Partial check", className: "bg-amber-500/15 text-amber-700" },
   watch: { label: "Watch", className: "bg-amber-500/15 text-amber-700" },
   review_needed: { label: "Review needed", className: "bg-red-500/15 text-red-600" },
 } as const;
@@ -39,7 +40,6 @@ export function ThesisHealthCheck({
         loading: "Checking your thesis against live market data...",
         conditions: "Your assumptions",
         findings: "What we found",
-        empty: "Nothing jumped out. Your assumptions still look intact.",
       }
     : investorProfile === "hearsay_driven"
       ? {
@@ -47,14 +47,12 @@ export function ThesisHealthCheck({
           loading: "Checking whether your reason still lines up with live market data...",
           conditions: "What must stay true",
           findings: "What we found",
-          empty: "Nothing jumped out. The reason you wrote still looks intact.",
         }
       : {
           title: "Reason check",
           loading: "Checking your reason against live market data...",
           conditions: "What must stay true",
           findings: "What we found",
-          empty: "Nothing jumped out. Your reason still looks intact.",
         };
   if (loading) {
     return (
@@ -74,8 +72,18 @@ export function ThesisHealthCheck({
 
   if (!result) return null;
 
-  const checksOnly = result.candidates.length === 0 && result.watch_hints_status.length > 0;
-  const assessment = ASSESSMENT_CONFIG[result.thesis_assessment] ?? ASSESSMENT_CONFIG.all_clear;
+  const partial = result.coverage_status === "partial";
+  const assessment = result.thesis_assessment === "unavailable" ? null
+    : partial && result.thesis_assessment === "all_clear" ? ASSESSMENT_CONFIG.partial
+    : ASSESSMENT_CONFIG[result.thesis_assessment];
+  if (result.coverage_status === "unavailable" || !assessment) {
+    return (
+      <div className="product-panel p-5 sm:p-6" role="status">
+        <p className="ui-label text-muted-foreground">{copy.title} · Check unavailable</p>
+        <p className="mt-2 text-sm">We couldn’t get company data for {result.ticker}. Try again later.</p>
+      </div>
+    );
+  }
   const breachedHints = result.watch_hints_status.filter((w) => w.breached);
   const healthyHints = result.watch_hints_status.filter((w) => !w.breached);
 
@@ -87,13 +95,13 @@ export function ThesisHealthCheck({
             {copy.title}
           </p>
           <p className="font-sans text-sm leading-relaxed text-foreground/80">
-            {checksOnly
-              ? "Baseline market conditions checked against your reason."
-              : "Live data checked against your reason."}
+            {partial
+              ? "Some data was unavailable. These results only cover what we could check."
+              : "We checked the latest market data against your reason."}
           </p>
         </div>
         <Badge className={`${assessment.className} shrink-0`}>
-          {checksOnly ? "Conditions hold" : assessment.label}
+          {assessment.label}
         </Badge>
       </div>
 
@@ -208,27 +216,20 @@ export function ThesisHealthCheck({
 
         {result.candidates.length === 0 && result.watch_hints_status.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            {copy.empty}
+            We found nothing to flag in the data we checked.
           </p>
         )}
 
-        {checksOnly && (
-          <p className="text-sm text-muted-foreground">
-            No fresh event, filing, or earnings signal was flagged in this pass. This only confirms the numeric conditions we could test today.
-          </p>
+        {(result.recent_news_count > 0 || result.upcoming_earnings_date) && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border/40 pt-4 text-xs text-muted-foreground">
+            {result.recent_news_count > 0 && (
+              <span>{result.recent_news_count} recent news article{result.recent_news_count !== 1 ? "s" : ""}</span>
+            )}
+            {result.upcoming_earnings_date && (
+              <span>Next earnings: {new Date(result.upcoming_earnings_date).toLocaleDateString()}</span>
+            )}
+          </div>
         )}
-
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border/40 pt-4 text-xs text-muted-foreground">
-          <span>
-            {result.watch_hints_status.length + result.candidates.length} check
-            {result.watch_hints_status.length + result.candidates.length !== 1 ? "s" : ""} in this pass
-            {" · "}
-            {result.recent_news_count} recent news article{result.recent_news_count !== 1 ? "s" : ""}
-          </span>
-          {result.upcoming_earnings_date && (
-            <span>Next earnings: {new Date(result.upcoming_earnings_date).toLocaleDateString()}</span>
-          )}
-        </div>
       </div>
     </div>
   );

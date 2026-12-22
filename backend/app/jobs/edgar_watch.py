@@ -10,6 +10,7 @@ from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.services.edgar import build_edgar_candidates, get_recent_8k_filings
+from app.services.monitoring_sources import record_sec_source
 from app.services.evidence_chunking import best_effort_persist_candidate_evidence_chunks
 from app.services.coverage import (
     STAGE_AFTER_CLASSIFICATION,
@@ -73,12 +74,13 @@ async def run_edgar_watch():
                 run_id=run_id,
                 triggered_by="edgar_watch",
             )
+            diagnostics = {}
             try:
-                filings = await get_recent_8k_filings(holding.ticker, since=since)
+                filings = await get_recent_8k_filings(holding.ticker, since=since, diagnostics=diagnostics)
             except Exception as exc:
-                logger.warning("edgar_watch EDGAR failure for %s: %s", holding.ticker, exc)
-                await write_monitoring_gap(db, thesis.id, "edgar", str(exc), run_id)
-                coverage.record_source("edgar_8k", candidates_returned=0, error=str(exc))
+                logger.warning("edgar_watch EDGAR failure for %s (%s)", holding.ticker, type(exc).__name__)
+                await write_monitoring_gap(db, thesis.id, "edgar", "SEC filings unavailable.", run_id)
+                coverage.record_source("edgar_8k", candidates_returned=0, error="SEC filings unavailable.")
                 coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
                 coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)
                 coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
@@ -94,7 +96,7 @@ async def run_edgar_watch():
                 f for f in filings
                 if any(item in HIGH_MATERIALITY_ITEMS for item in f.items)
             ]
-            coverage.record_source("edgar_8k", candidates_returned=len(high_mat_filings))
+            record_sec_source(coverage, "edgar_8k", len(high_mat_filings), diagnostics)
             if not high_mat_filings:
                 coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
                 coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)

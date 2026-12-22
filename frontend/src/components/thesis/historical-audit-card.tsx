@@ -142,9 +142,13 @@ export function HistoricalAuditCard({ audit }: Props) {
           </InfoTip>
         </div>
         <p className="text-sm leading-relaxed text-foreground/80">
-          {coverageOnly
-            ? "The lookback was incomplete, so treat a quiet read as missing evidence rather than proof the case held."
-            : "A look at how recent evidence connected to the case you wrote."}
+          {audit.status === "partial"
+            ? results.length && !coverageOnly
+              ? "Some sources were unavailable. Here’s what we found in the past 90 days."
+              : "Some sources were unavailable. We found no direct evidence in the sources we could check."
+            : coverageOnly
+              ? "We couldn’t find enough evidence to test your case."
+              : "Here’s how the past 90 days of evidence relate to your case."}
         </p>
       </div>
       <div className="mt-4">

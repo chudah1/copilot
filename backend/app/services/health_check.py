@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -5,7 +6,7 @@ from datetime import datetime, timezone
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.services.ai_monitor import classify_event
-from app.services.market_data import CompanyData, fetch_company_data
+from app.services.market_data import CompanyData, fetch_company_data, transcript_fetch_diagnostics
 from app.services.valuation import data_for_holding, previous_market_price
 from app.services.monitoring import (
     RuleCheckResult,
@@ -37,7 +38,8 @@ class HealthCheckResult:
     candidates: list[ClassifiedCandidate] = field(default_factory=list)
     watch_hints_status: list[RuleCheckResult] = field(default_factory=list)
     recent_news_count: int = 0
-    thesis_assessment: str = "all_clear"
+    coverage_status: str = "unavailable"
+    thesis_assessment: str = "unavailable"
     checked_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -127,7 +129,8 @@ async def run_health_check(
         return HealthCheckResult(ticker=holding.ticker)
 
     company_data = data_for_holding(company_data, holding)
-    raw_candidates = generate_monitoring_candidates(
+    raw_candidates = await asyncio.to_thread(
+        generate_monitoring_candidates,
         thesis.interpretation,
         company_data,
         previous_market_price(holding),
@@ -156,6 +159,17 @@ async def run_health_check(
     # Candidates that failed classification are kept (severity=None) so _assess still
     # surfaces them as "watch" rather than silently collapsing to all_clear.
     assessment = _assess(classified)
+    diagnostics = transcript_fetch_diagnostics(company_data)
+    partial = bool(
+        (company_data.provider_payload or {}).get("unavailable_components")
+        or diagnostics.get("error_quarters")
+        or diagnostics.get("unusable_quarters")
+    )
+    if assessment == "all_clear":
+        if any(hint.breached for hint in watch_hints_status):
+            assessment = "watch"
+        elif partial:
+            assessment = "partial"
 
     return HealthCheckResult(
         ticker=holding.ticker,
@@ -168,5 +182,6 @@ async def run_health_check(
         candidates=classified,
         watch_hints_status=watch_hints_status,
         recent_news_count=len(company_data.news_items),
+        coverage_status="partial" if partial else "complete",
         thesis_assessment=assessment,
     )

@@ -63,6 +63,10 @@ class HoldingPulseResponse(BaseModel):
     recent_event_count: int = 0
     unresolved_event_count: int = 0
     sources_count: int | None = None
+    coverage_status: str | None = None
+    last_check_now_at: datetime | None = None
+    last_check_now_status: str | None = None
+    last_check_now_events: int | None = None
 
 
 class PortfolioPulseResponse(BaseModel):
@@ -122,6 +126,7 @@ class MarketSnapshotResponse(BaseModel):
 class CheckNowResponse(BaseModel):
     status: str  # running | completed | rate_limited
     events_created: int
+    started_at: datetime | None = None
     next_available_at: datetime | None = None
     snapshot: MarketSnapshotResponse | None = None
 

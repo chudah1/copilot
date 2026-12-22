@@ -569,9 +569,7 @@ async def test_pulse_stale_high_confidence_thesis_can_escalate_to_review(client,
 async def test_pulse_counts_sources_from_latest_coverage_pass(
     client, auth_headers, test_user, db: AsyncSession
 ):
-    # Passive receipt: the pulse response reports how many pipeline sources
-    # were queried on the latest pass. A source that was queried counts, even
-    # if it returned zero candidates — "we looked" is the honest signal.
+    # A successful query counts even if it returned no candidates.
     holding = Holding(
         id=uuid.uuid4(), ticker="NVDA", name="NVIDIA",
         quantity=10, average_cost_basis=180, currency="USD",
@@ -602,7 +600,7 @@ async def test_pulse_counts_sources_from_latest_coverage_pass(
         run_id="check_now:latest", triggered_by="check_now",
         started_at=now,
         finished_at=now,
-        payload={"sources": {
+        payload={"events_persisted": 2, "sources": {
             "qualitative_market_data": {"queried": True, "candidates_returned": 0},
             "edgar_8k": {"queried": True, "candidates_returned": 2},
             "edgar_form4": {"queried": True, "candidates_returned": 0},
@@ -615,9 +613,61 @@ async def test_pulse_counts_sources_from_latest_coverage_pass(
 
     resp = await client.get("/api/portfolio/pulse", headers=auth_headers)
     pulse = resp.json()["pulses"][0]
-    # 4 sources actually queried (qual/edgar_8k/edgar_form4/gemini_news);
-    # earnings_call_transcripts was skipped so it doesn't count.
-    assert pulse["sources_count"] == 4
+    # Empty results count as checked. Failures and skipped sources do not.
+    assert pulse["sources_count"] == 3
+    assert pulse["coverage_status"] == pulse["last_check_now_status"] == "partial"
+    assert pulse["last_check_now_events"] == 2
+    assert datetime.fromisoformat(pulse["last_checked_at"]) == now
+    assert "still hold" not in pulse["reason"]
+
+
+@pytest.mark.asyncio
+async def test_manual_receipt_distinguishes_failure_from_a_quiet_scheduled_check(
+    client, auth_headers, test_user, db,
+):
+    now = datetime.now(timezone.utc)
+    holding = Holding(
+        id=uuid.uuid4(), ticker="AAPL", name="Apple", quantity=1, average_cost_basis=10,
+        user_id=test_user.id, last_monitored_at=now - timedelta(days=1),
+    )
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(id=uuid.uuid4(), holding_id=holding.id, user_id=test_user.id, status="active",
+                    why_own_it="Demand", confidence="high")
+    db.add(thesis)
+    await db.flush()
+
+    def record(trigger, minutes, payload, *, done=True):
+        end = now - timedelta(minutes=minutes)
+        db.add(CoveragePass(
+            thesis_id=thesis.id, holding_id=holding.id, run_id=f"{trigger}:{minutes}",
+            triggered_by=trigger, started_at=end - timedelta(seconds=5),
+            finished_at=end if done else None, payload=payload,
+        ))
+
+    checked = {"status": "complete", "sources": {"market": {"queried": True, "candidates_returned": 0}}}
+    record("check_now", 20, {**checked, "events_persisted": 4})
+    record("check_now", 15, {"status": "unavailable", "error": "failed", "sources": {
+        "market": {"queried": True, "error": "timeout"},
+    }})
+    record("historical_audit", 10, checked)
+    record("edgar_watch", 9, checked)
+    record("monitoring_run", 8, checked, done=False)
+    await db.commit()
+    pulse = (await client.get("/api/portfolio/pulse", headers=auth_headers)).json()["pulses"][0]
+    assert pulse["sources_count"] == 0
+    assert pulse["coverage_status"] == pulse["last_check_now_status"] == "unavailable"
+    assert pulse["last_check_now_events"] == 0
+    assert datetime.fromisoformat(pulse["last_check_now_at"]) == now - timedelta(minutes=15)
+    assert datetime.fromisoformat(pulse["last_checked_at"]) == now - timedelta(days=1)
+    assert "still hold" not in pulse["reason"]
+
+    record("monitoring_run", 5, checked)
+    await db.commit()
+    pulse = (await client.get("/api/portfolio/pulse", headers=auth_headers)).json()["pulses"][0]
+    assert pulse["coverage_status"] == "complete" and pulse["sources_count"] == 1
+    assert pulse["last_check_now_status"] == "unavailable"
+    assert datetime.fromisoformat(pulse["last_check_now_at"]) == now - timedelta(minutes=15)
 
 
 @pytest.mark.asyncio
@@ -643,6 +693,16 @@ async def test_pulse_sources_count_stays_scoped_to_active_thesis(
     db.add_all([active_thesis, old_thesis])
     await db.commit()
 
+    db.add_all([
+        MonitoringEvent(
+            holding_id=holding.id, thesis_id=old_thesis.id, event_type="metric_threshold",
+            severity="info", title="Old signal", summary="Old signal",
+        ),
+        MonitoringEvent(
+            holding_id=holding.id, thesis_id=active_thesis.id, event_type="monitoring_inactive",
+            severity="info", title="Monitoring inactive", summary="No API key",
+        ),
+    ])
     db.add(
         CoveragePass(
             id=uuid.uuid4(), thesis_id=old_thesis.id, holding_id=holding.id,
@@ -662,3 +722,6 @@ async def test_pulse_sources_count_stays_scoped_to_active_thesis(
     # The active thesis has never been monitored, so it should not inherit the
     # old thesis's passive receipt.
     assert pulse["sources_count"] is None
+    assert pulse["coverage_status"] is None
+    assert pulse["last_check_now_at"] is None
+    assert pulse["last_checked_at"] is None

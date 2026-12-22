@@ -20,19 +20,15 @@ from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.user import User
-from app.services.market_data import (
-    MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
-    fetch_company_data,
-    transcript_fetch_diagnostics,
-)
-from app.services.valuation import apply_market_price, compute_pnl, data_for_holding, previous_market_price, to_account_value
-from app.services.monitoring import check_metric_watch_hints, generate_monitoring_candidates
+from app.services.market_data import CompanyData
+from app.services.valuation import apply_market_price, compute_pnl, previous_market_price, to_account_value
+from app.services.monitoring import check_metric_watch_hints
+from app.services.monitoring_sources import collect_monitoring_sources
 from app.services.noise_filter import (
     apply_priority_suppression,
     apply_thesis_floor,
     filter_candidates,
 )
-from app.services.monitoring_gap_writer import write_monitoring_gap
 from app.services.monitoring_pipeline import (
     build_claim_signal_lookup,
     classify_candidates_for_thesis,
@@ -44,15 +40,7 @@ from app.services.monitoring_pipeline import (
     persist_classified_candidates,
     signal_search_descriptors_from_claims,
 )
-from app.services.edgar import (
-    build_edgar_candidates,
-    build_form4_candidates,
-    get_recent_8k_filings,
-    get_recent_form4_transactions,
-)
-from app.services.edgar_extractor import enrich_earnings_candidates
 from app.services.evidence_chunking import best_effort_persist_candidate_evidence_chunks
-from app.services.news_collector import collect_news_evidence
 from app.services.coverage import (
     STAGE_AFTER_CLASSIFICATION,
     STAGE_AFTER_EMBEDDING_ENRICH,
@@ -65,6 +53,7 @@ from app.services.coverage import (
     STAGE_CANDIDATES_GENERATED,
     STAGE_EVENTS_PERSISTED,
     CoveragePassBuilder,
+    persist_failed_pass,
 )
 from app.services.signal_matching import (
     adjudicate_signal_matches,
@@ -141,8 +130,6 @@ async def _build_snapshot(
     previous_price: float | None,
     interpretation: dict | None,
 ) -> MarketSnapshot:
-    from app.services.market_data import CompanyData  # noqa: F811
-
     snapshot = MarketSnapshot()
     if company_data is None:
         return snapshot
@@ -224,27 +211,6 @@ async def _persist_historical_audit_state(
             if not _is_sqlite_locked_error(exc) or attempt == _SQLITE_LOCK_RETRY_ATTEMPTS - 1:
                 raise
             await asyncio.sleep(_SQLITE_LOCK_RETRY_DELAY_SECONDS * (attempt + 1))
-
-
-async def _persist_partial_coverage(
-    session_factory: async_sessionmaker[AsyncSession], coverage: CoveragePassBuilder, error: str
-) -> None:
-    """Write whatever the coverage funnel captured before the pipeline crashed.
-
-    Opens a fresh session because the caller's session is in a failed state
-    (post-rollback) and any further work on it would be at best a no-op. Failure
-    to write this row is never allowed to propagate — the whole point of this
-    helper is to be a safety net, not a new failure mode."""
-    try:
-        async with session_factory() as fresh:
-            await coverage.persist(fresh, error=error)
-            await fresh.commit()
-    except Exception:
-        logger.exception(
-            "Failed to persist partial coverage row (holding=%s thesis=%s)",
-            coverage.holding_id,
-            coverage.thesis_id,
-        )
 
 
 async def run_check_now(
@@ -337,83 +303,18 @@ async def run_check_now(
         triggered_by="check_now",
     )
 
-    # Fetch market data
-    company_data = None
-    try:
-        company_data = await fetch_company_data(holding_snapshot.ticker)
-    except Exception:
-        logger.exception("Failed to fetch market data for %s", holding_snapshot.ticker)
-
-    if company_data is None:
-        logger.warning("No market data available for %s — skipping check", holding_snapshot.ticker)
-        await _persist_partial_coverage(session_factory, coverage, "Market data unavailable")
-        return CheckNowResult(status="no_data")
-
-    # Generate monitoring candidates
-    company_data = data_for_holding(company_data, holding_snapshot)
-    previous_price = holding_snapshot.current_price
-    candidates = generate_monitoring_candidates(
-        thesis_snapshot.interpretation,
-        company_data,
-        previous_price,
-        now=now,
-        transcript_max_age_days=MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
-        signal_labels_by_id=signal_labels_by_id,
-    )
-
-    # From here on, anything that raises would normally leave zero trace of
-    # what the funnel looked like at the moment of failure — the same
-    # transaction was going to write both events and the coverage row, so a
-    # rollback erased both. That's what left the ASML pass looking like a
-    # silent no-op. Wrap the body so we can persist a partial coverage row
-    # in a fresh session even when the pipeline blows up mid-flight.
     coverage_committed = False
     try:
-        coverage.record_source("qualitative_market_data", candidates_returned=len(candidates))
-        coverage.record_source(
-            "earnings_call_transcripts",
-            queried=bool(transcript_fetch_diagnostics(company_data).get("requested_quarters")),
-            candidates_returned=len(company_data.earnings_calls or []),
-            details=transcript_fetch_diagnostics(company_data) or None,
-        )
-
-        # EDGAR 8-K candidates (US tickers only; silently skipped for non-US)
-        before_edgar = len(candidates)
-        try:
-            edgar_filings = await get_recent_8k_filings(holding_snapshot.ticker)
-            candidates.extend(build_edgar_candidates(holding_snapshot.ticker, edgar_filings))
-            coverage.record_source("edgar_8k", candidates_returned=len(candidates) - before_edgar)
-        except Exception as exc:
-            logger.warning("EDGAR fetch failed for %s during check-now — skipping: %s", holding_snapshot.ticker, exc)
-            await write_monitoring_gap(db, thesis_snapshot.id, "edgar", str(exc), check_run_id)
-            coverage.record_source("edgar_8k", candidates_returned=0, error=str(exc))
-
-        # EDGAR Form 4 insider transactions
-        before_form4 = len(candidates)
-        form4_txns = await get_recent_form4_transactions(holding_snapshot.ticker)
-        candidates.extend(build_form4_candidates(holding_snapshot.ticker, form4_txns, now=now))
-        coverage.record_source("edgar_form4", candidates_returned=len(candidates) - before_form4)
-
-        # Enrich earnings 8-Ks (item 2.02) with LLM-extracted content
-        candidates = await enrich_earnings_candidates(candidates, thesis_snapshot)
-
-        # Signal linking: load decomposition and enrich candidates
-        # Gemini news uses signal descriptors from the decomposition so focused
-        # searches can include claim/rationale context, not just bare labels.
         signal_descriptors = signal_search_descriptors_from_claims(claims)
-        before_gemini = len(candidates)
-        try:
-            gemini_candidates = await collect_news_evidence(
-                holding_snapshot.ticker,
-                holding_snapshot.name or holding_snapshot.ticker,
-                signal_descriptors,
-            )
-            candidates.extend(gemini_candidates)
-            coverage.record_source("gemini_news", candidates_returned=len(candidates) - before_gemini)
-        except Exception as exc:
-            logger.warning("Gemini news failed for %s during check-now — skipping: %s", holding_snapshot.ticker, exc)
-            await write_monitoring_gap(db, thesis_snapshot.id, "gemini_news", str(exc), check_run_id)
-            coverage.record_source("gemini_news", candidates_returned=0, error=str(exc))
+        company_data, candidates = await collect_monitoring_sources(
+            holding=holding_snapshot, thesis=thesis_snapshot,
+            previous_price=holding_snapshot.current_price,
+            signal_labels_by_id=signal_labels_by_id, signal_descriptors=signal_descriptors,
+            coverage=coverage, session_factory=session_factory, now=now,
+        )
+        if coverage.status == "unavailable":
+            await persist_failed_pass(session_factory, coverage, "No evidence sources were available.")
+            return CheckNowResult(status="no_data")
         coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
         candidates = match_candidates_to_signals(candidates, claims)
         coverage.record_stage(STAGE_AFTER_MATCH, len(candidates))
@@ -478,13 +379,12 @@ async def run_check_now(
         )
         coverage.record_stage(STAGE_AFTER_THESIS_FLOOR, len(candidates))
 
-        # Build snapshot — always returned, even when 0 events
         snapshot = await _build_snapshot(
             company_data,
             holding_snapshot,
-            previous_price,
+            holding_snapshot.current_price,
             thesis_snapshot.interpretation,
-        )
+        ) if company_data is not None else None
 
         # Qualitative news_watch matching — BEFORE noise filtering, so a matched
         # news item is tagged (and survives minimum-relevance) and gets cooldown.
@@ -624,7 +524,7 @@ async def run_check_now(
     except Exception as exc:
         logger.exception("check-now pipeline failed for %s", holding_snapshot.ticker)
         if not coverage_committed:
-            await _persist_partial_coverage(session_factory, coverage, f"{type(exc).__name__}: {exc}")
+            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).")
         raise
 
 
@@ -772,6 +672,10 @@ def release_check_now_slot(holding_id: uuid.UUID) -> None:
     _INFLIGHT_CHECK_NOW.pop(holding_id, None)
 
 
+def check_now_started_at(holding_id: uuid.UUID) -> datetime | None:
+    return _INFLIGHT_CHECK_NOW.get(holding_id)
+
+
 async def run_check_now_background(
     user_id: uuid.UUID,
     holding_id: uuid.UUID,
@@ -783,7 +687,7 @@ async def run_check_now_background(
     on fresh theses (transcripts + LLM classification + Gemini search chain
     up to ~2 minutes). Moving the heavy work to a background task lets the
     handler return immediately with status='running'; the frontend polls
-    last_monitored_at to know when the pipeline actually completes.
+    the latest manual pass, including failed attempts, to detect completion.
 
     Opens its own DB session (same shape as run_first_pulse) and never
     raises — a check-now failure must not tank the request handler that
@@ -1055,7 +959,7 @@ async def _run_historical_audit_with_session(
         await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
         return
 
-    if thesis.historical_audit_status == "ready":
+    if thesis.historical_audit_status in ("ready", "partial"):
         return
     if thesis.historical_audit_status == "pending":
         updated = thesis.updated_at
@@ -1079,67 +983,22 @@ async def _run_historical_audit_with_session(
             signal_id: str(signal.signal_label or "")
             for signal_id, signal in signals_by_id.items()
         }
-        company_data = await fetch_company_data(holding.ticker)
-        if company_data is None:
-            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
+        coverage = CoveragePassBuilder(
+            thesis_id=thesis.id, holding_id=holding.id,
+            run_id=f"historical_audit:{uuid.uuid4()}", triggered_by="historical_audit",
+        )
+        signal_descriptors = signal_search_descriptors_from_claims(claims)
+        _, candidates = await collect_monitoring_sources(
+            holding=holding, thesis=thesis, previous_price=previous_market_price(holding),
+            signal_labels_by_id=signal_labels_by_id, signal_descriptors=signal_descriptors,
+            coverage=coverage, session_factory=_session_factory_for(db), now=now,
+            lookback_days=HISTORICAL_AUDIT_LOOKBACK_DAYS,
+        )
+        if coverage.status == "unavailable":
+            await coverage.persist(db, error="No evidence sources were available.")
+            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed", results=[])
             return
 
-        company_data = data_for_holding(company_data, holding)
-        previous_price = previous_market_price(holding)
-        candidates = generate_monitoring_candidates(
-            thesis.interpretation,
-            company_data,
-            previous_price,
-            now=now,
-            transcript_max_age_days=MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
-            signal_labels_by_id=signal_labels_by_id,
-        )
-
-        # Tag retrieval failures with a per-audit run_id so users see the gap
-        # rows the same way as for live check-now / daily jobs.
-        audit_run_id = f"historical_audit:{uuid.uuid4()}"
-        coverage = CoveragePassBuilder(
-            thesis_id=thesis.id,
-            holding_id=holding.id,
-            run_id=audit_run_id,
-            triggered_by="historical_audit",
-        )
-        coverage.record_source("qualitative_market_data", candidates_returned=len(candidates))
-        coverage.record_source(
-            "earnings_call_transcripts",
-            queried=bool(transcript_fetch_diagnostics(company_data).get("requested_quarters")),
-            candidates_returned=len(company_data.earnings_calls or []),
-            details=transcript_fetch_diagnostics(company_data) or None,
-        )
-
-        try:
-            audit_since = (now - timedelta(days=HISTORICAL_AUDIT_LOOKBACK_DAYS)).date()
-            edgar_filings = await get_recent_8k_filings(holding.ticker, since=audit_since)
-            before_edgar = len(candidates)
-            candidates.extend(build_edgar_candidates(holding.ticker, edgar_filings))
-            coverage.record_source("edgar_8k", candidates_returned=len(candidates) - before_edgar)
-        except Exception as exc:
-            logger.warning("EDGAR fetch failed for %s in historical audit: %s", holding.ticker, exc)
-            await write_monitoring_gap(db, thesis.id, "edgar", str(exc), audit_run_id)
-            coverage.record_source("edgar_8k", candidates_returned=0, error=str(exc))
-
-        signal_descriptors = signal_search_descriptors_from_claims(claims)
-
-        try:
-            before_gemini = len(candidates)
-            gemini_candidates = await collect_news_evidence(
-                holding.ticker, holding.name or holding.ticker, signal_descriptors,
-                days_back=HISTORICAL_AUDIT_LOOKBACK_DAYS,
-            )
-            candidates.extend(gemini_candidates)
-            coverage.record_source("gemini_news", candidates_returned=len(candidates) - before_gemini)
-        except Exception as exc:
-            logger.warning("Gemini news failed for %s in historical audit: %s", holding.ticker, exc)
-            await write_monitoring_gap(db, thesis.id, "gemini_news", str(exc), audit_run_id)
-            coverage.record_source("gemini_news", candidates_returned=0, error=str(exc))
-
-        # Form 4 insider transactions and earnings enrichment are intentionally omitted —
-        # they add LLM cost per filing over a 90-day window. The live pipeline handles them.
         coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
         candidates = match_candidates_to_signals(candidates, claims)
         coverage.record_stage(STAGE_AFTER_MATCH, len(candidates))
@@ -1221,7 +1080,7 @@ async def _run_historical_audit_with_session(
         await _persist_historical_audit_state(
             db,
             thesis_id=thesis_id,
-            status="ready" if results else "empty",
+            status="partial" if coverage.status == "partial" else ("ready" if results else "empty"),
             results=results,
         )
 

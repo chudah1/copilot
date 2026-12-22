@@ -631,6 +631,7 @@ async def thesis_health_check(
             for w in check.watch_hints_status
         ],
         recent_news_count=check.recent_news_count,
+        coverage_status=check.coverage_status,
         thesis_assessment=check.thesis_assessment,
         checked_at=check.checked_at,
     )

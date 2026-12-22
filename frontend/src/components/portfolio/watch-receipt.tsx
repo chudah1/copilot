@@ -27,8 +27,17 @@ export function WatchReceipt({ pulse, hasThesis, className = "" }: Props) {
   // to check against. The CTA to add one lives elsewhere on the card.
   if (!hasThesis || !pulse) return null;
 
+  if (pulse.coverage_status === "unavailable") {
+    return (
+      <p className={`${base} ${muted} ${className}`}>
+        Latest check unavailable
+        {pulse.last_checked_at && ` · Last checked ${timeAgo(pulse.last_checked_at)}`}
+      </p>
+    );
+  }
+
   // Thesis exists but no pass has run yet — first pulse is in flight.
-  if (!pulse?.last_checked_at) {
+  if (!pulse.last_checked_at && pulse.coverage_status !== "partial") {
     return (
       <p className={`${base} ${muted} ${className}`}>
         Waiting for the first check
@@ -40,7 +49,7 @@ export function WatchReceipt({ pulse, hasThesis, className = "" }: Props) {
 
   return (
     <p className={`${base} ${muted} ${className}`}>
-      <span>Checked {timeAgo(pulse.last_checked_at)}</span>
+      <span>{pulse.coverage_status === "partial" ? "Partial check" : "Checked"}{pulse.last_checked_at && ` ${timeAgo(pulse.last_checked_at)}`}</span>
       {typeof sources === "number" && sources > 0 && (
         <>
           <span className="opacity-60 mx-1.5">·</span>

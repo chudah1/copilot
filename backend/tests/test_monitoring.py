@@ -4,6 +4,10 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy import select
+
+from app.models.coverage_pass import CoveragePass
 from app.jobs.monitoring_run import (
     _extract_proxy_tickers,
     _generate_proxy_candidates,
@@ -31,6 +35,16 @@ from app.services.monitoring import (
     generate_monitoring_candidates,
     get_price_watch_threshold,
 )
+
+
+@pytest.fixture(autouse=True)
+def _stub_external_evidence():
+    with (
+        patch("app.services.monitoring_sources.get_recent_8k_filings", return_value=[]),
+        patch("app.services.monitoring_sources.get_recent_form4_transactions", return_value=[]),
+        patch("app.services.monitoring_sources.collect_news_evidence", return_value=[]),
+    ):
+        yield
 
 
 def test_metric_breach_detected():
@@ -430,7 +444,7 @@ async def test_run_monitoring_creates_multiple_events_and_flags_review(db, job_s
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory):
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data):
+            with patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data):
                 with patch("app.services.monitoring_pipeline.classify_event", new_callable=AsyncMock, side_effect=classifications):
                     await run_monitoring()
 
@@ -539,10 +553,10 @@ async def test_run_monitoring_skips_vague_thesis_without_candidates(db, job_sess
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory):
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data):
-                with patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]):
-                    with patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]):
-                        with patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]):
+            with patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data):
+                with patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]):
+                    with patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]):
+                        with patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]):
                             await run_monitoring()
 
     events = (await db.execute(MonitoringEvent.__table__.select())).all()
@@ -614,11 +628,11 @@ async def test_run_monitoring_applies_thesis_relevance_filter(db, job_session_fa
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory), \
-             patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
-             patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.generate_monitoring_candidates", return_value=[candidate]), \
+             patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
+             patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.generate_monitoring_candidates", return_value=[candidate]), \
              patch("app.jobs.monitoring_run.load_active_decomposition", new_callable=AsyncMock, return_value=fake_decomposition), \
              patch("app.jobs.monitoring_run.match_candidates_to_signals", side_effect=lambda candidates, claims: candidates), \
              patch("app.jobs.monitoring_run.enrich_candidates_with_embedding_matches", new_callable=AsyncMock, side_effect=lambda candidates, claims: candidates), \
@@ -689,10 +703,10 @@ async def test_run_monitoring_persists_coverage_pass_for_eventful_run(db, job_se
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory), \
-             patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
-             patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
+             patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
              patch("app.jobs.monitoring_run.classify_candidates_for_thesis", new_callable=AsyncMock, return_value=[
                  (
                      {
@@ -801,10 +815,10 @@ async def test_run_monitoring_sends_one_warning_for_adverse_evidence(db, job_ses
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory), \
-             patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
-             patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
+             patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
              patch("app.jobs.monitoring_run.classify_candidates_for_thesis", new_callable=AsyncMock, return_value=classified), \
              patch("app.services.email.send_thesis_warning_email", new_callable=AsyncMock, return_value=True) as send_warning:
             await run_monitoring()
@@ -862,10 +876,10 @@ async def test_run_monitoring_does_not_email_for_neutral_info_band_drop(db, job_
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory), \
-             patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
-             patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
+             patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
              patch("app.jobs.monitoring_run.classify_candidates_for_thesis", new_callable=AsyncMock, return_value=classified), \
              patch("app.services.email.send_thesis_warning_email", new_callable=AsyncMock, return_value=True) as send_warning:
             await run_monitoring()
@@ -927,11 +941,11 @@ async def test_run_monitoring_uses_broader_current_transcript_window(db, job_ses
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory), \
-             patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
-             patch("app.jobs.monitoring_run.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
-             patch("app.jobs.monitoring_run.generate_monitoring_candidates", return_value=[]) as mock_generate, \
+             patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data), \
+             patch("app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.collect_news_evidence", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.monitoring_sources.generate_monitoring_candidates", return_value=[]) as mock_generate, \
              patch("app.jobs.monitoring_run.load_active_decomposition", new_callable=AsyncMock, return_value=None), \
              patch("app.jobs.monitoring_run.filter_candidates", new_callable=AsyncMock, side_effect=lambda candidates, *args, **kwargs: candidates):
             await run_monitoring()
@@ -1050,8 +1064,7 @@ def test_shortlist_qualitative_candidates_prefers_newer_news_with_same_priority(
     assert candidates[0]["evidence"]["article_id"] == "newer"
 
 
-async def test_run_monitoring_warns_when_no_api_key(db, job_session_factory):
-    """When no Alpha Vantage key is set, a warning event is created."""
+async def test_missing_api_key_does_not_disable_other_sources(db, job_session_factory):
     user = User(email="nokey@example.com", password_hash=hash_password("testpass123"))
     db.add(user)
     await db.flush()
@@ -1085,12 +1098,13 @@ async def test_run_monitoring_warns_when_no_api_key(db, job_session_factory):
         with patch("app.jobs.monitoring_run.settings") as mock_settings:
             mock_settings.alpha_vantage_api_key = ""
             mock_settings.market_data_provider = "alpha_vantage"
-            await run_monitoring()
+            with patch("app.services.monitoring_sources.fetch_company_data", return_value=None):
+                await run_monitoring()
 
-    events = (await db.execute(MonitoringEvent.__table__.select())).all()
-    assert len(events) == 1
-    assert events[0].event_type == "monitoring_inactive"
-    assert "Alpha Vantage" in events[0].summary
+    assert not (await db.execute(select(MonitoringEvent))).scalars().all()
+    receipt = (await db.execute(select(CoveragePass))).scalar_one()
+    assert receipt.payload["status"] == "partial"
+    assert receipt.payload["sources"]["edgar_8k"] == {"queried": True, "candidates_returned": 0}
 
 
 async def test_run_monitoring_does_not_emit_inactive_warning_for_yfinance(db, job_session_factory):
@@ -1146,7 +1160,7 @@ async def test_run_monitoring_does_not_emit_inactive_warning_for_yfinance(db, jo
         with patch("app.jobs.monitoring_run.settings") as mock_settings:
             mock_settings.alpha_vantage_api_key = ""
             mock_settings.market_data_provider = "yfinance"
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=company_data) as fetch_mock:
+            with patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, return_value=company_data) as fetch_mock:
                 await run_monitoring()
 
     events = (await db.execute(MonitoringEvent.__table__.select())).all()
@@ -1380,7 +1394,7 @@ async def test_run_monitoring_fetches_proxy_tickers_and_creates_events(db, job_s
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory):
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, side_effect=mock_fetch):
+            with patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, side_effect=mock_fetch):
                 with patch("app.services.monitoring_pipeline.classify_event", classify_mock):
                     await run_monitoring()
 
@@ -1470,7 +1484,7 @@ async def test_run_monitoring_deduplicates_across_direct_and_proxy(db, job_sessi
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
         with patch("app.jobs.monitoring_run.async_session", job_session_factory):
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, side_effect=mock_fetch):
+            with patch("app.services.monitoring_sources.fetch_company_data", new_callable=AsyncMock, side_effect=mock_fetch):
                 with patch("app.services.monitoring_pipeline.classify_event", new_callable=AsyncMock, return_value=classification):
                     await run_monitoring()
 

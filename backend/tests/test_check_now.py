@@ -20,9 +20,9 @@ def _stub_edgar():
     EDGAR for the holding's ticker; with a real ticker a fresh filing injects
     an extra event and breaks count assertions. Stub both fetches off."""
     with patch(
-        "app.services.check_now.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]
+        "app.services.monitoring_sources.get_recent_8k_filings", new_callable=AsyncMock, return_value=[]
     ), patch(
-        "app.services.check_now.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]
+        "app.services.monitoring_sources.get_recent_form4_transactions", new_callable=AsyncMock, return_value=[]
     ):
         yield
 
@@ -87,7 +87,7 @@ async def test_check_now_creates_monitoring_events(client, auth_headers, db, tes
     )()
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
@@ -241,7 +241,7 @@ async def test_run_check_now_returns_created_event_ids(db, test_user):
     )()
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ):
@@ -258,7 +258,7 @@ async def test_run_check_now_returns_created_event_ids(db, test_user):
     assert all(event_id is not None for event_id in result.created_event_ids)
 
 
-async def test_missing_market_data_records_a_finished_failed_check(db, test_user):
+async def test_all_sources_unavailable_records_a_finished_failed_check(db, test_user):
     holding = Holding(
         user_id=test_user.id, ticker="NOW", name="ServiceNow",
         quantity=1, average_cost_basis=100,
@@ -273,13 +273,21 @@ async def test_missing_market_data_records_a_finished_failed_check(db, test_user
     await db.commit()
     thesis_id = thesis.id
 
-    with patch("app.services.check_now.fetch_company_data", new_callable=AsyncMock, return_value=None):
+    with (
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=None),
+        patch("app.services.monitoring_sources.get_recent_8k_filings", side_effect=TimeoutError),
+        patch("app.services.monitoring_sources.get_recent_form4_transactions", side_effect=TimeoutError),
+        patch("app.services.monitoring_sources.collect_news_evidence", side_effect=TimeoutError),
+    ):
         result = await run_check_now(holding, thesis, db, send_alerts=False)
 
     assert result.status == "no_data"
     coverage = (await db.execute(select(CoveragePass).where(CoveragePass.thesis_id == thesis_id))).scalar_one()
     assert coverage.finished_at is not None
-    assert coverage.payload["error"] == "Market data unavailable"
+    assert coverage.payload["status"] == "unavailable"
+    assert coverage.payload["error"] == "No evidence sources were available."
+    await db.refresh(holding)
+    assert holding.last_monitored_at is None
 
 
 @pytest.mark.parametrize(
@@ -337,7 +345,7 @@ async def test_run_check_now_respects_alert_dispatch_mode(
     )()
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=_make_company_data(current_price=120.0),
     ), patch(
@@ -386,18 +394,18 @@ async def test_run_check_now_uses_broader_current_transcript_window(db, test_use
 
     company_data = _make_company_data(current_price=120.0)
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
-        "app.services.check_now.generate_monitoring_candidates",
+        "app.services.monitoring_sources.generate_monitoring_candidates",
         return_value=[],
     ) as mock_generate, patch(
         "app.services.check_now.load_active_decomposition",
         new_callable=AsyncMock,
         return_value=None,
     ), patch(
-        "app.services.check_now.collect_news_evidence",
+        "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
         return_value=[],
     ), patch(
@@ -462,7 +470,7 @@ async def test_run_check_now_uses_provisional_news_watches_without_decomposition
         return {}
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
@@ -470,7 +478,7 @@ async def test_run_check_now_uses_provisional_news_watches_without_decomposition
         new_callable=AsyncMock,
         return_value=None,
     ), patch(
-        "app.services.check_now.collect_news_evidence",
+        "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
         return_value=[news_candidate],
     ), patch(
@@ -546,18 +554,18 @@ async def test_run_check_now_skips_unlinked_analyst_revision_and_unlinked_earnin
     ]
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
-        "app.services.check_now.generate_monitoring_candidates",
+        "app.services.monitoring_sources.generate_monitoring_candidates",
         return_value=candidates,
     ), patch(
         "app.services.check_now.load_active_decomposition",
         new_callable=AsyncMock,
         return_value=None,
     ), patch(
-        "app.services.check_now.collect_news_evidence",
+        "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
         return_value=[],
     ), patch(
@@ -618,18 +626,18 @@ async def test_run_check_now_skips_unlinked_neutral_news_like_candidates(db, tes
     classification = type("Classification", (), {"severity": "info", "analysis": "Generic mention only."})()
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
-        "app.services.check_now.generate_monitoring_candidates",
+        "app.services.monitoring_sources.generate_monitoring_candidates",
         return_value=candidates,
     ), patch(
         "app.services.check_now.load_active_decomposition",
         new_callable=AsyncMock,
         return_value=None,
     ), patch(
-        "app.services.check_now.collect_news_evidence",
+        "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
         return_value=[],
     ), patch(
@@ -685,7 +693,7 @@ async def test_check_now_records_gemini_failure_as_monitoring_gap(db, test_user)
     company_data = _make_company_data(ticker="NVDA", current_price=200.0)
 
     with patch(
-        "app.services.check_now.fetch_company_data",
+        "app.services.monitoring_sources.fetch_company_data",
         new_callable=AsyncMock,
         return_value=company_data,
     ), patch(
@@ -693,7 +701,7 @@ async def test_check_now_records_gemini_failure_as_monitoring_gap(db, test_user)
         new_callable=AsyncMock,
         return_value=None,
     ), patch(
-        "app.services.check_now.collect_news_evidence",
+        "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
         side_effect=RuntimeError("429 RESOURCE_EXHAUSTED prepayment credits depleted"),
     ), patch(

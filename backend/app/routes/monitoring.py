@@ -49,6 +49,7 @@ from app.services.adjacency import (
 )
 from app.services.check_now import (
     RATE_LIMIT_HOURS,
+    check_now_started_at,
     claim_check_now_slot,
     run_check_now_background,
 )
@@ -416,7 +417,7 @@ async def check_now(
     when the backend was still working. Now: the rate-limit check runs
     inline (fast), and the actual pipeline fires as a BackgroundTask. The
     handler returns status='running' immediately; the frontend polls
-    /pulse.last_checked_at to know when the pass has landed and to refresh
+    /pulse.last_check_now_at to know when the manual pass has landed and to refresh
     events / reviewed / supporting.
     """
     # Load holding and verify ownership
@@ -471,14 +472,15 @@ async def check_now(
     if not claim_check_now_slot(holding.id, now=now):
         return CheckNowResponse(
             status="running",
+            started_at=check_now_started_at(holding.id) or now,
             events_created=0,
             next_available_at=None,
             snapshot=None,
         )
 
     # Fire the pipeline in the background so the response returns before
-    # Cloudflare's ~100s edge timeout. The frontend takes the current
-    # last_monitored_at as a baseline and polls /pulse until the pass lands.
+    # Cloudflare's ~100s edge timeout. Poll for this manual pass, not any
+    # unrelated scheduled check or historical audit.
     background_tasks.add_task(
         run_check_now_background,
         user.id,
@@ -488,6 +490,7 @@ async def check_now(
 
     return CheckNowResponse(
         status="running",
+        started_at=now,
         events_created=0,
         next_available_at=None,
         snapshot=None,
@@ -604,6 +607,7 @@ async def get_thesis_coverage(
 async def get_thesis_coverage_passes(
     thesis_id: uuid.UUID,
     limit: int = Query(default=10, ge=1, le=100),
+    live_only: bool = False,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -616,7 +620,7 @@ async def get_thesis_coverage_passes(
     if thesis_result.scalar_one_or_none() is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="thesis not found")
 
-    passes = await latest_coverage_passes(db, thesis_id, limit=limit)
+    passes = await latest_coverage_passes(db, thesis_id, limit=limit, live_only=live_only)
     return [
         CoveragePassResponse(
             id=p.id,

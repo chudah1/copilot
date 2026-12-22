@@ -185,22 +185,12 @@ def _priority_reason(holding: Holding, thesis: Thesis | None, thesis_age_days: i
     return None
 
 
-def _requires_market_data_key() -> bool:
-    return settings.market_data_provider == "alpha_vantage"
-
-
 def _monitoring_status_message(*, holdings_with_current_theses_count: int) -> tuple[bool, str]:
-    monitoring_ready = bool(
-        settings.enable_scheduler
-        and (not _requires_market_data_key() or settings.alpha_vantage_api_key)
-    )
     if not settings.enable_scheduler:
         return False, "Monitoring is disabled in this environment."
-    if _requires_market_data_key() and not settings.alpha_vantage_api_key:
-        return False, "Monitoring is not active yet. Add ALPHA_VANTAGE_API_KEY to enable daily portfolio monitoring."
     if holdings_with_current_theses_count == 0:
-        return monitoring_ready, "Monitoring is on, but we need at least one written thesis before there's anything to compare news against."
-    return monitoring_ready, "We check your theses each morning and email a weekly digest on Sunday."
+        return True, "Monitoring is on, but we need at least one written thesis before there's anything to compare news against."
+    return True, "We check your theses each morning and email a weekly digest on Sunday."
 
 
 def _broker_error(exc: Exception) -> HTTPException:
@@ -562,6 +552,10 @@ async def portfolio_pulse(
                 "recent_event_count": p.recent_event_count,
                 "unresolved_event_count": p.unresolved_event_count,
                 "sources_count": p.sources_count,
+                "coverage_status": p.coverage_status,
+                "last_check_now_at": p.last_check_now_at,
+                "last_check_now_status": p.last_check_now_status,
+                "last_check_now_events": p.last_check_now_events,
             }
             for p in pulses
         ],

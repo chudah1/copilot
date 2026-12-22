@@ -285,7 +285,8 @@ class HealthCheckResponse(BaseModel):
     candidates: list[HealthCheckCandidateResponse]
     watch_hints_status: list[WatchHintStatusResponse]
     recent_news_count: int
-    thesis_assessment: str
+    coverage_status: Literal["complete", "partial", "unavailable"]
+    thesis_assessment: Literal["all_clear", "watch", "review_needed", "partial", "unavailable"]
     checked_at: datetime
 
 
@@ -331,7 +332,7 @@ class HistoricalAuditResultItem(BaseModel):
 
 
 class HistoricalAuditResponse(BaseModel):
-    status: Literal["pending", "ready", "empty", "failed"]
+    status: Literal["pending", "ready", "empty", "partial", "failed"]
     results: list[HistoricalAuditResultItem] | None = None
 
     model_config = {"from_attributes": True}

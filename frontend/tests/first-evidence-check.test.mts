@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstEvidenceCheckStatus, pickFirstEvidence } from "../src/lib/first-evidence-check.ts";
+import {
+  firstEvidenceCheckStatus, latestEvidenceCheck, manualCheckResult, pickFirstEvidence,
+} from "../src/lib/first-evidence-check.ts";
 import type { MonitoringEvent } from "../src/types/index.ts";
 
 const pass = {
@@ -21,6 +23,37 @@ test("a finished pass with a provider error reports partial coverage", () => {
     ...pass,
     payload: { sources: { ...pass.payload.sources, news: { queried: true, error: "Unavailable" } } },
   }, false), "partial");
+});
+
+test("first check uses a finished live pass, not an SEC poll or the lookback", () => {
+  const limited = { ...pass, payload: { status: "partial" as const } };
+  const live = latestEvidenceCheck([
+    { ...pass, triggered_by: "edgar_watch" },
+    { ...pass, triggered_by: "historical_audit" },
+    { ...pass, finished_at: null },
+    limited,
+    pass,
+  ]);
+  assert.equal(live, limited);
+  assert.equal(firstEvidenceCheckStatus(live, false), "partial");
+  assert.equal(firstEvidenceCheckStatus({ ...pass, payload: { status: "unavailable" } }, false), "unavailable");
+});
+
+test("only a new manual receipt ends polling, including failures and real findings", () => {
+  const since = Date.parse("2026-12-16T12:00:00Z");
+  const pulse = {
+    last_checked_at: "2026-12-16T12:04:00Z",
+    last_check_now_at: "2026-12-16T11:55:00Z",
+    last_check_now_status: "complete" as const,
+    last_check_now_events: 3,
+  };
+  assert.equal(manualCheckResult(undefined, since), null);
+  assert.equal(manualCheckResult(pulse, since), null);
+  const fresh = { ...pulse, last_check_now_at: "2026-12-16T12:00:03Z" };
+  assert.equal(manualCheckResult(fresh, since)?.events_created, 3);
+  assert.equal(manualCheckResult({ ...fresh, last_check_now_status: "partial" }, since)?.status, "partial");
+  const failed = manualCheckResult({ ...fresh, last_check_now_status: "unavailable", last_check_now_events: 0 }, since);
+  assert.equal(failed?.status, "unavailable");
 });
 
 test("the first finding comes from the saved reason and prioritizes a relevant source", () => {

@@ -14,13 +14,14 @@ when we know what trends matter.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.coverage_pass import CoveragePass
 from app.models.monitoring_event import MonitoringEvent
@@ -228,6 +229,49 @@ STAGE_AFTER_SAME_EVENT_MERGE = "after_same_event_merge"
 STAGE_EVENTS_PERSISTED = "events_persisted"
 
 
+def _source_outcomes(payload: dict) -> list[str]:
+    """An empty search succeeded; a skipped source did not run at all."""
+    sources = payload.get("sources")
+    if not isinstance(sources, dict):
+        return []
+    outcomes = []
+    for row in sources.values():
+        if not isinstance(row, dict) or row.get("queried") is False:
+            continue
+        details = row["details"] if isinstance(row.get("details"), dict) else {}
+        if details.get("status") == "partial":
+            outcomes.append("partial")
+        elif row.get("error") or details.get("status") == "unavailable":
+            outcomes.append("unavailable")
+        elif details.get("error_quarters") or details.get("unusable_quarters"):
+            outcomes.append("partial" if details.get("returned_quarters") or details.get("empty_quarters") else "unavailable")
+        elif row.get("queried") or row.get("candidates_returned"):
+            outcomes.append("complete")
+    return outcomes
+
+
+def successful_sources(payload: dict | None) -> int | None:
+    if not isinstance(payload, dict) or not isinstance(payload.get("sources"), dict):
+        return None
+    return sum(outcome != "unavailable" for outcome in _source_outcomes(payload))
+
+
+def coverage_status(payload: dict | None) -> str | None:
+    """Derive legacy pass status too, without reclassifying missing data as quiet."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("error"):
+        return "unavailable"
+    if payload.get("status") in ("complete", "partial", "unavailable"):
+        return payload["status"]
+    outcomes = _source_outcomes(payload)
+    if not outcomes:
+        return None
+    if all(item == "unavailable" for item in outcomes):
+        return "unavailable"
+    return "complete" if all(item == "complete" for item in outcomes) else "partial"
+
+
 @dataclass
 class CoveragePassBuilder:
     """Collects source query results and stage counts during a single pipeline
@@ -248,6 +292,11 @@ class CoveragePassBuilder:
     # decided they didn't touch your thesis" — quiet products only feel
     # informed if the reviewed-but-dropped items are visible.
     reviewed_but_dropped: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        # A new pass with only skipped sources cannot establish an all-clear.
+        return coverage_status({"sources": self.sources}) or "unavailable"
 
     def record_source(
         self,
@@ -314,12 +363,13 @@ class CoveragePassBuilder:
         payload: dict[str, Any] = {
             "sources": self.sources,
             "stages": [[name, count] for name, count in self.stage_counts],
-            "events_persisted": self.events_persisted,
+            "events_persisted": 0 if error else self.events_persisted,
             "reviewed_but_dropped": self.reviewed_but_dropped,
         }
         if error:
             # Truncated so a runaway traceback can't bloat the coverage row.
             payload["error"] = error[:500]
+        payload["status"] = "unavailable" if error else self.status
         row = CoveragePass(
             thesis_id=self.thesis_id,
             holding_id=self.holding_id,
@@ -332,16 +382,29 @@ class CoveragePassBuilder:
         db.add(row)
 
 
+async def persist_failed_pass(
+    session_factory: async_sessionmaker[AsyncSession], coverage: CoveragePassBuilder, error: str,
+) -> None:
+    """A rolled-back event transaction must not erase the reason a check failed."""
+    try:
+        async with session_factory() as fresh:
+            await coverage.persist(fresh, error=error)
+            await fresh.commit()
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to persist failed check for thesis %s", coverage.thesis_id)
+
+
 async def latest_coverage_passes(
-    db: AsyncSession, thesis_id: uuid.UUID, *, limit: int = 10
+    db: AsyncSession, thesis_id: uuid.UUID, *, limit: int = 10, live_only: bool = False
 ) -> list[CoveragePass]:
     """Return the most recent coverage passes for the thesis, newest first.
     Limit defaults to 10 — enough to see a few daily runs + the user's manual
     re-checks without flooding the UI."""
-    result = await db.execute(
-        select(CoveragePass)
-        .where(CoveragePass.thesis_id == thesis_id)
-        .order_by(CoveragePass.started_at.desc())
-        .limit(limit)
-    )
+    query = select(CoveragePass).where(CoveragePass.thesis_id == thesis_id)
+    if live_only:
+        query = query.where(
+            CoveragePass.triggered_by.in_(("monitoring_run", "check_now")),
+            CoveragePass.finished_at.is_not(None),
+        ).order_by(CoveragePass.finished_at.desc())
+    result = await db.execute(query.order_by(CoveragePass.started_at.desc()).limit(limit))
     return list(result.scalars().all())

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import sys
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -64,6 +65,12 @@ _company_facts_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _company_facts_lock = asyncio.Lock()
 _COMPANY_FACTS_TTL_SECONDS = 60 * 60
 _COMPANY_FACTS_MAX_ENTRIES = 24
+# Only public document bodies are shared. Never reuse a user's interpretation.
+_DOCUMENT_CACHE_TTL_SECONDS = 24 * 60 * 60
+_DOCUMENT_CACHE_MAX_ENTRIES = 128
+_DOCUMENT_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_document_cache: dict[str, tuple[float, str]] = {}
+_document_inflight: dict[str, asyncio.Task[str]] = {}
 _http_client: httpx.AsyncClient | None = None
 _http_client_lock = asyncio.Lock()
 _request_slot_lock = asyncio.Lock()
@@ -183,17 +190,56 @@ async def _request_json(url: str) -> dict[str, Any]:
     return response.json()
 
 
+async def _fetch_document(url: str) -> str:
+    text = (await _request(url)).text
+    if not text.strip():
+        raise ValueError("Empty SEC document")
+    size = sys.getsizeof(text)
+    if size <= _DOCUMENT_CACHE_MAX_BYTES:
+        used = sum(sys.getsizeof(body) for _, body in _document_cache.values())
+        # Insertion order is also expiry order. Limit both large exhibits and
+        # many small ownership documents without retaining a separate size index.
+        while _document_cache and (
+            len(_document_cache) >= _DOCUMENT_CACHE_MAX_ENTRIES or used + size > _DOCUMENT_CACHE_MAX_BYTES
+        ):
+            _, oldest = _document_cache.pop(next(iter(_document_cache)))
+            used -= sys.getsizeof(oldest)
+        _document_cache[url] = (time.monotonic(), text)
+    return text
+
+
 async def fetch_sec_text(url: str) -> str:
-    """Fetch text from an SEC-owned URL through the shared request budget."""
+    """Share public SEC downloads, not thesis-dependent extraction results."""
     if not url.startswith((f"{SEC_BASE}/", f"{EDGAR_BASE}/")):
         raise ValueError("fetch_sec_text only accepts SEC URLs")
-    response = await _request(url)
-    return response.text
+    cached = _document_cache.get(url)
+    if cached:
+        if time.monotonic() - cached[0] < _DOCUMENT_CACHE_TTL_SECONDS:
+            return cached[1]
+        _document_cache.pop(url)
+
+    # No await between checking and registering: one download per event loop.
+    task = _document_inflight.get(url)
+    if task is None:
+        task = asyncio.create_task(_fetch_document(url))
+        _document_inflight[url] = task
+
+        def finished(done: asyncio.Task[str]) -> None:
+            _document_inflight.pop(url, None)
+            if not done.cancelled():
+                done.exception()  # A sole waiter may have cancelled before failure.
+
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
 
 
 async def _fetch_and_cache_submissions(cik: str) -> dict[str, Any]:
     url = f"{EDGAR_BASE}/submissions/CIK{cik.zfill(10)}.json"
     data = await _request_json(url)
+    if not isinstance(data.get("filings", {}).get("recent", {}).get("form"), list):
+        # Profile lookups can still use the issuer metadata. Don't cache this
+        # as a successful history lookup or let it stand for an empty history.
+        return data
     async with _submissions_lock:
         _submissions_cache[cik] = (time.monotonic(), data)
         if len(_submissions_cache) > _SUBMISSIONS_CACHE_MAX_ENTRIES:
@@ -227,13 +273,16 @@ async def _get_submissions(cik: str) -> dict[str, Any]:
             task = asyncio.create_task(_fetch_and_cache_submissions(normalized_cik))
             _submissions_inflight[normalized_cik] = task
 
-    try:
-        return await asyncio.shield(task)
-    finally:
-        if task.done():
-            async with _submissions_lock:
-                if _submissions_inflight.get(normalized_cik) is task:
+            # Readers can hit their own deadlines. Clean up even when every
+            # reader has left, otherwise a failed task poisons the next lookup.
+            def finished(done: asyncio.Task) -> None:
+                if _submissions_inflight.get(normalized_cik) is done:
                     _submissions_inflight.pop(normalized_cik, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+    return await asyncio.shield(task)
 
 
 async def _load_ticker_cik_map() -> dict[str, str]:
@@ -242,6 +291,8 @@ async def _load_ticker_cik_map() -> dict[str, str]:
         if _ticker_cik_cache is not None:
             return _ticker_cik_cache
         data = await _request_json(TICKERS_URL)
+        if not data:
+            raise ValueError("Empty SEC issuer directory")
         _ticker_cik_cache = {v["ticker"].upper(): str(v["cik_str"]) for v in data.values()}
         return _ticker_cik_cache
 
@@ -258,11 +309,15 @@ async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
     return symbol, mapping.get(symbol)
 
 
-async def get_cik_for_ticker(ticker: str) -> str | None:
+async def get_cik_for_ticker(ticker: str, *, diagnostics: dict | None = None) -> str | None:
     try:
         _, cik = await _resolve_issuer(ticker)
+        if not cik and diagnostics is not None:
+            diagnostics["unsupported"] = True
         return cik
     except Exception as exc:
+        if diagnostics is not None:
+            raise
         logger.warning("Failed to load EDGAR ticker→CIK map: %s", exc)
         return None
 
@@ -343,42 +398,52 @@ def _describe_items(items: list[str]) -> str:
     return ", ".join(labels) if labels else "Material Event"
 
 
-async def get_recent_8k_filings(ticker: str, since: date | None = None) -> list[EdgarFiling]:
-    """Return 8-K filings for ticker filed on or after `since` (default: 7 days ago)."""
+async def _recent_filings(cik: str) -> dict[str, Any]:
+    data = await _get_submissions(cik)
+    recent = data.get("filings", {}).get("recent", {})
+    if not isinstance(recent.get("form"), list):
+        raise ValueError("Missing recent SEC filings data")
+    return recent
+
+
+async def get_recent_8k_filings(
+    ticker: str, since: date | None = None, *, diagnostics: dict | None = None,
+) -> list[EdgarFiling]:
+    """Supply diagnostics to distinguish unsupported listings from SEC outages."""
     if since is None:
         since = (datetime.now(timezone.utc) - timedelta(days=EDGAR_LOOKBACK_DAYS)).date()
 
-    cik = await get_cik_for_ticker(ticker)
+    cik = await get_cik_for_ticker(ticker, diagnostics=diagnostics)
     if not cik:
         return []
 
-    try:
-        data = await _get_submissions(cik)
-    except Exception as exc:
-        logger.warning("EDGAR request failed for %s: %s", ticker, exc)
-        raise
-
-    recent = data.get("filings", {}).get("recent", {})
-    forms: list[str] = recent.get("form", [])
+    recent = await _recent_filings(cik)
+    forms: list[str] = recent["form"]
     filing_dates: list[str] = recent.get("filingDate", [])
     accessions: list[str] = recent.get("accessionNumber", [])
     primary_docs: list[str] = recent.get("primaryDocument", [])
     items_raw: list[str] = recent.get("items", [])
 
     filings: list[EdgarFiling] = []
+    checked = failed = 0
     for i, form in enumerate(forms):
         if form not in ("8-K", "8-K/A"):
             continue
         try:
             filing_date = date.fromisoformat(filing_dates[i])
-        except (ValueError, IndexError):
+        except (TypeError, ValueError, IndexError):
+            failed += 1
             continue
         if filing_date < since:
             break  # EDGAR returns filings in reverse chronological order
 
         accession = accessions[i] if i < len(accessions) else ""
         primary_doc = primary_docs[i] if i < len(primary_docs) else ""
-        items_str = items_raw[i] if i < len(items_raw) else ""
+        if i >= len(items_raw) or not isinstance(items_raw[i], str):
+            failed += 1
+            continue
+        checked += 1
+        items_str = items_raw[i]
         items = [item.strip() for item in items_str.split(",") if item.strip()]
 
         if not _is_material(items):
@@ -393,6 +458,10 @@ async def get_recent_8k_filings(ticker: str, since: date | None = None) -> list[
             description=_describe_items(items),
         ))
 
+    if diagnostics is not None and failed:
+        diagnostics.update(documents_checked=checked, documents_failed=failed)
+        if not checked:
+            raise ValueError("Could not read any SEC 8-K filing records")
     return filings
 
 
@@ -445,11 +514,10 @@ def _parse_form4_xml(
     accession: str,
     filing_date: date,
 ) -> list[dict[str, Any]]:
-    """Parse Form 4 XML into insider transaction dicts. Returns [] on any error."""
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return []
+    """An unreadable filing is different from one without open-market trades."""
+    root = ET.fromstring(xml_text)
+    if root.tag != "ownershipDocument":
+        raise ValueError("Unexpected SEC Form 4 document")
 
     owner_name = _xml_val(root, "rptOwnerName") or "Unknown"
     owner_title = _xml_val(root, "officerTitle") or ""
@@ -504,51 +572,68 @@ def _parse_form4_xml(
     return transactions
 
 
-async def get_recent_form4_transactions(ticker: str, since: date | None = None) -> list[dict[str, Any]]:
-    """Fetch and parse Form 4 insider transactions from EDGAR."""
+async def get_recent_form4_transactions(
+    ticker: str, since: date | None = None, *, diagnostics: dict | None = None,
+) -> list[dict[str, Any]]:
+    """Keep valid trades on partial failure. With diagnostics, report gaps and
+    propagate total outages instead of presenting them as a quiet trading day.
+    """
     if since is None:
         since = (datetime.now(timezone.utc) - timedelta(days=EDGAR_LOOKBACK_DAYS)).date()
 
-    cik = await get_cik_for_ticker(ticker)
+    cik = await get_cik_for_ticker(ticker, diagnostics=diagnostics)
     if not cik:
         return []
 
     try:
-        data = await _get_submissions(cik)
+        recent = await _recent_filings(cik)
     except Exception as exc:
+        if diagnostics is not None:
+            raise
         logger.warning("EDGAR Form 4 submissions fetch failed for %s: %s", ticker, exc)
         return []
 
-    recent = data.get("filings", {}).get("recent", {})
-    forms: list[str] = recent.get("form", [])
+    forms: list[str] = recent["form"]
     filing_dates: list[str] = recent.get("filingDate", [])
     accessions: list[str] = recent.get("accessionNumber", [])
     primary_docs: list[str] = recent.get("primaryDocument", [])
 
     transactions: list[dict[str, Any]] = []
+    checked = failed = 0
     for i, form in enumerate(forms):
         if form not in ("4", "4/A"):
             continue
         try:
             filing_date = date.fromisoformat(filing_dates[i])
-        except (ValueError, IndexError):
+        except (TypeError, ValueError, IndexError):
+            failed += 1
             continue
         if filing_date < since:
             break
 
         accession = accessions[i] if i < len(accessions) else ""
         primary_doc = primary_docs[i] if i < len(primary_docs) else ""
+        if not accession or not primary_doc:
+            failed += 1
+            continue
         doc_url = _filing_url(cik, accession, primary_doc)
 
         try:
             xml_text = await fetch_sec_text(doc_url)
+            parsed = _parse_form4_xml(xml_text, accession, filing_date)
         except Exception as exc:
-            logger.warning("Failed to fetch Form 4 document %s: %s", doc_url, exc)
+            _document_cache.pop(doc_url, None)  # Even an HTTP 200 may contain invalid XML.
+            logger.warning("Could not read SEC Form 4 for %s (%s)", ticker, type(exc).__name__)
+            failed += 1
             continue
 
-        parsed = _parse_form4_xml(xml_text, accession, filing_date)
+        checked += 1
         transactions.extend(parsed)
 
+    if diagnostics is not None and (checked or failed):
+        diagnostics.update(documents_checked=checked, documents_failed=failed)
+        if not checked:
+            raise ValueError("Could not read any SEC Form 4 documents")
     return transactions
 
 

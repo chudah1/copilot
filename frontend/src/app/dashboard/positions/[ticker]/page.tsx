@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
-import { pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
+import { latestEvidenceCheck, pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
 import { getCaseReviewPressure } from "@/lib/decision-state";
 import {
   clearPreActionCheckpointDraft,
@@ -402,9 +402,9 @@ function PositionDetailInner() {
     const poll = async () => {
       attempts += 1;
       try {
-        const passes = await api.get<EvidenceCheckPass[]>(`/api/monitoring/theses/${firstCheckThesisId}/coverage/passes?limit=5`);
+        const passes = await api.get<EvidenceCheckPass[]>(`/api/monitoring/theses/${firstCheckThesisId}/coverage/passes?live_only=true&limit=1`);
         if (cancelled) return;
-        const pass = passes.find((item) => item.triggered_by !== "historical_audit" && item.finished_at);
+        const pass = latestEvidenceCheck(passes);
         if (pass) {
           const [fresh, freshPulse, freshSupporting] = await Promise.all([
             api.get<MonitoringEvent[]>(`/api/monitoring/holdings/${firstCheckHoldingId}/events`),
@@ -831,10 +831,7 @@ function PositionDetailInner() {
       setFirstCheckRefresh((current) => current + 1);
       return;
     }
-    setNextStepNotice(buildCheckNowNotice({
-      result,
-      investorProfile: onboardingState?.investor_profile ?? null,
-    }));
+    setNextStepNotice(buildCheckNowNotice(result));
   };
 
   // ── Loading ──────────────────────────────────────────────────────────────

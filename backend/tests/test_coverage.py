@@ -333,6 +333,20 @@ async def test_coverage_passes_route_returns_recent_passes(client, auth_headers,
     assert body[0]["run_id"] == "check_now:1"
     assert body[0]["payload"]["events_persisted"] == 4
 
+    now = datetime.now(timezone.utc)
+    for trigger in ("edgar_watch", "historical_audit", "monitoring_run"):
+        db.add(CoveragePass(
+            thesis_id=thesis.id, holding_id=holding.id, run_id=trigger,
+            triggered_by=trigger, started_at=now,
+            finished_at=None if trigger == "monitoring_run" else now, payload={},
+        ))
+    await db.commit()
+    live = await client.get(
+        f"/api/monitoring/theses/{thesis.id}/coverage/passes?live_only=true&limit=1",
+        headers=auth_headers,
+    )
+    assert [p["run_id"] for p in live.json()] == ["check_now:1"]
+
 
 async def test_coverage_route_returns_per_signal_report(client, auth_headers, db, test_user):
     """End-to-end through the API route to make sure schema + auth checks

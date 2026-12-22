@@ -136,6 +136,10 @@ export function AttentionCard({ holding, pulse, investorProfile, index }: Attent
               <p className={`text-xs ${toneClasses.footer}`}>
                 {pulse.unresolved_event_count} open call{pulse.unresolved_event_count !== 1 ? "s" : ""}
               </p>
+            ) : pulse.coverage_status && pulse.coverage_status !== "complete" ? (
+              <p className="text-xs text-muted-foreground">
+                {pulse.coverage_status === "partial" ? "Partial check" : "Check unavailable"}
+              </p>
             ) : pulse.last_checked_at ? (
               <p className="text-xs text-muted-foreground/60">
                 Checked recently

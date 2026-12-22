@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { manualCheckResult } from "@/lib/first-evidence-check";
 import { formatCurrency } from "@/lib/utils";
 import type { CheckNowResponse, MarketSnapshot, PortfolioPulse } from "@/types";
 
@@ -10,8 +11,7 @@ interface CheckNowButtonProps {
   ticker: string;
   currency?: string;
   portfolioCurrency?: string;
-  investorProfile?: "thesis_driven" | "hearsay_driven" | null;
-  onComplete: (result: CheckNowResponse) => void;
+  onComplete: (result: CheckNowResponse) => void | Promise<void>;
 }
 
 function cleanTicker(ticker: string): string {
@@ -149,7 +149,7 @@ function SnapshotCard({
 // How long we're willing to poll before giving up on a background check-now
 // run. Measured worst case on ASML was ~3m40s (transcripts + Gemini + Sonnet
 // classification across 37 candidates); the pipeline only makes
-// last_checked_at visible after the final commit, so a cap under that leaves
+// the manual receipt visible after the final commit, so a cap under that leaves
 // the button spinning past a run that actually finished. 5 min gives us
 // comfortable headroom.
 const POLL_INTERVAL_MS = 3000;
@@ -160,17 +160,18 @@ export function CheckNowButton({
   ticker,
   currency = "GBP",
   portfolioCurrency = "GBP",
-  investorProfile,
   onComplete,
 }: CheckNowButtonProps) {
   const [loading, setLoading] = useState(false);
   const [polling, setPolling] = useState(false);
   const [result, setResult] = useState<CheckNowResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
+      pollTimer.current = null;
     };
   }, []);
 
@@ -183,17 +184,22 @@ export function CheckNowButton({
     setLoading(false);
   };
 
+  const showResult = async (completed: CheckNowResponse) => {
+    stopPolling();
+    setResult(completed);
+    try {
+      await onComplete(completed);
+    } catch {
+      setError("The check finished, but we couldn’t refresh this position. Reload to see the result.");
+    }
+  };
+
   const handleCheckNow = async () => {
     try {
       setLoading(true);
       setResult(null);
-
-      // Baseline for comparing when the background pass finishes writing.
-      // We take Date.now() rather than reading the current pulse first — a
-      // saved test where two rapid clicks race would otherwise consider the
-      // second click "already done" against the first's stale timestamp.
-      const baselineMs = Date.now();
-
+      setError(null);
+      const requestedAt = Date.now();
       const res = await api.post<CheckNowResponse>(`/api/monitoring/holdings/${holdingId}/check-now`);
       setResult(res);
 
@@ -203,63 +209,44 @@ export function CheckNowButton({
         return;
       }
 
-      // completed (legacy sync path, kept for compatibility) — fire the
-      // completion callback and stop the spinner.
-      if (res.status === "completed") {
-        onComplete(res);
-        setLoading(false);
+      if (res.status !== "running") {
+        await showResult(res);
         return;
       }
 
-      // status === "running": pipeline is executing as a BackgroundTask.
-      // Poll /pulse until this holding's last_checked_at bumps past the
-      // baseline, then run the same refresh path the sync completion took.
+      // Use server time for both ends of the comparison. A failed attempt
+      // also has a receipt, but doesn't advance the last successful check.
+      const baselineMs = res.started_at ? Date.parse(res.started_at) : requestedAt;
       setPolling(true);
       const startedAt = Date.now();
-      pollTimer.current = setInterval(async () => {
+      const timer = setInterval(async () => {
         if (Date.now() - startedAt > POLL_MAX_MS) {
           stopPolling();
-          console.warn("Check-now polling timed out after", POLL_MAX_MS, "ms");
+          setError("We couldn’t confirm the result yet. Check back shortly.");
           return;
         }
         try {
           const pulse = await api.get<PortfolioPulse>("/api/portfolio/pulse");
           const holdingPulse = pulse.pulses.find((p) => p.holding_id === holdingId);
-          const lastCheckedMs = holdingPulse?.last_checked_at
-            ? new Date(holdingPulse.last_checked_at).getTime()
-            : 0;
-          if (lastCheckedMs > baselineMs) {
-            stopPolling();
-            // Synthesize a completion result for the parent handler — the
-            // real events/reviewed/supporting counts come from its own
-            // refresh calls, so we don't need the numbers here.
-            onComplete({
-              status: "completed",
-              events_created: 0,
-              next_available_at: null,
-              snapshot: null,
-            });
+          const completed = manualCheckResult(holdingPulse, baselineMs);
+          if (completed && pollTimer.current === timer) {
+            await showResult(completed);
           }
         } catch (err) {
           // A single poll failure is fine — keep trying until the timeout.
           console.warn("Poll for check-now completion failed:", err);
         }
       }, POLL_INTERVAL_MS);
+      pollTimer.current = timer;
     } catch (err) {
       console.error("Check now failed:", err);
       stopPolling();
+      setError("We couldn’t start the check. Please try again.");
     }
   };
 
   const nextAvailable = result?.next_available_at ? new Date(result.next_available_at) : null;
   const isRateLimited = result?.status === "rate_limited";
-  const hasEvents = result?.status === "completed" && (result?.events_created ?? 0) > 0;
-  const reviewLabel =
-    investorProfile === "thesis_driven"
-      ? "review thesis below"
-      : investorProfile === "hearsay_driven"
-        ? "review reason below"
-        : "review below";
 
   return (
     <div>
@@ -272,12 +259,6 @@ export function CheckNowButton({
           {polling ? "Monitoring…" : loading ? "Checking…" : "Check now"}
         </button>
 
-        {hasEvents && (
-          <span className="ui-label text-amber-700">
-            {result!.events_created} event{result!.events_created !== 1 ? "s" : ""} — {reviewLabel}
-          </span>
-        )}
-
         {isRateLimited && nextAvailable && (
           <span className="text-xs text-muted-foreground/60">
             Next check {nextAvailable.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -285,6 +266,7 @@ export function CheckNowButton({
         )}
       </div>
 
+      {error && <p role="alert" className="mt-2 text-xs text-muted-foreground">{error}</p>}
       {result?.status === "completed" && result.snapshot && (
         <SnapshotCard
           snapshot={result.snapshot}

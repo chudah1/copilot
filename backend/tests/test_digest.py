@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from sqlalchemy import select
 
-from app.jobs.digest_builder import _build_action_queue, run_digest_builder
+from app.jobs.digest_builder import _build_action_queue, build_and_persist_user_digest, run_digest_builder
+from app.models.coverage_pass import CoveragePass
 from app.models.digest import Digest
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
@@ -12,6 +14,64 @@ from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.services.auth import hash_password
+
+
+def _coverage_pass(thesis, finished_at, status, trigger="monitoring_run"):
+    return CoveragePass(
+        thesis_id=thesis.id, holding_id=thesis.holding_id, run_id=f"{trigger}-{status}",
+        triggered_by=trigger, started_at=finished_at - timedelta(minutes=1), finished_at=finished_at,
+        payload={"status": status, "sources": {}},
+    )
+
+
+@pytest.mark.parametrize(("status", "receipt", "support"), [
+    ("partial", "Some sources were unavailable for AAPL", False),
+    ("unavailable", "We couldn’t check AAPL", False),
+    ("partial", "Some sources were unavailable for AAPL", True),
+])
+async def test_incomplete_live_check_is_not_a_quiet_week(db, test_user, status, receipt, support):
+    now = datetime.now(timezone.utc)
+    test_user.preferences = {"consecutive_quiet_weeks": 2}
+    for ticker in ("AAPL", "TSLA"):
+        holding = Holding(user_id=test_user.id, ticker=ticker, name=ticker, quantity=1, average_cost_basis=50)
+        db.add(holding)
+        await db.flush()
+        thesis = Thesis(
+            holding_id=holding.id, user_id=test_user.id, status="active", thesis_kind="company",
+            why_own_it=f"{ticker} renewals are holding up.", confidence="medium", source="user",
+        )
+        db.add(thesis)
+        await db.flush()
+        if ticker == "AAPL":
+            db.add(_coverage_pass(thesis, now - timedelta(days=2), "complete"))
+            db.add(_coverage_pass(thesis, now - timedelta(days=1), status, "check_now"))
+            db.add(_coverage_pass(thesis, now - timedelta(minutes=2), "complete", "historical_audit"))
+            db.add(_coverage_pass(thesis, now - timedelta(minutes=1), "complete", "edgar_watch"))
+            if support:
+                db.add(MonitoringEvent(
+                    holding_id=holding.id, thesis_id=thesis.id, event_type="gemini_news",
+                    severity="info", title="More returning customers", summary="Renewals rose.",
+                    verdict="supports", created_at=now - timedelta(hours=23),
+                ))
+        else:
+            db.add(_coverage_pass(thesis, now - timedelta(days=2), "unavailable", "check_now"))
+            db.add(_coverage_pass(thesis, now - timedelta(days=1), "complete"))
+    await db.commit()
+    digest = await build_and_persist_user_digest(
+        db, test_user, now=now, period_start=now - timedelta(days=7), period_end=now, send_email=False,
+    )
+    content = digest.content
+    assert content["digest_mode"] == "incomplete_check"
+    assert content["stable_holdings_count"] == 1
+    assert content["consecutive_quiet_weeks"] == 2
+    assert receipt in content["monitoring_receipt"] and receipt in content["summary_points"][int(support)]
+    assert "AAPL" in content["headline"] and "AAPL" in content["subject_line"]
+    assert "TSLA renewals" in content["html"] and "AAPL renewals" not in content["html"]
+    assert "all quiet" not in content["html"] and "Your holdings were quiet" not in content["html"]
+    assert "nothing needs a decision" not in content["headline"]
+    if support:
+        assert "Supporting evidence" in content["html"] and "More returning customers" in content["html"]
+        assert "Nothing challenged" not in content["html"] and "Held up this week" not in content["html"]
 
 
 async def test_list_digests_empty(client, auth_headers):
@@ -252,10 +312,15 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
     with patch("app.jobs.monitoring_run.settings") as mock_settings:
         mock_settings.alpha_vantage_api_key = "test-key"
         mock_settings.market_data_provider = "alpha_vantage"
-        with patch("app.jobs.monitoring_run.async_session", job_session_factory):
-            with patch("app.jobs.monitoring_run.fetch_company_data", new_callable=AsyncMock, return_value=StubCompanyData()):
-                with patch("app.services.monitoring_pipeline.classify_event", new_callable=AsyncMock, return_value=classification):
-                    await run_monitoring()
+        with (
+            patch("app.jobs.monitoring_run.async_session", job_session_factory),
+            patch("app.services.monitoring_sources.fetch_company_data", AsyncMock(return_value=StubCompanyData())),
+            patch("app.services.monitoring_sources.get_recent_8k_filings", AsyncMock(return_value=[])),
+            patch("app.services.monitoring_sources.get_recent_form4_transactions", AsyncMock(return_value=[])),
+            patch("app.services.monitoring_sources.collect_news_evidence", AsyncMock(return_value=[])),
+            patch("app.services.monitoring_pipeline.classify_event", AsyncMock(return_value=classification)),
+        ):
+            await run_monitoring()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
         with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as send_mock:
@@ -387,8 +452,6 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     """The email must agree with the app: a thesis_breaking event crosses the
     claim check-in threshold and reads 'needs review'; see the happy-path test
     for the below-threshold 'evidence came in' case."""
-    from app.jobs.digest_builder import build_and_persist_user_digest
-    from app.models.monitoring_event import MonitoringEvent
     from app.models.research_follow import ResearchFollow
 
     now = datetime.now(timezone.utc)
@@ -419,6 +482,7 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     )
     db.add(thesis)
     await db.flush()
+    db.add(_coverage_pass(thesis, now - timedelta(hours=1), "partial"))
     db.add(
         MonitoringEvent(
             holding_id=holding.id,
@@ -445,14 +509,14 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     await db.commit()
 
     assert digest.content["headline"] == "1 of your reasons needs review this week."
+    assert "Some sources were unavailable for NOW" in digest.content["monitoring_receipt"]
+    assert "all quiet" not in digest.content["html"]
     html = digest.content["html"]
     assert html.index("needs review") < html.index("company=COST") < html.index("/stories/")
     assert digest.content["following_updated_count"] == 1
 
 
 async def test_digest_summary_points_include_open_loop_when_room(db, test_user):
-    from app.jobs.digest_builder import build_and_persist_user_digest
-
     now = datetime.now(timezone.utc)
     holding = Holding(
         user_id=test_user.id,

@@ -88,6 +88,17 @@ def _cik_from_url(url: str) -> str | None:
     return match.group(1) if match else None
 
 
+class _DocumentUnavailable(Exception):
+    """A download failed, as distinct from a filing with no earnings exhibit."""
+
+
+async def _download_document(url: str) -> str:
+    try:
+        return await fetch_sec_text(url)
+    except Exception as exc:
+        raise _DocumentUnavailable from exc
+
+
 async def _find_exhibit_url(cik: str, accession: str) -> str | None:
     """Find the EX-99.1 press release URL from the EDGAR filing index page."""
     accession_clean = accession.replace("-", "")
@@ -95,11 +106,7 @@ async def _find_exhibit_url(cik: str, accession: str) -> str | None:
         f"https://www.sec.gov/Archives/edgar/data/{cik}"
         f"/{accession_clean}/{accession}-index.htm"
     )
-    try:
-        html = await fetch_sec_text(index_url)
-    except Exception as exc:
-        logger.debug("Filing index fetch failed (%s): %s", accession, exc)
-        return None
+    html = await _download_document(index_url)
 
     # Parse table rows to find the EX-99.1 exhibit
     rows = re.findall(r"<tr[^>]*>.*?</tr>", html, re.DOTALL | re.IGNORECASE)
@@ -135,12 +142,8 @@ def _strip_html(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-async def _fetch_text(url: str) -> str | None:
-    try:
-        return _strip_html(await fetch_sec_text(url))
-    except Exception as exc:
-        logger.debug("Exhibit fetch failed (%s): %s", url, exc)
-        return None
+async def _fetch_text(url: str) -> str:
+    return _strip_html(await _download_document(url))
 
 
 def _extract_item_sections(text: str) -> dict[str, str]:
@@ -251,8 +254,10 @@ async def _extract_with_claude(content: str, thesis: Thesis) -> dict[str, Any] |
 async def enrich_earnings_candidates(
     candidates: list[dict[str, Any]],
     thesis: Thesis,
+    *,
+    diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Enrich 8-K candidates with either earnings or material filing detail."""
+    """Keep each filing even if its public document or interpretation fails."""
     result = []
     for candidate in candidates:
         evidence = candidate.get("evidence", {})
@@ -260,10 +265,17 @@ async def enrich_earnings_candidates(
             result.append(candidate)
             continue
 
-        if "2.02" in evidence.get("items", []):
-            candidate = await _enrich_single(candidate, thesis)
-        else:
-            candidate = await _enrich_material_filing(candidate)
+        try:
+            if "2.02" in evidence.get("items", []):
+                candidate = await _enrich_single(candidate, thesis)
+            else:
+                candidate = await _enrich_material_filing(candidate)
+        except _DocumentUnavailable:
+            if diagnostics is not None:
+                diagnostics["enrichment_failed"] = diagnostics.get("enrichment_failed", 0) + 1
+            logger.debug("SEC filing download failed; keeping the original 8-K")
+        except Exception as exc:
+            logger.warning("Could not interpret one 8-K (%s)", type(exc).__name__)
         result.append(candidate)
     return result
 

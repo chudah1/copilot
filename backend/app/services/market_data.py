@@ -1342,15 +1342,15 @@ async def _alpha_vantage_request(client: httpx.AsyncClient, function: str, **par
     )
     response.raise_for_status()
     content_type = response.headers.get("content-type", "")
-    if "text/csv" in content_type or function == "EARNINGS_CALENDAR":
+    if "text/csv" in content_type or (function == "EARNINGS_CALENDAR" and not response.text.lstrip().startswith("{")):
         return response.text
     data = response.json()
     if isinstance(data, dict):
         # Both "Note" (hard limit) and "Information" (soft rate-limit / premium-only) mean the
         # response is empty. Don't treat these as valid data.
-        limit_msg = data.get("Note") or data.get("Information")
+        limit_msg = data.get("Note") or data.get("Information") or data.get("Error Message")
         if limit_msg:
-            raise RuntimeError(limit_msg)
+            raise RuntimeError(f"Alpha Vantage did not provide {function}")
     return data
 
 
@@ -1371,11 +1371,14 @@ async def _safe_cached_request(
     function: str,
     ttl: float,
     fallback: dict[str, Any] | str,
+    *,
+    missing: list[str],
     **params: Any,
 ) -> dict[str, Any] | str:
     try:
         return await _cached_request(client, function, ttl, **params)
     except Exception:
+        missing.append(function)
         return fallback
 
 
@@ -1414,21 +1417,18 @@ def _yfinance_earnings_dates_sync(ticker: str) -> list[dict[str, Any]]:
     import yfinance as yf
 
     t = yf.Ticker(ticker)
-    try:
-        df = t.earnings_dates
-        if df is None or df.empty:
-            return []
-        rows = []
-        for dt_index, row in df.iterrows():
-            rows.append({
-                "date": dt_index.to_pydatetime(),
-                "eps_estimate": row.get("EPS Estimate"),
-                "reported_eps": row.get("Reported EPS"),
-                "surprise_pct": row.get("Surprise(%)"),
-            })
-        return rows
-    except Exception:
+    df = t.earnings_dates
+    if df is None or df.empty:
         return []
+    return [
+        {
+            "date": dt_index.to_pydatetime(),
+            "eps_estimate": row.get("EPS Estimate"),
+            "reported_eps": row.get("Reported EPS"),
+            "surprise_pct": row.get("Surprise(%)"),
+        }
+        for dt_index, row in df.iterrows()
+    ]
 
 
 async def company_description(ticker: str) -> str | None:
@@ -1495,19 +1495,24 @@ def _parse_yfinance_news(raw_news: list[dict[str, Any]], ticker: str) -> list[Ne
 
 
 async def _fetch_yfinance_company_data(ticker: str) -> CompanyData | None:
-    try:
-        info, raw_news, earnings_rows = await asyncio.gather(
-            asyncio.to_thread(_yfinance_info_sync, ticker),
-            asyncio.to_thread(_yfinance_news_sync, ticker),
-            asyncio.to_thread(_yfinance_earnings_dates_sync, ticker),
-        )
-    except Exception:
-        logger.warning("yfinance fetch failed for %s", ticker, exc_info=True)
-        return None
+    info, raw_news, earnings_rows = await asyncio.gather(
+        asyncio.to_thread(_yfinance_info_sync, ticker),
+        asyncio.to_thread(_yfinance_news_sync, ticker),
+        asyncio.to_thread(_yfinance_earnings_dates_sync, ticker),
+        return_exceptions=True,
+    )
 
     # Truncating an unrecognised symbol can silently change the security (GOOGL → GOOG).
-    if not _matches_symbol(ticker, info.get("symbol")):
+    if not isinstance(info, dict) or not _matches_symbol(ticker, info.get("symbol")):
         return None
+
+    missing = []
+    if isinstance(raw_news, Exception):
+        missing.append("news")
+        raw_news = []
+    if isinstance(earnings_rows, Exception):
+        missing.append("earnings_dates")
+        earnings_rows = []
 
     name = info.get("shortName") or info.get("longName") or ticker
     sector = info.get("sector") or "Unknown"
@@ -1563,7 +1568,7 @@ async def _fetch_yfinance_company_data(ticker: str) -> CompanyData | None:
         earnings_call=None,  # yfinance doesn't provide transcripts
         earnings_calls=[],
         insider_transactions=[],  # yfinance doesn't provide insider data
-        provider_payload={"provider": "yfinance", "info": info},
+        provider_payload={"provider": "yfinance", "info": info, "unavailable_components": missing},
         currency=normalize_currency(info.get("currency")),
     )
 
@@ -1650,19 +1655,24 @@ async def fetch_company_data(ticker: str) -> CompanyData | None:
             provider_payload["transcript_diagnostics"] = transcript_diagnostics
             av_data = _build_company_data_from_alpha_vantage(ticker, provider_payload)
         return _merge_company_data(yfinance_data, av_data)
-    except Exception:
-        logger.warning("Alpha Vantage fetch failed for %s, falling back to yfinance", ticker, exc_info=True)
-        return await _fetch_yfinance_company_data(ticker)
+    except Exception as exc:
+        logger.warning("Alpha Vantage unavailable for %s (%s)", ticker, type(exc).__name__)
+        fallback = await _fetch_yfinance_company_data(ticker)
+        if fallback is not None:
+            fallback.provider_payload.setdefault("unavailable_components", []).append("alpha_vantage")
+        return fallback
 
 
 async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
-    provider_payload: dict[str, Any] = {}
+    missing: list[str] = []
+    provider_payload: dict[str, Any] = {"unavailable_components": missing}
     async with httpx.AsyncClient() as client:
         quote_payload = await _safe_cached_request(
             client,
             "GLOBAL_QUOTE",
             _CACHE_TTL_SHORT,
             {},
+            missing=missing,
             symbol=ticker,
         )
         provider_payload["quote"] = quote_payload
@@ -1672,6 +1682,7 @@ async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
             "OVERVIEW",
             _CACHE_TTL_LONG,
             {},
+            missing=missing,
             symbol=ticker,
         )
         provider_payload["overview"] = overview_payload
@@ -1681,6 +1692,7 @@ async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
             "EARNINGS",
             _CACHE_TTL_LONG,
             {},
+            missing=missing,
             symbol=ticker,
         )
         provider_payload["earnings"] = earnings_payload
@@ -1705,6 +1717,7 @@ async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
             "EARNINGS_CALENDAR",
             _CACHE_TTL_LONG,
             "",
+            missing=missing,
             symbol=ticker,
             horizon="3month",
         )
@@ -1715,6 +1728,7 @@ async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
             "NEWS_SENTIMENT",
             _CACHE_TTL_SHORT,
             {"feed": []},
+            missing=missing,
             tickers=ticker,
             sort="LATEST",
             limit=50,
@@ -1726,6 +1740,7 @@ async def _fetch_alpha_vantage_payloads(ticker: str) -> dict[str, Any]:
             "INSIDER_TRANSACTIONS",
             _CACHE_TTL_SHORT,
             {"data": []},
+            missing=missing,
             symbol=ticker,
             **{"from": (datetime.now(timezone.utc) - timedelta(days=90)).date().isoformat()},
         )
@@ -1829,7 +1844,7 @@ async def _fetch_alpha_vantage_transcript_payloads(
                     quarter=recent_quarter,
                 )
             except Exception as exc:
-                diagnostics["error_quarters"][recent_quarter] = str(exc)[:200]
+                diagnostics["error_quarters"][recent_quarter] = type(exc).__name__
                 continue
             if not isinstance(transcript_payload, dict) or not transcript_payload:
                 diagnostics["empty_quarters"].append(recent_quarter)
@@ -1903,6 +1918,10 @@ def _merge_company_data(base: CompanyData, enrichment: CompanyData) -> CompanyDa
     provider_payload.update({
         "baseline_provider": provider_payload.get("provider", "yfinance"),
         "enrichment_provider": enrichment_payload.get("provider", "alpha_vantage"),
+        "unavailable_components": [
+            *provider_payload.get("unavailable_components", []),
+            *enrichment_payload.get("unavailable_components", []),
+        ],
         "alpha_vantage": enrichment_payload,
     })
 

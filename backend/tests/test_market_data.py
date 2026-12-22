@@ -684,6 +684,38 @@ async def test_fetch_company_data_uses_yfinance_quarter_for_transcript_retry(mon
 
 
 @pytest.mark.asyncio
+async def test_alpha_vantage_partial_lookup_keeps_verified_quote_and_records_missing_feed(monkeypatch):
+    async def lookup(_client, function, _ttl, **_params):
+        if function == "NEWS_SENTIMENT":
+            raise RuntimeError("quota exceeded; key=private")
+        if function == "GLOBAL_QUOTE":
+            return {"Global Quote": {"01. symbol": "AAPL", "05. price": "215.0"}}
+        if function == "OVERVIEW":
+            return {"Symbol": "AAPL", "Currency": "USD", "Sector": "Technology"}
+        return {}
+
+    monkeypatch.setattr(market_data, "_cached_request", lookup)
+    payload = await market_data._fetch_alpha_vantage_payloads("AAPL")
+    company = market_data._build_company_data_from_alpha_vantage("AAPL", payload)
+    assert company.current_price == 215
+    assert company.provider_payload["unavailable_components"] == ["NEWS_SENTIMENT"]
+    assert "private" not in str(company.provider_payload)
+
+
+@pytest.mark.asyncio
+async def test_yahoo_optional_feeds_cannot_discard_a_verified_quote(monkeypatch):
+    monkeypatch.setattr(market_data, "_yfinance_info_sync", lambda _: {
+        "symbol": "AAPL", "currency": "USD", "currentPrice": 230.5,
+    })
+    monkeypatch.setattr(market_data, "_yfinance_news_sync", Mock(side_effect=TimeoutError))
+    monkeypatch.setattr(market_data, "_yfinance_earnings_dates_sync", Mock(side_effect=ValueError))
+    company = await market_data._fetch_yfinance_company_data("AAPL")
+    assert company.current_price == 230.5
+    assert company.provider_payload["unavailable_components"] == ["news", "earnings_dates"]
+    assert await market_data._fetch_yfinance_company_data("AAP") is None
+
+
+@pytest.mark.asyncio
 async def test_fetch_alpha_vantage_transcript_payloads_marks_rate_limit_as_error(monkeypatch):
     monkeypatch.setattr("app.services.market_data.settings.alpha_vantage_api_key", "test-key", raising=False)
 

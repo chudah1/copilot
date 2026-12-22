@@ -225,7 +225,7 @@ export interface HistoricalAuditResultItem {
 }
 
 export interface HistoricalAuditResponse {
-  status: "pending" | "ready" | "empty" | "failed";
+  status: "pending" | "ready" | "empty" | "partial" | "failed";
   results: HistoricalAuditResultItem[] | null;
 }
 
@@ -343,7 +343,7 @@ export interface Digest {
   period_end: string;
   content: {
     html?: string;
-    digest_mode?: "events" | "quiet_week" | "filing_updates" | "following";
+    digest_mode?: "events" | "quiet_week" | "filing_updates" | "following" | "incomplete_check";
     following_count?: number;
     following_updated_count?: number;
     story?: { slug: string; title: string; reason: string } | null;
@@ -387,6 +387,8 @@ export interface Digest {
   status: string;
 }
 
+export type CoverageStatus = "complete" | "partial" | "unavailable";
+
 export interface HoldingPulse {
   holding_id: string;
   ticker: string;
@@ -405,6 +407,10 @@ export interface HoldingPulse {
   recent_event_count: number;
   unresolved_event_count: number;
   sources_count: number | null;
+  coverage_status?: CoverageStatus | null;
+  last_check_now_at?: string | null;
+  last_check_now_status?: CoverageStatus | null;
+  last_check_now_events?: number | null;
 }
 
 export interface PortfolioPulse {
@@ -662,7 +668,8 @@ export interface HealthCheckResult {
   candidates: HealthCheckCandidate[];
   watch_hints_status: WatchHintStatus[];
   recent_news_count: number;
-  thesis_assessment: "all_clear" | "watch" | "review_needed";
+  coverage_status: CoverageStatus;
+  thesis_assessment: "all_clear" | "watch" | "review_needed" | "partial" | "unavailable";
   checked_at: string;
 }
 
@@ -691,7 +698,8 @@ export interface MarketSnapshot {
 }
 
 export interface CheckNowResponse {
-  status: "completed" | "rate_limited";
+  status: "running" | "completed" | "partial" | "unavailable" | "rate_limited";
+  started_at?: string | null;
   events_created: number;
   next_available_at: string | null;
   snapshot: MarketSnapshot | null;

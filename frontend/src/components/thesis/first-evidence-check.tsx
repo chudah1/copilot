@@ -72,9 +72,12 @@ export function FirstEvidenceCheck({
             <p>We found nothing in the sources we checked that directly tests your reason.</p>
           ) : status === "checking" ? (
             <p>We’re checking recent evidence against your reason. You can keep exploring while it runs.</p>
-          ) : status === "unavailable" ? (
-            <p>We couldn’t confirm a result yet. You can use Check now under More to try again.</p>
           ) : null}
+          {status === "unavailable" && (
+            <p className={finding ? "mt-2 text-muted-foreground" : undefined}>
+              {pass?.finished_at ? "We couldn’t complete the latest check." : "We couldn’t confirm a result yet."} Use Check now under More to try again.
+            </p>
+          )}
           {status === "partial" && <p className={finding ? "mt-2 text-muted-foreground" : undefined}>Some sources couldn’t be checked. {finding ? "The finding above is from the sources we could check." : "We found nothing directly relevant in the sources we could check."}</p>}
         </div>
       </div>

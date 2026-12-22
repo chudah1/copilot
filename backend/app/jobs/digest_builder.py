@@ -27,8 +27,11 @@ from app.services.adjacency import (
     load_reviewed_but_dropped,
     source_label_for_reader,
 )
+from app.services.coverage import coverage_status
 from app.services.email import send_digest_email
 from app.services.evidence_alert import evidence_review_path, safe_source_url
+from app.services.pulse import latest_live_pass, latest_live_passes
+from app.services.trading212 import canonical_ticker
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -201,6 +204,8 @@ def _digest_summary_points(
         first = events_data[0]
         clean = first["ticker"].replace("_US_EQ", "").replace("_EQ", "")
         points.append(f"{clean}: {_what_happened(first)}")
+    if observations.get("coverage_note"):
+        points.append(observations["coverage_note"])
     if observations.get("stale_theses"):
         points.append(f"Stale theses: {', '.join(observations['stale_theses'][:3])}")
     if observations.get("missing_theses"):
@@ -740,6 +745,37 @@ async def _load_events_data(
     return events, events_data, event_holding_ids
 
 
+async def _incomplete_checks(
+    db,
+    thesis_by_holding: dict[str, Thesis],
+    snapshots: dict[str, dict],
+    *,
+    period_start: datetime,
+    period_end: datetime,
+) -> tuple[set[str], str]:
+    """A later successful live check clears an earlier gap. A lookback or SEC poll doesn't."""
+    passes = await latest_live_passes(db, [thesis.id for thesis in thesis_by_holding.values()])
+    start, end = _normalize_datetime(period_start), _normalize_datetime(period_end)
+    incomplete = set()
+    tickers = {"unavailable": set(), "partial": set()}
+    for holding_id, thesis in thesis_by_holding.items():
+        latest = latest_live_pass(passes.get(thesis.id, {}))
+        if not latest or not start <= _normalize_datetime(latest.finished_at) <= end:
+            continue
+        status = coverage_status(latest.payload)
+        if status in tickers:
+            incomplete.add(holding_id)
+            tickers[status].add(canonical_ticker(snapshots[holding_id]["ticker"]))
+
+    notes = []
+    for status, message in (("unavailable", "We couldn’t check"), ("partial", "Some sources were unavailable for")):
+        names = sorted(tickers[status])
+        if names:
+            more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+            notes.append(f"{message} {', '.join(names[:3])}{more}.")
+    return incomplete, " ".join(notes)
+
+
 def _build_stable_holdings(
     holdings_with_theses: list[dict],
     *,
@@ -850,6 +886,7 @@ def _render_digest_html(
     ranked_events = sorted(alert_events, key=_event_rank)[:5]
     has_supporting_only = bool(held_up_events) and not ranked_events
     stable_holdings = observations.get("stable_holdings", [])[:3]
+    coverage_note = observations.get("coverage_note")
 
     parts = [
         f'<h2 style="font-family:{_SERIF};font-weight:400;font-size:24px;'
@@ -863,7 +900,7 @@ def _render_digest_html(
         if has_supporting_only
         else _digest_intro_line(bool(ranked_events), investor_profile=investor_profile)
     )
-    if intro_line:
+    if intro_line and not coverage_note:
         parts.append(f'<p style="color:{_DZ["muted"]};margin:8px 0 4px;">{intro_line}</p>')
 
     if action_queue:
@@ -950,13 +987,13 @@ def _render_digest_html(
                     f'<span style="color:{_DZ["muted"]};">: {escape(stable["why_own_it"])}</span></p>'
                 )
     else:
-        if has_supporting_only:
+        if has_supporting_only and not coverage_note:
             parts.append(
                 f'<p style="color:{_DZ["muted"]};margin:14px 0;">'
                 "Nothing challenged what you&apos;re watching this week. Some evidence reinforced it."
                 "</p>"
             )
-        else:
+        elif not coverage_note:
             parts.append(f'<p style="color:{_DZ["muted"]};margin:14px 0;">Your holdings were quiet this week. '
                          'Nothing landed that touched what you&apos;re watching.</p>')
         if stable_holdings:
@@ -990,13 +1027,14 @@ def _render_digest_html(
     # Capped hard at one per position so it stays occasional; the goal is
     # balance, not a highlight reel.
     held_up_section = _render_held_up_section(
-        held_up_events, investor_profile=investor_profile,
+        held_up_events, investor_profile=investor_profile, incomplete=bool(coverage_note),
     )
     if held_up_section:
         parts.append(held_up_section)
 
-    parts.append(_section_label("Monitoring receipt"))
-    parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0;">{escape(monitoring_receipt)}</p>')
+    if monitoring_receipt != headline:
+        parts.append(_section_label("Monitoring receipt"))
+        parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0;">{escape(monitoring_receipt)}</p>')
 
     # Reviewed-this-week block — the "we looked at these edge cases for you"
     # receipt. Sits right after the monitoring receipt so both quiet-work
@@ -1092,7 +1130,9 @@ def _pick_held_up_events(events_data: list[dict], *, max_per_position: int = 1, 
     return picked
 
 
-def _render_held_up_section(items: list[dict], *, investor_profile: InvestorProfile = None) -> str:
+def _render_held_up_section(
+    items: list[dict], *, investor_profile: InvestorProfile = None, incomplete: bool = False,
+) -> str:
     """Render the 'Held up this week' block. Distinctly positive framing —
     small green accent, no threatening border, no 'Review this reason' CTA."""
     if not items:
@@ -1103,8 +1143,9 @@ def _render_held_up_section(items: list[dict], *, investor_profile: InvestorProf
         else "This week your reason was reinforced by:"
     )
     parts: list[str] = []
-    parts.append(_section_label("Held up this week"))
-    parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{header_copy}</p>')
+    parts.append(_section_label("Supporting evidence" if incomplete else "Held up this week"))
+    if not incomplete:
+        parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{header_copy}</p>')
     positive_border = "#3D6B41"  # same green used in _VERDICT_STYLE["supports"]
     positive_soft = "#E3EDE4"
     for event in items:
@@ -1355,8 +1396,11 @@ async def build_and_persist_user_digest(
         period_start=period_start,
         period_end=period_end,
     )
+    incomplete, coverage_note = await _incomplete_checks(
+        db, thesis_by_holding, snapshot_by_holding_id, period_start=period_start, period_end=period_end,
+    )
     stable_holdings = _build_stable_holdings(
-        holdings_with_theses,
+        [item for item in holdings_with_theses if item["holding_id"] not in incomplete],
         event_holding_ids=event_holding_ids,
         stale_tickers=set(stale_theses),
     )
@@ -1377,6 +1421,7 @@ async def build_and_persist_user_digest(
         "stale_theses": stale_theses,
         "missing_theses": missing_theses,
         "stable_holdings": stable_holdings,
+        "coverage_note": coverage_note,
     }
     alert_events_data = [event for event in events_data if event.get("verdict") != "supports"]
     supporting_events_data = [event for event in events_data if event.get("verdict") == "supports"]
@@ -1424,7 +1469,7 @@ async def build_and_persist_user_digest(
         missing_count=len(missing_theses),
         evidence_count=evidence_holdings,
     )
-    receipt = _monitoring_receipt(
+    receipt = coverage_note or _monitoring_receipt(
         len(holdings),
         len(alert_events_data),
         len(stable_holdings),
@@ -1432,7 +1477,9 @@ async def build_and_persist_user_digest(
         upcoming_earnings_count=len(upcoming_earnings),
         investor_profile=investor_profile,
     )
-    quiet_nudge = _oldest_reason_nudge(holdings_with_theses, investor_profile=investor_profile) if not events_data else None
+    quiet_nudge = None
+    if not events_data and not coverage_note:
+        quiet_nudge = _oldest_reason_nudge(holdings_with_theses, investor_profile=investor_profile)
     next_earnings = upcoming_earnings[0] if upcoming_earnings else None
 
     # Reviewed-this-week block: items the LLM relevance filter looked at and
@@ -1463,7 +1510,7 @@ async def build_and_persist_user_digest(
         holdings_covered={e["ticker"] for e in events_data},
     )
 
-    if update_streak:
+    if update_streak and (alert_events_data or not coverage_note):
         quiet_streak = _update_quiet_streak(user, has_events=bool(alert_events_data))
     else:
         prefs = user.preferences or {}
@@ -1490,6 +1537,9 @@ async def build_and_persist_user_digest(
     if updated and not reasons_flagged:
         headline = research_summary
         subject = research_summary
+    elif coverage_note and not reasons_flagged:
+        headline = coverage_note
+        subject = coverage_note.removesuffix(".")
 
     summary_points = _digest_summary_points(
         events_data, observations, next_earnings, open_loops=digest_open_loops, investor_profile=investor_profile,
@@ -1527,7 +1577,10 @@ async def build_and_persist_user_digest(
         content={
             **research_content,
             "html": html_content,
-            "digest_mode": "events" if alert_events_data else "filing_updates" if updated else "quiet_week",
+            "digest_mode": (
+                "events" if alert_events_data else "filing_updates" if updated
+                else "incomplete_check" if coverage_note else "quiet_week"
+            ),
             "subject_line": subject,
             "events_count": len(events_data),
             "holdings_count": len(holdings),

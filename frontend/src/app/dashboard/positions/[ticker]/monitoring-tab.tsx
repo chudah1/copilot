@@ -138,8 +138,16 @@ export function MonitoringTab({
         </div>
         <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
           {watchSummary ? "Worth a look" : !pulse ? "Check status unavailable" :
+            pulse.coverage_status === "unavailable" ? "We couldn’t complete the latest check." :
+            pulse.coverage_status === "partial" ? "Some sources were unavailable." :
             !pulse.last_checked_at ? "Waiting for the first check" : "Nothing new needs your decision."}
         </h2>
+        {!watchSummary && pulse?.coverage_status === "unavailable" && (
+          <p className="mt-3 text-sm">Try again later using Check now under More.</p>
+        )}
+        {!watchSummary && pulse?.coverage_status === "partial" && (
+          <p className="mt-3 text-sm">We found nothing that needs a decision in the sources we could check.</p>
+        )}
         {watchSummary && <p className="mt-3 max-w-2xl text-sm leading-relaxed">
           {watchSummary} <span className="text-muted-foreground">No decision needed yet.</span>
         </p>}

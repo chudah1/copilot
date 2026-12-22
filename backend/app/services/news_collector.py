@@ -5,9 +5,8 @@ Step 1: call Gemini with Google Search grounding and ask for unstructured
 Step 2: pass the raw markdown to a second call with response_schema enforced.
         Structured-output mode guarantees schema compliance but has no search.
 
-Re-raises exceptions on failure — callers are responsible for catching and
-writing a MonitoringGap record. Returns [] only when the API key is absent
-or no signal labels are provided (non-error fast-paths).
+Optional diagnostics distinguish a skipped search, an empty result and a
+partial response. Total failures raise a safe error for the monitoring gap.
 """
 from __future__ import annotations
 
@@ -41,6 +40,7 @@ async def filter_live_url_candidates(
     candidates: list[dict[str, Any]],
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministic gate: a gemini_news item only becomes evidence if its
     source URL resolves. Invented links (fake domain -> connect error, fake
@@ -61,27 +61,23 @@ async def filter_live_url_candidates(
             evidence = candidate.get("evidence") or {}
             url = evidence.get("url")
             if not url:
-                logger.warning(
-                    "DROPPED gemini_news item without source URL: %r",
-                    (candidate.get("description") or "")[:120],
-                )
+                logger.warning("Dropped news item without a source URL")
                 return None
             try:
                 async with semaphore:
                     response = await client.head(url)
-            except httpx.HTTPError as exc:
+                if response.is_server_error:
+                    response.raise_for_status()
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                if diagnostics is not None:
+                    diagnostics["url_check_failures"] = diagnostics.get("url_check_failures", 0) + 1
                 logger.warning(
-                    "DROPPED gemini_news item, source URL unreachable (%s): %s",
+                    "DROPPED gemini_news item, source URL unreachable (%s)",
                     type(exc).__name__,
-                    url,
                 )
                 return None
             if response.status_code in _URL_DEAD_STATUSES:
-                logger.warning(
-                    "DROPPED gemini_news item, source URL returned %d: %s",
-                    response.status_code,
-                    url,
-                )
+                logger.warning("Dropped news item, source URL returned %d", response.status_code)
                 return None
             final_url = str(response.url)
             if final_url != url:
@@ -106,7 +102,7 @@ async def filter_live_url_candidates(
             continue
         final_key = str((candidate.get("evidence") or {}).get("url") or "").strip().lower()
         if final_key and final_key in seen_final_urls:
-            logger.info("Merged duplicate gemini_news item resolving to %s", final_key)
+            logger.info("Merged duplicate news item by destination URL")
             continue
         if final_key:
             seen_final_urls.add(final_key)
@@ -178,7 +174,7 @@ class _NewsResponse(BaseModel):
     articles: list[_NewsArticle]
 
 
-def _parse_news_response_tolerant(text: str) -> list[dict]:
+def _parse_news_response_tolerant(text: str, *, diagnostics: dict[str, Any] | None = None) -> list[dict]:
     """Parse a Gemini news-extraction response, salvaging complete articles
     when the response is truncated mid-string.
 
@@ -193,19 +189,19 @@ def _parse_news_response_tolerant(text: str) -> list[dict]:
     article object boundary and parse only that prefix.
     """
     text = (text or "").strip()
-    if not text:
-        return []
+    incomplete = False
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
+        incomplete = True
         parsed = _salvage_truncated_articles(text)
-    if isinstance(parsed, dict):
-        items = parsed.get("articles") or []
-    elif isinstance(parsed, list):
-        items = parsed
-    else:
-        items = []
-    return [item for item in items if isinstance(item, dict)]
+    items = parsed.get("articles") if isinstance(parsed, dict) else parsed
+    if not isinstance(items, list):
+        incomplete, items = True, []
+    articles = [item for item in items if isinstance(item, dict) and item.get("headline")]
+    if diagnostics is not None and (incomplete or len(articles) != len(items)):
+        diagnostics["incomplete_extraction"] = True
+    return articles
 
 
 def _salvage_truncated_articles(text: str) -> dict:
@@ -435,23 +431,19 @@ async def collect_news_evidence(
     name: str,
     signal_inputs: list[Any],
     days_back: int = 7,
+    *,
+    diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return gemini_news monitoring candidates for the given ticker and
-    signals.
-
-    Every early-return path logs why it bailed so a silent-empty coverage
-    funnel doesn't stay ambiguous — the smoke test on 2026-07-09 spent
-    two rounds trying to figure out whether Gemini was 'unconfigured',
-    'searched but found nothing', or 'errored silently'. Now it says.
-    """
-    # Diagnostic branches log at WARNING so they surface in Railway's default
-    # log level filter — the whole reason we added these was to stop silent
-    # empties from being invisible.
+    """Collect evidence and optionally fill kwargs for CoveragePassBuilder.record_source."""
+    report = diagnostics if diagnostics is not None else {}
+    details: dict[str, Any] = {"status": "not_configured", "attempted": 0, "completed": 0, "failed": 0}
+    report.clear()
+    report.update(queried=False, details=details)
     if not settings.gemini_api_key:
-        logger.warning("Gemini news skipped for %s: GEMINI_API_KEY not configured", ticker)
         return []
-    if not signal_inputs:
-        logger.warning("Gemini news skipped for %s: no signal inputs to search on", ticker)
+    signal_descriptors = _normalise_signal_search_inputs(signal_inputs)
+    if not signal_descriptors:
+        details["status"] = "no_signals"
         return []
 
     try:
@@ -459,14 +451,6 @@ async def collect_news_evidence(
         from google.genai import types
     except ImportError:
         logger.warning("google-genai SDK not installed — skipping news collection")
-        return []
-
-    signal_descriptors = _normalise_signal_search_inputs(signal_inputs)
-    if not signal_descriptors:
-        logger.warning(
-            "Gemini news skipped for %s: %d signal inputs normalised to zero descriptors",
-            ticker, len(signal_inputs),
-        )
         return []
 
     signals_text = _signal_search_bullets(signal_descriptors)
@@ -514,6 +498,7 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
 """
 
     try:
+        report["queried"] = True
         client = genai.Client(api_key=settings.gemini_api_key)
 
         # Step 1 — run a broad company search plus a few focused signal searches.
@@ -535,34 +520,32 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
 
         grounded_urls: set[str] = set()
         raw_sections: list[str] = []
-        empty_search_labels: list[str] = []
-        last_error: Exception | None = None
         for prompt, signal_label in search_jobs:
+            details["attempted"] += 1
             try:
                 raw_text, search_grounded_urls = await _run_grounded_search(client, prompt=prompt)
+                if not raw_text:
+                    raise ValueError("Empty search response")
             except Exception as exc:
-                last_error = exc
-                logger.warning(
-                    "Gemini grounded search failed for %s (%s): %s",
-                    ticker,
-                    signal_label or "broad",
-                    exc,
-                )
+                details["failed"] += 1
+                if "RESOURCE_EXHAUSTED" in str(exc):
+                    details["code"] = "RESOURCE_EXHAUSTED"
+                logger.warning("Gemini search failed for %s (%s)", ticker, type(exc).__name__)
                 continue
-            if not raw_text or raw_text.lower().startswith("no news found"):
-                empty_search_labels.append(signal_label or "broad")
+            details["completed"] += 1
+            if raw_text.lower().startswith("no news found"):
                 continue
             grounded_urls.update(search_grounded_urls)
             section_header = f"SEARCH FOCUS: {signal_label}" if signal_label else "SEARCH FOCUS: broad company search"
             raw_sections.append(f"{section_header}\n{raw_text}")
 
+        if not details["completed"]:
+            raise RuntimeError("No searches completed")
+        details["status"] = "ok"
+        if details["failed"]:
+            details["status"] = "partial"
+            report["error"] = "Some news searches failed."
         if not raw_sections:
-            if last_error is not None:
-                raise last_error
-            logger.warning(
-                "Gemini news for %s: all %d searches returned 'no news found' (labels: %s)",
-                ticker, len(search_jobs), ", ".join(empty_search_labels) or "none",
-            )
             return []
 
         # Step 2 — structured extraction, no search
@@ -587,41 +570,25 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
         )
 
         extraction_text = (getattr(extraction_response, "text", "") or "").strip()
-        items = _parse_news_response_tolerant(extraction_text)
-        if not items:
-            # Search returned raw content but the JSON extractor parsed 0
-            # articles out of it. Usually means the extractor prompt is
-            # rejecting the raw results (wrong shape, out of date range,
-            # or unrelated topic). Log the first 200 chars of the raw
-            # sections so we can eyeball what went wrong.
-            preview = "\n---\n".join(raw_sections)[:200]
-            logger.warning(
-                "Gemini news for %s: extractor returned 0 items from %d search section(s). Raw preview: %s",
-                ticker, len(raw_sections), preview,
-            )
+        items = _parse_news_response_tolerant(extraction_text, diagnostics=details)
+        if not items and details.get("incomplete_extraction"):
+            raise ValueError("Invalid news extraction response")
 
         candidates = _to_candidates(items, ticker=ticker, name=name, grounded_urls=grounded_urls)
-        candidates = await filter_live_url_candidates(candidates)
-        # When items were extracted but the candidate filter dropped them all
-        # (roundup noise, target-company mismatch, low-relevance, no matched
-        # signal), log at WARNING so the silent-zero case is diagnosable.
-        # Successful non-empty passes stay at INFO to avoid log spam.
-        if items and not candidates:
-            sample_headlines = [str(item.get("headline") or "")[:80] for item in items[:3] if isinstance(item, dict)]
-            logger.warning(
-                "Gemini news for %s: %d item(s) extracted but all filtered out by _to_candidates. Sample headlines: %s",
-                ticker, len(items), " | ".join(sample_headlines),
-            )
-        else:
-            logger.info(
-                "Gemini news for %s: %d candidate(s) from %d search section(s) [%d empty]",
-                ticker, len(candidates), len(raw_sections), len(empty_search_labels),
-            )
+        candidates = await filter_live_url_candidates(candidates, diagnostics=details)
+        if details.get("incomplete_extraction") or details.get("url_check_failures"):
+            details["status"] = "partial"
+            report["error"] = "Some news results could not be verified."
+        logger.info("Gemini news for %s: %d candidates (%s)", ticker, len(candidates), details["status"])
         return candidates
 
     except Exception as exc:
-        logger.warning("Gemini news collection failed for %s: %s", ticker, exc)
-        raise
+        details["status"] = "unavailable"
+        report["error"] = "News search could not be completed."
+        if details.get("code") == "RESOURCE_EXHAUSTED" or "RESOURCE_EXHAUSTED" in str(exc):
+            report["error"] += " RESOURCE_EXHAUSTED"
+        logger.warning("Gemini news collection failed for %s (%s)", ticker, type(exc).__name__)
+        raise RuntimeError(report["error"]) from None
 
 
 def _to_candidates(

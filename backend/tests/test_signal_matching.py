@@ -983,7 +983,10 @@ async def test_check_now_creates_events_with_signal_linking(
         country="US",
     )
 
-    with patch("app.services.check_now.fetch_company_data", return_value=company_data), \
+    with patch("app.services.monitoring_sources.fetch_company_data", return_value=company_data), \
+         patch("app.services.monitoring_sources.get_recent_8k_filings", return_value=[]), \
+         patch("app.services.monitoring_sources.get_recent_form4_transactions", return_value=[]), \
+         patch("app.services.monitoring_sources.collect_news_evidence", return_value=[]), \
          patch("app.services.monitoring_pipeline.classify_event", return_value=None):
         result = await run_check_now(holding, thesis, async_session)
 

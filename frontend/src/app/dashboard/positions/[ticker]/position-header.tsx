@@ -43,6 +43,7 @@ export function PositionHeader({
   onOpenNote,
 }: PositionHeaderProps) {
   const decisionState = getDecisionState({ thesis: activeThesis, pulse });
+  const checked = pulse?.last_checked_at && (!pulse.coverage_status || pulse.coverage_status === "complete");
   const daysSinceUpdate = activeThesis ? ageInDays(activeThesis.updated_at) : null;
   // Native price vs native average cost — same currency, so FX noise drops out.
   const priceVsAvgCostPct =
@@ -96,7 +97,6 @@ export function PositionHeader({
                     ticker={holding.ticker}
                     currency={holding.currency}
                     portfolioCurrency={holding.portfolio_currency ?? "GBP"}
-                    investorProfile={investorProfile ?? null}
                     onComplete={onCheckNowComplete}
                   />
                   {deleteConfirming ? (
@@ -226,7 +226,7 @@ export function PositionHeader({
 
           {/* The Changes tab already describes the current review. */}
           {activeSection !== "changes" && <div className="flex flex-wrap items-center gap-4 pb-4">
-            {(!activeThesis || pulse?.last_checked_at || decisionState.kind !== "calm") && <div className="flex flex-wrap items-center gap-2">
+            {(!activeThesis || checked || decisionState.kind !== "calm") && <div className="flex flex-wrap items-center gap-2">
               <span className={`h-1.5 w-1.5 rounded-full ${decisionStatusDot}`} />
               <span className="ui-label text-muted-foreground">
                 {decisionState.kind === "calm" ? "No decision needed" : decisionState.label}

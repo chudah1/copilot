@@ -1,12 +1,136 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import pytest
+
+from app.services import news_collector
 
 from app.services.news_collector import (
     _parse_news_response_tolerant,
+    collect_news_evidence,
     filter_live_url_candidates,
     _select_focused_signal_labels,
     _signal_search_bullets,
     _to_candidates,
 )
+
+
+@pytest.fixture
+def news_client(monkeypatch):
+    from google import genai
+
+    monkeypatch.setattr(news_collector.settings, "gemini_api_key", "fake-key")
+    client = Mock()
+    monkeypatch.setattr(genai, "Client", Mock(return_value=client))
+    return client.models.generate_content
+
+
+@pytest.mark.parametrize(("key", "signals", "status"), [
+    ("", ["sales"], "not_configured"),
+    ("fake", [], "no_signals"),
+    ("fake", ["  "], "no_signals"),
+])
+async def test_news_skips_are_not_recorded_as_searches(monkeypatch, key, signals, status):
+    monkeypatch.setattr(news_collector.settings, "gemini_api_key", key)
+    diagnostics = {}
+    assert await collect_news_evidence("AAPL", "Apple", signals, diagnostics=diagnostics) == []
+    assert not diagnostics["queried"]
+    assert diagnostics["details"]["status"] == status
+    assert diagnostics["details"]["attempted"] == 0
+    assert "error" not in diagnostics
+
+
+async def test_explicit_no_news_is_a_successful_search(news_client):
+    news_client.return_value = SimpleNamespace(text="No news found.")
+    diagnostics = {}
+    assert await collect_news_evidence("AAPL", "Apple", ["sales"], 90, diagnostics=diagnostics) == []
+    assert diagnostics["queried"] and "error" not in diagnostics
+    assert diagnostics["details"]["status"] == "ok"
+    assert diagnostics["details"]["completed"] == news_client.call_count == 2
+    assert diagnostics["details"]["failed"] == 0
+
+
+async def test_client_setup_failure_is_unavailable_not_skipped(news_client, monkeypatch):
+    from google import genai
+
+    monkeypatch.setattr(genai, "Client", Mock(side_effect=ValueError("fake-key")))
+    diagnostics = {}
+    with pytest.raises(RuntimeError, match="News search could not be completed"):
+        await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics)
+    assert diagnostics["queried"] and diagnostics["details"]["status"] == "unavailable"
+    assert "fake-key" not in str(diagnostics)
+
+
+async def test_focused_search_failure_preserves_a_successful_empty_search(news_client):
+    news_client.side_effect = [SimpleNamespace(text="No news found."), TimeoutError("private message")]
+    diagnostics = {}
+    assert await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics) == []
+    assert diagnostics["queried"] and diagnostics["error"]
+    details = diagnostics["details"]
+    assert details["status"] == "partial"
+    assert (details["attempted"], details["completed"], details["failed"]) == (2, 1, 1)
+    assert "private message" not in str(diagnostics)
+
+
+async def test_quota_failure_preserves_only_the_safe_code(news_client):
+    news_client.side_effect = RuntimeError("RESOURCE_EXHAUSTED: project=private-project")
+    diagnostics = {}
+    with pytest.raises(RuntimeError, match="RESOURCE_EXHAUSTED") as exc:
+        await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics)
+    assert "private-project" not in f"{exc.value}{diagnostics}"
+
+
+@pytest.mark.parametrize("bad_search", [TimeoutError("fake-key"), SimpleNamespace(text="")])
+async def test_no_search_completed_reports_a_safe_failure(news_client, bad_search, caplog):
+    news_client.side_effect = [bad_search, bad_search]
+    diagnostics = {}
+    with pytest.raises(RuntimeError) as exc:
+        await collect_news_evidence("AAPL", "Apple", ["private thesis"], diagnostics=diagnostics)
+    assert diagnostics["queried"] and diagnostics["error"]
+    assert diagnostics["details"]["status"] == "unavailable"
+    assert diagnostics["details"]["failed"] == 2
+    message = f"{str(exc.value)}{diagnostics}{caplog.text}"
+    assert "private thesis" not in message and "fake-key" not in message
+
+
+@pytest.mark.parametrize("extraction", ["", "not JSON", "{}", '{"articles": "bad"}'])
+async def test_invalid_extraction_is_not_successful_empty_coverage(news_client, extraction):
+    news_client.side_effect = [
+        SimpleNamespace(text="Apple sales report"), SimpleNamespace(text="No news found."),
+        SimpleNamespace(text=extraction),
+    ]
+    diagnostics = {}
+    with pytest.raises(RuntimeError):
+        await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics)
+    assert diagnostics["details"]["status"] == "unavailable"
+    assert diagnostics["error"]
+
+
+async def test_valid_empty_extraction_is_not_a_failure(news_client):
+    news_client.side_effect = [
+        SimpleNamespace(text="Apple sales report"), SimpleNamespace(text="No news found."),
+        SimpleNamespace(text='{"articles": []}'),
+    ]
+    diagnostics = {}
+    assert await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics) == []
+    assert diagnostics["details"]["status"] == "ok" and "error" not in diagnostics
+
+
+async def test_broad_failure_keeps_usable_articles_from_focused_search(news_client, monkeypatch):
+    item = {"headline": "Apple sales rose", "summary": "Sales rose.", "date": "2026-12-22",
+            "url": "https://example.com/apple", "relevant_signals": ["sales"], "relevance": "high"}
+    news_client.side_effect = [
+        RuntimeError("private prompt"), SimpleNamespace(text="Apple sales rose"),
+        SimpleNamespace(text=json.dumps({"articles": [item]})),
+    ]
+    monkeypatch.setattr(news_collector, "filter_live_url_candidates", AsyncMock(side_effect=lambda rows, **kw: rows))
+    diagnostics = {}
+    rows = await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics)
+    assert [row["evidence"]["headline"] for row in rows] == ["Apple sales rose"]
+    assert diagnostics["details"]["status"] == "partial"
+    assert diagnostics["details"]["failed"] == 1
+    assert "private prompt" not in str(diagnostics)
 
 
 def test_signal_search_bullets_include_alternate_phrasings():
@@ -210,16 +334,16 @@ def test_parse_news_response_tolerant_salvages_truncated_mid_summary():
         '  {"headline": "Second", "url": "u2", "date": "2026-06-02", "summary": "also complete", "relevant_signals": ["b"], "relevance": "medium"},\n'
         '  {"headline": "Third", "url": "u3", "date": "2026-06-03", "summary": "truncated mid stri'
     )
-    items = _parse_news_response_tolerant(payload)
+    details = {}
+    items = _parse_news_response_tolerant(payload, diagnostics=details)
+    assert details["incomplete_extraction"]
     assert len(items) == 2, f"Should salvage two complete articles, got {len(items)}"
     assert items[0]["headline"] == "First"
     assert items[1]["headline"] == "Second"
 
 
 def test_parse_news_response_tolerant_returns_empty_on_unsalvageable_garbage():
-    """If we can't find a single complete article, return empty instead of
-    raising. Empty is a legitimate signal (no news) — the caller treats it
-    the same as a genuinely empty response."""
+    """The parser stays tolerant; the collector checks diagnostics before reporting success."""
     assert _parse_news_response_tolerant("") == []
     assert _parse_news_response_tolerant("not json at all") == []
     assert _parse_news_response_tolerant('{"articles": [{"truncated mid first article') == []
@@ -296,12 +420,28 @@ async def test_liveness_gate_drops_unreachable_urls():
     def handler(request):
         raise httpx.ConnectError("DNS failure")
 
+    details = {}
     survivors = await filter_live_url_candidates(
         [_candidate("https://invented-domain.example/article")],
         transport=_transport(handler),
+        diagnostics=details,
     )
 
     assert survivors == []
+    assert details["url_check_failures"] == 1
+
+
+async def test_liveness_gate_distinguishes_outage_from_confirmed_dead_link():
+    import httpx
+
+    details = {}
+    survivors = await filter_live_url_candidates(
+        [_candidate("https://example.com/gone"), _candidate("https://example.com/down")],
+        transport=_transport(lambda request: httpx.Response(410 if request.url.path == "/gone" else 503)),
+        diagnostics=details,
+    )
+    assert survivors == []
+    assert details["url_check_failures"] == 1
 
 
 @pytest.mark.asyncio

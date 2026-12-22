@@ -33,7 +33,7 @@ async def test_run_historical_audit_sets_status_empty_when_no_classified():
     mock_holding.current_price = 150.0
     mock_holding.sector = "Tech"
 
-    mock_company_data = MagicMock()
+    mock_company_data = MagicMock(provider_payload={}, earnings_calls=[], currency=None)
     mock_company_data.current_price = 155.0
     mock_company_data.news_items = []
 
@@ -47,12 +47,12 @@ async def test_run_historical_audit_sets_status_empty_when_no_classified():
     mock_db.execute = AsyncMock(side_effect=execute_side_effect)
 
     with (
-        patch("app.services.check_now.fetch_company_data", return_value=mock_company_data),
-        patch("app.services.check_now.generate_monitoring_candidates", return_value=[]),
-        patch("app.services.check_now.get_recent_8k_filings", return_value=[]),
-        patch("app.services.check_now.build_edgar_candidates", return_value=[]),
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=mock_company_data),
+        patch("app.services.monitoring_sources.generate_monitoring_candidates", return_value=[]),
+        patch("app.services.monitoring_sources.get_recent_8k_filings", return_value=[]),
+        patch("app.services.monitoring_sources.build_edgar_candidates", return_value=[]),
         patch("app.services.check_now.load_active_decomposition", return_value=None),
-        patch("app.services.check_now.collect_news_evidence", return_value=[]),
+        patch("app.services.monitoring_sources.collect_news_evidence", return_value=[]),
         patch("app.services.check_now.match_candidates_to_signals", return_value=[]),
         patch("app.services.check_now.apply_thesis_floor", return_value=[]),
         patch("app.services.check_now.build_claim_signal_lookup", return_value=({}, {})),
@@ -99,7 +99,7 @@ async def test_run_historical_audit_sets_failed_on_exception():
     mock_db = AsyncMock()
     mock_db.execute = AsyncMock(side_effect=execute_side_effect)
 
-    with patch("app.services.check_now.fetch_company_data", side_effect=RuntimeError("boom")):
+    with patch("app.services.check_now.load_active_decomposition", side_effect=RuntimeError("boom")):
         from app.services.check_now import _run_historical_audit_with_session
         # Must not raise
         await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
@@ -109,7 +109,7 @@ async def test_run_historical_audit_sets_failed_on_exception():
 
 
 @pytest.mark.asyncio
-async def test_run_historical_audit_marks_missing_company_data_failed_not_empty():
+async def test_run_historical_audit_marks_total_outage_failed_not_empty():
     thesis_id = uuid.uuid4()
     mock_thesis = MagicMock()
     mock_thesis.id = thesis_id
@@ -128,12 +128,20 @@ async def test_run_historical_audit_marks_missing_company_data_failed_not_empty(
     mock_db = AsyncMock()
     mock_db.execute = AsyncMock(side_effect=execute_side_effect)
 
-    with patch("app.services.check_now.fetch_company_data", return_value=None):
+    with (
+        patch("app.services.check_now.load_active_decomposition", return_value=None),
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=None),
+        patch("app.services.monitoring_sources.get_recent_8k_filings", side_effect=TimeoutError),
+        patch("app.services.monitoring_sources.collect_news_evidence", side_effect=TimeoutError),
+        patch("app.services.monitoring_sources._record_gaps"),
+        patch("app.services.check_now.CoveragePassBuilder.persist") as persist,
+    ):
         from app.services.check_now import _run_historical_audit_with_session
 
         await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
 
     assert mock_thesis.historical_audit_status == "failed"
+    persist.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -223,7 +231,7 @@ async def test_run_historical_audit_skips_when_already_ready():
     result.scalar_one_or_none.return_value = mock_thesis
     mock_db.execute = AsyncMock(return_value=result)
 
-    with patch("app.services.check_now.fetch_company_data") as mock_fetch:
+    with patch("app.services.monitoring_sources.fetch_company_data") as mock_fetch:
         from app.services.check_now import _run_historical_audit_with_session
         await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
         mock_fetch.assert_not_called()
@@ -248,7 +256,7 @@ async def test_run_historical_audit_applies_thesis_relevance_filter_when_claims_
     mock_holding.current_price = 150.0
     mock_holding.sector = "Tech"
 
-    mock_company_data = MagicMock()
+    mock_company_data = MagicMock(provider_payload={}, earnings_calls=[], currency=None)
     mock_company_data.current_price = 155.0
     mock_company_data.news_items = []
 
@@ -274,12 +282,12 @@ async def test_run_historical_audit_applies_thesis_relevance_filter_when_claims_
     fake_decomposition.claims = [fake_claim]
 
     with (
-        patch("app.services.check_now.fetch_company_data", return_value=mock_company_data),
-        patch("app.services.check_now.generate_monitoring_candidates", return_value=[candidate]),
-        patch("app.services.check_now.get_recent_8k_filings", return_value=[]),
-        patch("app.services.check_now.build_edgar_candidates", return_value=[]),
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=mock_company_data),
+        patch("app.services.monitoring_sources.generate_monitoring_candidates", return_value=[candidate]),
+        patch("app.services.monitoring_sources.get_recent_8k_filings", return_value=[]),
+        patch("app.services.monitoring_sources.build_edgar_candidates", return_value=[]),
         patch("app.services.check_now.load_active_decomposition", return_value=fake_decomposition),
-        patch("app.services.check_now.collect_news_evidence", return_value=[]),
+        patch("app.services.monitoring_sources.collect_news_evidence", return_value=[]),
         patch("app.services.check_now.match_candidates_to_signals", side_effect=lambda candidates, claims: candidates),
         patch("app.services.check_now.enrich_candidates_with_embedding_matches", new_callable=AsyncMock, side_effect=lambda candidates, claims: candidates),
         patch("app.services.check_now.adjudicate_signal_matches", new_callable=AsyncMock, side_effect=lambda candidates, claims: candidates),

@@ -1,7 +1,8 @@
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -14,15 +15,10 @@ from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.monitoring_event import MonitoringEvent
 from app.services.check_now import HoldingSnapshot, ThesisSnapshot
-from app.services.monitoring import check_metric_watch_hints, generate_monitoring_candidates
-from app.services.market_data import (
-    MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
-    CompanyData,
-    fetch_company_data,
-    shortlist_qualitative_candidates,
-    transcript_fetch_diagnostics,
-)
-from app.services.valuation import apply_market_price, data_for_holding, previous_market_price
+from app.services.monitoring import check_metric_watch_hints
+from app.services.market_data import CompanyData, shortlist_qualitative_candidates
+from app.services.monitoring_sources import collect_monitoring_sources, fetch_monitoring_company
+from app.services.valuation import apply_market_price, previous_market_price
 from app.services.noise_filter import (
     apply_priority_suppression,
     apply_thesis_floor,
@@ -38,15 +34,7 @@ from app.services.monitoring_pipeline import (
     persist_classified_candidates,
     signal_search_descriptors_from_claims,
 )
-from app.services.edgar import (
-    build_edgar_candidates,
-    build_form4_candidates,
-    get_recent_8k_filings,
-    get_recent_form4_transactions,
-)
-from app.services.edgar_extractor import enrich_earnings_candidates
 from app.services.evidence_chunking import best_effort_persist_candidate_evidence_chunks
-from app.services.news_collector import collect_news_evidence
 from app.services.coverage import (
     STAGE_AFTER_CLASSIFICATION,
     STAGE_AFTER_EMBEDDING_ENRICH,
@@ -59,6 +47,7 @@ from app.services.coverage import (
     STAGE_CANDIDATES_GENERATED,
     STAGE_EVENTS_PERSISTED,
     CoveragePassBuilder,
+    persist_failed_pass,
 )
 from app.services.signal_matching import (
     load_active_decomposition,
@@ -66,17 +55,12 @@ from app.services.signal_matching import (
     enrich_candidates_with_embedding_matches,
     match_candidates_to_signals,
 )
-from app.services.monitoring_gap_writer import write_monitoring_gap
 from app.services.thesis_relevance_filter import (
     apply_drop_thesis_floor,
     filter_candidates_by_thesis_relevance_with_drops,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _requires_market_data_key() -> bool:
-    return settings.market_data_provider == "alpha_vantage"
 
 
 def _extract_proxy_tickers(interpretation: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -186,77 +170,6 @@ def _generate_proxy_candidates(
     return candidates
 
 
-async def _maybe_create_monitoring_inactive_event(
-    db,
-    active_theses: list[Thesis],
-) -> bool:
-    if not _requires_market_data_key() or settings.alpha_vantage_api_key or not active_theses:
-        return False
-
-    existing = await db.execute(
-        select(MonitoringEvent)
-        .where(MonitoringEvent.event_type == "monitoring_inactive")
-        .where(MonitoringEvent.created_at >= datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0))
-        .limit(1)
-    )
-    if existing.scalar_one_or_none() is None:
-        first_thesis = active_theses[0]
-        holding_result = await db.execute(select(Holding).where(Holding.id == first_thesis.holding_id))
-        holding = holding_result.scalar_one_or_none()
-        if holding is not None:
-            db.add(
-                MonitoringEvent(
-                    holding_id=holding.id,
-                    thesis_id=first_thesis.id,
-                    event_type="monitoring_inactive",
-                    severity="info",
-                    title="Monitoring is not active",
-                    summary="No Alpha Vantage API key is configured. Set ALPHA_VANTAGE_API_KEY in your .env to enable market data monitoring.",
-                    ai_analysis=None,
-                    raw_data={"reason": "missing_alpha_vantage_api_key"},
-                )
-            )
-            await db.commit()
-    logger.warning("No Alpha Vantage API key configured — monitoring skipped")
-    return True
-
-
-async def _load_thesis_holdings_and_tickers(
-    db,
-    active_theses: list[Thesis],
-) -> tuple[dict[str, Holding], set[str]]:
-    thesis_holdings: dict[str, Holding] = {}
-    all_tickers: set[str] = set()
-
-    for thesis in active_theses:
-        holding_result = await db.execute(select(Holding).where(Holding.id == thesis.holding_id))
-        holding = holding_result.scalar_one_or_none()
-        if holding is None:
-            continue
-        thesis_holdings[str(thesis.id)] = holding
-        direct_ticker = holding.ticker.upper()
-        all_tickers.add(direct_ticker)
-
-        for proxy in _extract_proxy_tickers(thesis.interpretation):
-            proxy_ticker = proxy["ticker"].upper()
-            if proxy_ticker != direct_ticker:
-                all_tickers.add(proxy_ticker)
-
-    return thesis_holdings, all_tickers
-
-
-async def _fetch_ticker_data(tickers: set[str]) -> dict[str, CompanyData | None]:
-    ticker_data: dict[str, CompanyData | None] = {}
-    for ticker in tickers:
-        try:
-            ticker_data[ticker] = await fetch_company_data(ticker)
-        except Exception as exc:
-            logger.error("Failed to fetch data for %s: %s", ticker, exc)
-            ticker_data[ticker] = None
-    return ticker_data
-
-
-
 @dataclass(frozen=True)
 class UserSnapshot:
     """Just what the alert helpers need — email + preferences. Snapshotted
@@ -317,20 +230,12 @@ def _snapshot_user(user) -> UserSnapshot:
 async def _process_monitoring_thesis(
     *,
     ctx: MonitoringContext,
-    company_data: CompanyData,
     ticker_data: dict[str, CompanyData | None],
     session_factory: async_sessionmaker,
-    run_id: str,
+    coverage: CoveragePassBuilder,
     now: datetime,
 ) -> None:
-    """Per-thesis daily monitoring pass, mirroring run_check_now's three-phase
-    session pattern so Neon idle-closes during LLM work can't corrupt the batch."""
-    coverage = CoveragePassBuilder(
-        thesis_id=ctx.thesis.id,
-        holding_id=ctx.holding.id,
-        run_id=run_id,
-        triggered_by="monitoring_run",
-    )
+    """Keep slow provider and classification work outside database transactions."""
 
     # Phase 1: prep reads (short session)
     async with session_factory() as prep_db:
@@ -343,83 +248,41 @@ async def _process_monitoring_thesis(
         }
         investor_profile = await load_investor_profile(prep_db, ctx.user.id)
 
-    # Direct ticker candidates (external work, no session)
-    company_data = data_for_holding(company_data, ctx.holding)
-    candidates = generate_monitoring_candidates(
-        ctx.thesis.interpretation,
-        company_data,
-        ctx.holding.current_price,
-        now=now,
-        transcript_max_age_days=MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
-        signal_labels_by_id=signal_labels_by_id,
-    )
-    coverage.record_source("qualitative_market_data", candidates_returned=len(candidates))
-    coverage.record_source(
-        "earnings_call_transcripts",
-        queried=bool(transcript_fetch_diagnostics(company_data).get("requested_quarters")),
-        candidates_returned=len(company_data.earnings_calls or []),
-        details=transcript_fetch_diagnostics(company_data) or None,
+    signal_descriptors = signal_search_descriptors_from_claims(claims)
+    company_data, candidates = await collect_monitoring_sources(
+        holding=ctx.holding, thesis=ctx.thesis, previous_price=ctx.holding.current_price,
+        signal_labels_by_id=signal_labels_by_id, signal_descriptors=signal_descriptors,
+        coverage=coverage, session_factory=session_factory, now=now, ticker_data=ticker_data,
     )
 
-    # Proxy ticker candidates
     proxy_before = len(candidates)
+    checked = failed = 0
     for proxy in _extract_proxy_tickers(ctx.thesis.interpretation):
         proxy_ticker = proxy["ticker"].upper()
-        if proxy_ticker == ctx.holding.ticker:
+        if proxy_ticker == ctx.holding.ticker.upper():
             continue
-        proxy_data = ticker_data.get(proxy_ticker)
+        proxy_data = await fetch_monitoring_company(proxy_ticker, ticker_data)
         if proxy_data is None:
+            failed += 1
             continue
-        candidates.extend(
-            _generate_proxy_candidates(
-                proxy_data,
-                proxy,
-                ctx.thesis.interpretation,
-                now=now,
-            )
+        try:
+            async with asyncio.timeout(45):
+                candidates.extend(await asyncio.to_thread(
+                    _generate_proxy_candidates, proxy_data, proxy, ctx.thesis.interpretation, now=now,
+                ))
+            checked += 1
+        except Exception:
+            failed += 1
+            logger.warning("Could not read proxy data for %s", proxy_ticker)
+    if checked or failed:
+        coverage.record_source(
+            "proxy_tickers", candidates_returned=len(candidates) - proxy_before,
+            error="Proxy data unavailable." if failed else None,
+            details={"checked": checked, "failed": failed, "status": "partial"} if checked and failed else None,
         )
-    if len(candidates) > proxy_before:
-        coverage.record_source("proxy_tickers", candidates_returned=len(candidates) - proxy_before)
-
-    # EDGAR (external, but the gap-log writes need a session)
-    before_edgar = len(candidates)
-    try:
-        edgar_filings = await get_recent_8k_filings(ctx.holding.ticker)
-        candidates.extend(build_edgar_candidates(ctx.holding.ticker, edgar_filings))
-        coverage.record_source("edgar_8k", candidates_returned=len(candidates) - before_edgar)
-    except Exception as exc:
-        logger.warning("EDGAR gap for thesis %s: %s", ctx.thesis.id, exc)
-        async with session_factory() as gap_db:
-            await write_monitoring_gap(gap_db, ctx.thesis.id, "edgar", str(exc), run_id)
-            await gap_db.commit()
-        coverage.record_source("edgar_8k", candidates_returned=0, error=str(exc))
-
-    # Form 4
-    before_form4 = len(candidates)
-    form4_txns = await get_recent_form4_transactions(ctx.holding.ticker)
-    candidates.extend(build_form4_candidates(ctx.holding.ticker, form4_txns, now=now))
-    coverage.record_source("edgar_form4", candidates_returned=len(candidates) - before_form4)
-
-    # Enrich earnings 8-Ks (LLM, no session)
-    candidates = await enrich_earnings_candidates(candidates, ctx.thesis)
-
-    # Gemini
-    signal_descriptors = signal_search_descriptors_from_claims(claims)
-    before_gemini = len(candidates)
-    try:
-        gemini_candidates = await collect_news_evidence(
-            ctx.holding.ticker,
-            ctx.holding.name or ctx.holding.ticker,
-            signal_descriptors,
-        )
-        candidates.extend(gemini_candidates)
-        coverage.record_source("gemini_news", candidates_returned=len(candidates) - before_gemini)
-    except Exception as exc:
-        logger.warning("Gemini gap for thesis %s: %s", ctx.thesis.id, exc)
-        async with session_factory() as gap_db:
-            await write_monitoring_gap(gap_db, ctx.thesis.id, "gemini_news", str(exc), run_id)
-            await gap_db.commit()
-        coverage.record_source("gemini_news", candidates_returned=0, error=str(exc))
+    if coverage.status == "unavailable":
+        await persist_failed_pass(session_factory, coverage, "No evidence sources were available.")
+        return
     coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
 
     # Signal binding + adjudication (LLM, no session)
@@ -585,71 +448,43 @@ async def run_monitoring():
     run_id = str(uuid.uuid4())
     logger.info("Starting daily monitoring run run_id=%s", run_id)
 
-    # Phase 1: metadata reads in one short session, then snapshot everything.
-    # We used to hold this session across the entire batch — 2-3 minutes of LLM
-    # work per thesis × N theses — which was the same Neon idle-close exposure
-    # we fixed for check_now in 9bdad11.
-    contexts: list[MonitoringContext] = []
-    all_tickers: set[str] = set()
-    session_factory: async_sessionmaker | None = None
+    # Snapshot once. Start filings and news immediately for each holding,
+    # instead of waiting for a portfolio-wide batch of company lookups.
     async with async_session() as prep_db:
         session_factory = _session_factory(prep_db.bind)
-
         result = await prep_db.execute(
-            select(Thesis)
+            select(Thesis, Holding)
+            .join(Holding, (Holding.id == Thesis.holding_id) & (Holding.user_id == Thesis.user_id))
             .options(selectinload(Thesis.user))
             .where(Thesis.status.in_(["active", "needs_review"]))
         )
-        active_theses = result.scalars().all()
-
-        if await _maybe_create_monitoring_inactive_event(prep_db, active_theses):
-            return
-
-        thesis_holdings, all_tickers = await _load_thesis_holdings_and_tickers(prep_db, active_theses)
-
-        for thesis in active_theses:
-            holding = thesis_holdings.get(str(thesis.id))
-            if holding is None:
-                continue
-            contexts.append(
-                MonitoringContext(
-                    thesis=_snapshot_thesis(thesis),
-                    holding=_snapshot_holding(holding),
-                    user=_snapshot_user(thesis.user) if thesis.user else UserSnapshot(id=thesis.user_id, email=None, preferences=None),
-                )
+        contexts = [
+            MonitoringContext(
+                thesis=_snapshot_thesis(thesis), holding=_snapshot_holding(holding),
+                user=_snapshot_user(thesis.user) if thesis.user else UserSnapshot(
+                    id=thesis.user_id, email=None, preferences=None,
+                ),
             )
+            for thesis, holding in result.all()
+        ]
 
-    # Phase 2: fetch all ticker data in parallel/batched (external, no session).
-    ticker_data = await _fetch_ticker_data(all_tickers)
-    now = datetime.now(timezone.utc)
+    if settings.market_data_provider == "alpha_vantage" and not settings.alpha_vantage_api_key:
+        logger.info("No Alpha Vantage key configured; using Yahoo for company data.")
 
-    # Phase 3: per-thesis pipeline, each with its own short-lived sessions.
+    ticker_data: dict[str, CompanyData | None] = {}
     for ctx in contexts:
-        company_data = ticker_data.get(ctx.holding.ticker.upper())
-        if company_data is None:
-            logger.warning(
-                "No market data for %s — skipping thesis %s",
-                ctx.holding.ticker,
-                ctx.thesis.id,
-            )
-            continue
+        coverage = CoveragePassBuilder(
+            thesis_id=ctx.thesis.id, holding_id=ctx.holding.id,
+            run_id=run_id, triggered_by="monitoring_run",
+        )
         try:
             await _process_monitoring_thesis(
-                ctx=ctx,
-                company_data=company_data,
-                ticker_data=ticker_data,
-                session_factory=session_factory,
-                run_id=run_id,
-                now=now,
+                ctx=ctx, ticker_data=ticker_data, session_factory=session_factory,
+                coverage=coverage, now=coverage.started_at,
             )
-        except Exception as e:
-            logger.error(
-                "Monitoring failed for thesis %s: %s",
-                ctx.thesis.id,
-                e,
-                exc_info=True,
-            )
-            continue
+        except Exception as exc:
+            logger.exception("Monitoring failed for thesis %s", ctx.thesis.id)
+            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).")
 
     elapsed = time.monotonic() - started
     logger.info(

@@ -497,41 +497,31 @@ export function buildPostInvalidationNotice(
   };
 }
 
-export function buildCheckNowNotice(args: {
-  result: CheckNowResponse;
-  investorProfile: "thesis_driven" | "hearsay_driven" | null;
-}): NextStepNotice {
-  const { result, investorProfile } = args;
+export function buildCheckNowNotice(result: CheckNowResponse): NextStepNotice {
+  if (result.status === "unavailable") {
+    return {
+      eyebrow: "Check unavailable",
+      title: "We couldn’t complete this check.",
+      body: "Try again later using Check now under More.",
+    };
+  }
+  const partial = result.status === "partial";
   if (result.events_created > 0) {
     return {
-      eyebrow: "New evidence",
-      title:
-        investorProfile === "hearsay_driven"
-          ? `${result.events_created} change${result.events_created !== 1 ? "s" : ""} may test your reason.`
-          : `${result.events_created} change${result.events_created !== 1 ? "s" : ""} may test your thesis.`,
-      body:
-        investorProfile === "hearsay_driven"
-        ? "Something new landed that may change the reason. Review it while it is still fresh."
-        : "Something new landed that may change the thesis. Review it while it is still fresh.",
-      ctaLabel: "Review the new evidence →",
-      action: "monitoring",
+      eyebrow: partial ? "Partial check" : "New evidence",
+      title: `We found ${result.events_created} new evidence item${result.events_created === 1 ? "" : "s"}.`,
+      body: partial
+        ? "Some sources were unavailable. These results only cover the sources we could check."
+        : "We’ll flag anything that needs a decision.",
     };
   }
 
   return {
-    eyebrow: "Check complete",
-    title:
-      investorProfile === "hearsay_driven"
-        ? "Nothing important changed for this reason."
-        : "Nothing important changed for this thesis.",
-      body:
-        investorProfile === "hearsay_driven"
-        ? "We checked what is available. Nothing here materially changes your reason."
-        : investorProfile === "thesis_driven"
-          ? "We checked what is available. Nothing here materially changes your thesis."
-          : "We checked what is available. Nothing here materially changes your reason.",
-    ctaLabel: "Stay on monitoring →",
-    action: "monitoring",
+    eyebrow: partial ? "Partial check" : "Check complete",
+    title: partial ? "Some sources were unavailable." : "No new evidence to review.",
+    body: partial
+      ? "We found no new evidence to review in the sources we could check."
+      : "We’ll keep checking for changes.",
   };
 }
 

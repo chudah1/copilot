@@ -66,7 +66,8 @@ async def test_health_check_returns_structured_result(mock_classify, mock_fetch)
     assert result.ticker == "AAPL"
     assert result.current_price == 195.0
     assert result.sector == "Technology"
-    assert result.thesis_assessment in ("all_clear", "watch", "review_needed")
+    assert result.coverage_status == "complete"
+    assert result.thesis_assessment == "all_clear"
     assert result.checked_at is not None
 
 
@@ -90,7 +91,41 @@ async def test_health_check_graceful_on_fetch_failure(mock_fetch):
     assert result.ticker == "FAIL"
     assert result.current_price is None
     assert result.candidates == []
-    assert result.thesis_assessment == "all_clear"
+    assert result.coverage_status == result.thesis_assessment == "unavailable"
+
+
+@pytest.mark.parametrize("payload", [
+    {"unavailable_components": ["news"]},
+    {"alpha_vantage": {"transcript_diagnostics": {"error_quarters": {"2026Q1": "timeout"}}}},
+    {"transcript_diagnostics": {"unusable_quarters": ["2026Q1"]}},
+])
+@patch("app.services.health_check.fetch_company_data")
+@patch("app.services.health_check.classify_event")
+async def test_missing_market_components_limit_a_quiet_check(mock_classify, mock_fetch, payload):
+    data = _make_company_data()
+    data.provider_payload = payload
+    mock_fetch.return_value = data
+    mock_classify.return_value = None
+    result = await run_health_check(Thesis(), Holding(ticker="AAPL", currency="USD"))
+    assert result.coverage_status == result.thesis_assessment == "partial"
+    assert result.current_price == data.current_price
+    mock_fetch.assert_awaited_once_with("AAPL")
+
+
+@patch("app.services.health_check.fetch_company_data")
+@patch("app.services.health_check.classify_event")
+async def test_partial_health_check_preserves_findings(mock_classify, mock_fetch):
+    data = _make_company_data(price=120.0)
+    data.provider_payload = {"unavailable_components": ["news"]}
+    mock_fetch.return_value = data
+    mock_classify.return_value = SimpleNamespace(severity="thesis_breaking", analysis="Review this.")
+    result = await run_health_check(
+        Thesis(interpretation={"watch_hints": [{"kind": "price_move_pct", "threshold": 10.0}]}),
+        Holding(ticker="AAPL", currency="USD", current_price=100),
+    )
+    assert result.coverage_status == "partial"
+    assert result.thesis_assessment == "review_needed"
+    assert any(candidate.event_type == "price_move" for candidate in result.candidates)
 
 
 @pytest.mark.asyncio
@@ -122,6 +157,7 @@ async def test_health_check_detects_breached_watch_hint(mock_classify, mock_fetc
     breached = [w for w in result.watch_hints_status if w.breached]
     assert len(breached) == 1
     assert breached[0].metric == "revenue_growth_yoy"
+    assert result.thesis_assessment == "watch"
 
 
 @patch("app.services.health_check.fetch_company_data")
@@ -241,6 +277,13 @@ async def test_health_check_endpoint_success(mock_classify, mock_fetch, client, 
     data = resp.json()
     assert data["ticker"] == "AAPL"
     assert data["thesis_id"] == str(thesis.id)
-    assert data["thesis_assessment"] in ("all_clear", "watch", "review_needed")
+    assert data["coverage_status"] == "complete"
+    assert data["thesis_assessment"] == "all_clear"
     assert "candidates" in data
     assert "watch_hints_status" in data
+
+    mock_fetch.return_value = None
+    resp = await client.post(f"/api/theses/{thesis.id}/health-check", headers=auth_headers)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["coverage_status"] == data["thesis_assessment"] == "unavailable"

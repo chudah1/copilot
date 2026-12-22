@@ -69,6 +69,16 @@ export function cardStatusCopy(args: {
     };
   }
 
+  if (pulse?.coverage_status === "partial" || pulse?.coverage_status === "unavailable") {
+    const partial = pulse.coverage_status === "partial";
+    return {
+      eyebrow: partial ? "Partial check" : "Check unavailable",
+      headline: partial ? "Some sources were unavailable." : "We couldn’t complete the latest check.",
+      detail: "",
+      tone: "text-muted-foreground",
+    };
+  }
+
   if (!pulse?.last_checked_at) {
     return {
       eyebrow: pulse ? "Awaiting first check" : "Check status unavailable",

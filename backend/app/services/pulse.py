@@ -13,6 +13,7 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.thesis_signal import ThesisSignal
 from app.services.claim_review import ClaimCheckInState, compute_check_in
+from app.services.coverage import coverage_status, successful_sources
 from app.services.valuation import compute_pnl
 from app.services.digest_schedule import next_run
 
@@ -35,11 +36,12 @@ class HoldingPulse:
     last_checked_at: datetime | None = None
     recent_event_count: int = 0
     unresolved_event_count: int = 0
-    # How many pipeline sources produced at least one candidate on the most
-    # recent monitoring pass for this holding — powers the passive-receipt line
-    # ("checked X ago · N sources · <state>") that proves the quiet is
-    # informed, not lazy. None when we haven't run a pass yet.
+    # A successful search with no matches counts. A failed search doesn't.
     sources_count: int | None = None
+    coverage_status: str | None = None
+    last_check_now_at: datetime | None = None
+    last_check_now_status: str | None = None
+    last_check_now_events: int | None = None
 
 
 def _normalize_datetime(value: datetime | None) -> datetime | None:
@@ -235,65 +237,42 @@ def _events_from_states(
     ])
 
 
-async def _latest_sources_by_thesis(
-    db: AsyncSession, thesis_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, int]:
-    """For each thesis, count how many pipeline sources were queried on the
-    latest coverage pass for that thesis.
+async def latest_live_passes(
+    db: AsyncSession, thesis_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, dict[str, CoveragePass]]:
+    """Keep the most recent completed manual and scheduled check per active thesis.
 
-    Scope the lookup by thesis, not holding, so a rewritten active thesis
-    doesn't inherit a passive receipt from an older invalidated thesis on the
-    same holding.
+    An SEC-only poll or a historical lookback must not replace the live receipt.
+    The manual receipt is also how the client observes a failed background task.
     """
     if not thesis_ids:
         return {}
-
-    # Pull one row per thesis: the most recent coverage pass, whatever its
-    # trigger (check_now / daily monitoring_run / edgar_watch all count).
-    subquery = (
+    ranked = (
         select(
-            CoveragePass.thesis_id,
-            func.max(CoveragePass.started_at).label("latest_started_at"),
+            CoveragePass.id,
+            func.row_number().over(
+                partition_by=(CoveragePass.thesis_id, CoveragePass.triggered_by),
+                order_by=(CoveragePass.finished_at.desc(), CoveragePass.started_at.desc(), CoveragePass.id.desc()),
+            ).label("rank"),
         )
-        .where(CoveragePass.thesis_id.in_(thesis_ids))
-        .group_by(CoveragePass.thesis_id)
+        .where(
+            CoveragePass.thesis_id.in_(thesis_ids),
+            CoveragePass.triggered_by.in_(("check_now", "monitoring_run")),
+            CoveragePass.finished_at.is_not(None),
+        )
         .subquery()
     )
-    latest_result = await db.execute(
-        select(CoveragePass.thesis_id, CoveragePass.payload)
-        .join(
-            subquery,
-            (CoveragePass.thesis_id == subquery.c.thesis_id)
-            & (CoveragePass.started_at == subquery.c.latest_started_at),
-        )
+    rows = await db.scalars(
+        select(CoveragePass).join(ranked, ranked.c.id == CoveragePass.id).where(ranked.c.rank == 1)
     )
+    by_thesis: dict[uuid.UUID, dict[str, CoveragePass]] = {}
+    for row in rows:
+        by_thesis.setdefault(row.thesis_id, {})[row.triggered_by] = row
+    return by_thesis
 
-    counts: dict[uuid.UUID, int] = {}
-    for thesis_id, payload in latest_result.all():
-        if thesis_id is None:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        sources = payload.get("sources")
-        if not isinstance(sources, dict):
-            continue
-        # "Non-zero source" = the source was queried AND returned at least one
-        # candidate. A source that erred with zero candidates still counts as
-        # "checked" for our purposes — the number is meant to convey "we
-        # tried these," not "these bore fruit."
-        count = 0
-        for source in sources.values():
-            if not isinstance(source, dict):
-                continue
-            if source.get("queried") is False:
-                continue
-            if source.get("candidates_returned", 0) > 0 or source.get("error"):
-                count += 1
-            elif source.get("queried"):
-                # Queried, returned nothing, no error — still counts as "looked."
-                count += 1
-        counts[thesis_id] = count
-    return counts
+
+def latest_live_pass(passes_by_trigger: dict[str, CoveragePass]) -> CoveragePass | None:
+    return max(passes_by_trigger.values(), key=lambda row: _normalize_datetime(row.finished_at), default=None)
 
 
 def _combined_event_summary(
@@ -396,17 +375,21 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
     pulses: list[HoldingPulse] = []
     now = datetime.now(timezone.utc)
 
-    # Load most recent event per holding (any time, not just last 7 days) for "last checked"
+    # Legacy fallback only: an inactive notice or a previous thesis's evidence
+    # cannot establish that we checked the current reason.
     last_event_result = await db.execute(
-        select(MonitoringEvent.holding_id, func.max(MonitoringEvent.created_at).label("last_at"))
-        .where(MonitoringEvent.holding_id.in_(holding_ids))
-        .group_by(MonitoringEvent.holding_id)
+        select(MonitoringEvent.thesis_id, func.max(MonitoringEvent.created_at).label("last_at"))
+        .where(
+            MonitoringEvent.thesis_id.in_(active_thesis_ids),
+            MonitoringEvent.event_type != "monitoring_inactive",
+        )
+        .group_by(MonitoringEvent.thesis_id)
     )
     last_checked_map: dict[uuid.UUID, datetime] = {
         row[0]: _normalize_datetime(row[1])
         for row in last_event_result.fetchall()
     }
-    sources_count_by_thesis = await _latest_sources_by_thesis(db, active_thesis_ids)
+    recent_passes = await latest_live_passes(db, active_thesis_ids)
 
     for holding in holdings:
         thesis = thesis_by_holding.get(holding.id)
@@ -428,9 +411,7 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
         # P&L percent
         pnl_pct = _compute_pnl_pct(holding)
 
-        # Prefer the explicit monitored-at stamp (set on every check, even quiet
-        # ones) so "checked X ago" is truthful; fall back to the last event time.
-        last_checked = _normalize_datetime(holding.last_monitored_at) or last_checked_map.get(holding.id)
+        last_checked = _normalize_datetime(holding.last_monitored_at)
         latest_event_at = _normalize_datetime(decision_events[0].created_at) if decision_events else None
 
         if not thesis:
@@ -454,6 +435,13 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
             ))
             continue
 
+        by_trigger = recent_passes.get(thesis.id, {})
+        latest = latest_live_pass(by_trigger)
+        manual = by_trigger.get("check_now")
+        status = coverage_status(latest.payload) if latest else None
+        if latest and status in ("complete", "partial"):
+            last_checked = _normalize_datetime(latest.finished_at)
+        last_checked = last_checked or last_checked_map.get(thesis.id)
         days_since_update = _days_since_update(thesis.updated_at, now=now)
         latest_summary = _combined_event_summary(
             decision_events,
@@ -488,7 +476,14 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
         else:
             pulse_status = "intact"
             pulse_basis = "none"
-            reason = "Nothing meaningful changed — your assumptions still hold."
+            if status == "unavailable":
+                reason = "We couldn’t complete the latest check. Try again later."
+            elif status == "partial":
+                reason = "Some sources were unavailable during the latest check."
+            elif not last_checked:
+                reason = "Waiting for the first check."
+            else:
+                reason = "We found nothing that needs a decision in the sources we checked."
 
         pulses.append(HoldingPulse(
             holding_id=holding.id,
@@ -512,7 +507,11 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
             last_checked_at=last_checked,
             recent_event_count=recent_event_count,
             unresolved_event_count=pending_decision_count,
-            sources_count=sources_count_by_thesis.get(thesis.id),
+            sources_count=successful_sources(latest.payload) if latest else None,
+            coverage_status=status,
+            last_check_now_at=_normalize_datetime(manual.finished_at) if manual else None,
+            last_check_now_status=coverage_status(manual.payload) if manual else None,
+            last_check_now_events=manual.payload.get("events_persisted", 0) if manual else None,
         ))
 
     return pulses, next_run(datetime.now(timezone.utc))

@@ -23,7 +23,10 @@ def _empty_submissions() -> dict:
 
 
 @pytest.fixture(autouse=True)
-def clear_edgar_caches():
+def clear_edgar_caches(monkeypatch):
+    monkeypatch.setattr(edgar, "_ticker_cik_cache", None)
+    monkeypatch.setattr(edgar, "_document_cache", {})
+    monkeypatch.setattr(edgar, "_document_inflight", {})
     edgar._submissions_cache.clear()
     edgar._submissions_inflight.clear()
     edgar._company_facts_cache.clear()
@@ -33,6 +36,179 @@ def clear_edgar_caches():
     edgar._submissions_inflight.clear()
     edgar._company_facts_cache.clear()
     edgar._company_facts_inflight.clear()
+
+
+_DOCUMENT = "https://www.sec.gov/Archives/edgar/data/123/456/report.htm"
+
+
+async def test_shared_document_fetch_survives_one_cancelled_reader_and_reuses_only_public_text():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(_url):
+        started.set()
+        await release.wait()
+        return httpx.Response(200, text="Public filing")
+
+    with patch.object(edgar, "_request", side_effect=fetch) as request:
+        first = asyncio.create_task(edgar.fetch_sec_text(_DOCUMENT))
+        await started.wait()
+        second = asyncio.create_task(edgar.fetch_sec_text(_DOCUMENT))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert await second == "Public filing"
+        assert await edgar.fetch_sec_text(_DOCUMENT) == "Public filing"
+        request.assert_awaited_once_with(_DOCUMENT)
+        assert not edgar._document_inflight
+
+
+async def test_cancelled_submissions_readers_do_not_leave_a_failed_task_for_the_next_check():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(_url):
+        started.set()
+        await release.wait()
+        raise TimeoutError
+
+    with patch.object(edgar, "_request_json", side_effect=blocked):
+        reader = asyncio.create_task(edgar._get_submissions("123"))
+        await started.wait()
+        task = edgar._submissions_inflight["123"]
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        release.set()
+        with pytest.raises(TimeoutError):
+            await task
+        assert not edgar._submissions_inflight
+    payload = {"filings": {"recent": {"form": []}}}
+    with patch.object(edgar, "_request_json", return_value=payload):
+        assert await edgar._get_submissions("123") == payload
+
+
+async def test_document_errors_are_not_cached_and_non_sec_urls_are_rejected():
+    with patch.object(edgar, "_request", side_effect=[
+        httpx.ReadTimeout("unavailable"), httpx.Response(200, text=" "), httpx.Response(200, text="ok"),
+    ]) as request:
+        with pytest.raises(ValueError):
+            await edgar.fetch_sec_text("https://www.sec.gov.example.org/test.htm")
+        with pytest.raises(httpx.ReadTimeout):
+            await edgar.fetch_sec_text(_DOCUMENT)
+        with pytest.raises(ValueError):
+            await edgar.fetch_sec_text(_DOCUMENT)
+        assert await edgar.fetch_sec_text(_DOCUMENT) == "ok"
+        assert request.await_count == 3
+
+
+async def test_document_cache_expires_and_evicts_old_files(monkeypatch):
+    monkeypatch.setattr(edgar, "_DOCUMENT_CACHE_MAX_ENTRIES", 1)
+    with patch.object(edgar, "_request", return_value=httpx.Response(200, text="ok")) as request:
+        await edgar.fetch_sec_text(_DOCUMENT)
+        await edgar.fetch_sec_text(_DOCUMENT + "l")
+        assert len(edgar._document_cache) == 1
+        await edgar.fetch_sec_text(_DOCUMENT)
+        monkeypatch.setattr(edgar, "_DOCUMENT_CACHE_TTL_SECONDS", 0)
+        await edgar.fetch_sec_text(_DOCUMENT)
+        assert request.await_count == 4
+
+
+async def test_oversized_exhibit_can_be_read_without_displacing_cached_documents(monkeypatch):
+    monkeypatch.setattr(edgar, "_DOCUMENT_CACHE_MAX_BYTES", 128)
+    with patch.object(edgar, "_request", side_effect=[
+        httpx.Response(200, text="small"), httpx.Response(200, text="X" * 160),
+    ]) as request:
+        assert await edgar.fetch_sec_text(_DOCUMENT) == "small"
+        assert len(await edgar.fetch_sec_text(_DOCUMENT + "l")) == 160
+        assert await edgar.fetch_sec_text(_DOCUMENT) == "small"
+        assert request.await_count == 2 and list(edgar._document_cache) == [_DOCUMENT]
+
+
+async def test_invalid_directory_or_missing_submissions_do_not_become_permanent_empty_results():
+    with patch.object(edgar, "_request_json", side_effect=[
+        {}, {"0": {"ticker": "TEST", "cik_str": 123}}, {}, _empty_submissions(),
+    ]):
+        with pytest.raises(ValueError, match="directory"):
+            await edgar.get_recent_8k_filings("TEST", diagnostics={})
+        with pytest.raises(ValueError, match="filings"):
+            await edgar.get_recent_8k_filings("TEST", diagnostics={})
+        assert await edgar.get_recent_8k_filings("TEST", diagnostics={}) == []
+
+
+@pytest.mark.parametrize("fetch", [edgar.get_recent_8k_filings, edgar.get_recent_form4_transactions])
+async def test_monitoring_distinguishes_unavailable_unsupported_and_empty_sec_sources(fetch):
+    with patch.object(edgar, "_load_ticker_cik_map", side_effect=[
+        httpx.ReadTimeout("issuer lookup failed"), {"TEST": "123"}, {"TEST": "123"}, {"TEST": "123"},
+    ]), patch.object(edgar, "_request_json", side_effect=[httpx.ReadTimeout("submissions failed"), _empty_submissions()]):
+        with pytest.raises(httpx.ReadTimeout):
+            await fetch("TEST", diagnostics={})
+        info = {}
+        assert await fetch("TEST.L", diagnostics=info) == []
+        assert info == {"unsupported": True}
+        with pytest.raises(httpx.ReadTimeout):
+            await fetch("TEST", diagnostics={})
+        info = {}
+        assert await fetch("TEST", diagnostics=info) == []
+        assert not info.get("unsupported") and not info.get("documents_failed")
+
+
+def _form4_submissions(count):
+    return {"filings": {"recent": {
+        "form": ["4"] * count, "filingDate": ["2026-05-01"] * count,
+        "accessionNumber": [str(i) for i in range(count)],
+        "primaryDocument": ["xslF345X06/ownership.xml"] * count,
+    }}}
+
+
+async def test_incomplete_8k_rows_report_a_gap_without_losing_readable_filings():
+    data = _form4_submissions(2)
+    recent = data["filings"]["recent"]
+    recent.update(form=["8-K", "8-K"], filingDate=["unknown", "2026-05-01"], items=["2.02", "8.01"])
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", return_value={"TEST": "123"}),
+        patch.object(edgar, "_get_submissions", return_value=data),
+    ):
+        info = {}
+        rows = await edgar.get_recent_8k_filings("TEST", date(2026, 4, 29), diagnostics=info)
+        assert [row.items for row in rows] == [["8.01"]]
+        assert info == {"documents_checked": 1, "documents_failed": 1}
+        recent["items"] = []
+        with pytest.raises(ValueError, match="8-K"):
+            await edgar.get_recent_8k_filings("TEST", date(2026, 4, 29), diagnostics={})
+
+
+async def test_form4_partial_outage_keeps_valid_trades_and_counts_valid_empty_documents():
+    trade = """<ownershipDocument>
+      <isOfficer>1</isOfficer><nonDerivativeTransaction>
+        <transactionCode>P</transactionCode><transactionShares><value>10</value></transactionShares>
+      </nonDerivativeTransaction>
+    </ownershipDocument>"""
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", return_value={"TEST": "123"}),
+        patch.object(edgar, "_get_submissions", return_value=_form4_submissions(3)),
+        patch.object(edgar, "fetch_sec_text", side_effect=[trade, httpx.ReadTimeout("private"), "<ownershipDocument/>"]),
+    ):
+        info = {}
+        rows = await edgar.get_recent_form4_transactions("TEST", date(2026, 4, 29), diagnostics=info)
+        assert [row["shares"] for row in rows] == [10]
+        assert info == {"documents_checked": 2, "documents_failed": 1}
+
+
+@pytest.mark.parametrize("invalid", ["<broken>", "<html>Blocked</html>"])
+async def test_unreadable_form4_is_not_an_empty_check_or_a_cache_hit(invalid):
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", return_value={"TEST": "123"}),
+        patch.object(edgar, "_get_submissions", return_value=_form4_submissions(1)),
+        patch.object(edgar, "_request", side_effect=[
+            httpx.Response(200, text=invalid), httpx.Response(200, text="<ownershipDocument/>"),
+        ]),
+    ):
+        info = {}
+        with pytest.raises(ValueError, match="Form 4"):
+            await edgar.get_recent_form4_transactions("TEST", date(2026, 4, 29), diagnostics=info)
+        assert info == {"documents_checked": 0, "documents_failed": 1}
+        assert await edgar.get_recent_form4_transactions("TEST", date(2026, 4, 29), diagnostics={}) == []
 
 
 @pytest.mark.asyncio
