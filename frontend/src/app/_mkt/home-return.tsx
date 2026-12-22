@@ -4,20 +4,43 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { useFollowing } from "@/components/research/use-following";
 import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
-import { followingFeed } from "@/lib/following";
+import { comparedValues, featuredChange, figureUpdate, followingFeed, quietComparison } from "@/lib/following";
+import { instantCompany } from "@/lib/ticker-matches";
+import { figurePeriod } from "@/components/research/follow-figures";
 import { challengePath } from "@/lib/time-machine-challenge";
 import { SearchExamples } from "./stress-test-search";
 import styles from "./home.module.css";
 
-export function HomeShortcuts() {
+export function HomeResearch({ children }: { children: React.ReactNode }) {
   const { data, error } = useFollowing();
-  if (error || !data?.length) return <SearchExamples />;
-  const { updates } = followingFeed(data);
-  const single = updates.length === 1 ? updates[0].row.ticker : null;
-  const label = single ? `See what changed at ${single}`
-    : updates.length ? `See updates from ${updates.length} companies` : "View companies you follow";
-  return <div className={styles.examples}>
-    <Link href={single ? "/research?company=" + encodeURIComponent(single) : "/research"}>{label} <ArrowRight size={15} /></Link>
+  const feed = !error && data?.length ? followingFeed(data) : null;
+  return <>
+    <p>Explore sales, profit and cash flow. {!feed && <span>No account needed.</span>}</p>
+    {children}
+    {feed ? <HomeShortcuts feed={feed} /> : <SearchExamples />}
+  </>;
+}
+
+function HomeShortcuts({ feed }: { feed: ReturnType<typeof followingFeed> }) {
+  const week = useWeeklyChallenge();
+  const change = featuredChange(feed);
+  if (!change) {
+    const comparison = week && quietComparison(feed, week.weekIndex);
+    return <div className={styles.returning}>
+      {comparison && <Link href={comparison.href} prefetch={false}>{comparison.question}</Link>}
+      <Link href="/research">View companies you follow</Link>
+    </div>;
+  }
+  const { ticker, prior, latest } = change;
+  const [before, after] = comparedValues(prior, latest);
+  return <div className={styles.returning}>
+    <Link href={"/research?company=" + encodeURIComponent(ticker)} prefetch={false}>
+      <span>{instantCompany(ticker)?.name ?? ticker} · {latest.label}{" "}
+        {prior.value === latest.value ? "unchanged at " : <>{before} <span aria-hidden>→</span><span className="sr-only">to</span>{" "}</>}<strong>{after}</strong>
+      </span>
+    </Link>
+    <span>{prior.period_end === latest.period_end && figureUpdate(prior, latest) + " · "}{figurePeriod(latest)}</span>
+    {feed.updates.length > 1 && <Link href="/research">See updates from all {feed.updates.length} companies</Link>}
   </div>;
 }
 

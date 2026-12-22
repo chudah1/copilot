@@ -39,10 +39,13 @@ async def record(db: AsyncSession, visitor: UUID, stage: BrowserStage | WriteSta
     if stage == "visit":
         # Only an actual foreground visit can count as a return. Never infer
         # one from the scheduler, a token refresh, or an idle tab's SWR fetch.
-        for anchor, target in ((Activation.visited_at, Activation.returned_at),
-                               (Activation.reason_saved_at, Activation.returned_after_save_at)):
-            eligible = and_(target.is_(None), anchor.between(now - WEEK, now - timedelta(days=1)))
-            updates[target.key] = case((eligible, now), else_=target)
+        for anchor, target, pending, result in (
+            (Activation.visited_at, Activation.returned_at, None, now),
+            (Activation.followed_at, Activation.returned_after_follow, False, True),
+            (Activation.reason_saved_at, Activation.returned_after_save_at, None, now),
+        ):
+            eligible = and_(target.is_(pending), anchor.between(now - WEEK, now - timedelta(days=1)))
+            updates[target.key] = case((eligible, result), else_=target)
             needed.append(eligible)
     else:
         stages = ["research_started", "report"] if stage == "report" else [stage]
@@ -51,6 +54,10 @@ async def record(db: AsyncSession, visitor: UUID, stage: BrowserStage | WriteSta
             values[field.key] = now
             updates[field.key] = func.coalesce(field, now)
             needed.append(field.is_(None))
+        if stage == "followed":
+            # The conflict guard only admits a first follow. Repeats must not
+            # restart the window or opt legacy follows into partial observation.
+            values["returned_after_follow"] = updates["returned_after_follow"] = False
     stmt = insert(Activation).values(visitor_id=visitor, **values)
     await db.execute(stmt.on_conflict_do_update(
         index_elements=[Activation.visitor_id], set_=updates, where=or_(*needed),
@@ -104,14 +111,15 @@ async def activation_report(db: AsyncSession, days: int, now: datetime) -> dict:
         counts["step_" + name] = func.count().filter(*ordered)
         prior = field
     groups = {
-        "after_visit": (a.visited_at, a.returned_at, []),
-        "after_save": (a.reason_saved_at, a.returned_after_save_at, []),
-        "after_ordered_save": (a.reason_saved_at, a.returned_after_save_at, ordered),
+        "after_visit": (a.visited_at, a.returned_at.is_not(None), []),
+        "after_follow": (a.followed_at, a.returned_after_follow.is_(True), [a.returned_after_follow.is_not(None)]),
+        "after_save": (a.reason_saved_at, a.returned_after_save_at.is_not(None), []),
+        "after_ordered_save": (a.reason_saved_at, a.returned_after_save_at.is_not(None), ordered),
     }
     for name, (anchor, returned, filters) in groups.items():
         mature = anchor <= now - WEEK
         counts[name + "_eligible"] = func.count().filter(*filters, mature)
-        counts[name + "_returned"] = func.count(returned).filter(*filters, mature)
+        counts[name + "_returned"] = func.count().filter(*filters, mature, returned)
         counts[name + "_pending"] = func.count().filter(*filters, anchor > now - WEEK)
     query = select(*(expr.label(key) for key, expr in counts.items())).select_from(a).where(
         a.visited_at.between(start, now)

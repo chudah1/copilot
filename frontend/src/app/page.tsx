@@ -4,7 +4,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { ArchiveClock } from "@/components/stories/archive-clock";
 import { StoryChart } from "@/components/stories/story-chart";
 import { getStory } from "@/lib/business-stories";
-import { WeeklyMystery, HomeShortcuts } from "./_mkt/home-return";
+import { WeeklyMystery, HomeResearch } from "./_mkt/home-return";
 import { MarketingNav } from "./_mkt/nav";
 import { MarketingFooter } from "./_mkt/footer";
 import { StressTestSearch } from "./_mkt/stress-test-search";
@@ -34,9 +34,7 @@ export default function LandingPage() {
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
             <h1 id="home-title">Understand the business<br />behind the stock.</h1>
-            <p>Explore sales, profit and cash flow. <span>No account needed.</span></p>
-            <StressTestSearch showExamples={false} />
-            <HomeShortcuts />
+            <HomeResearch><StressTestSearch showExamples={false} /></HomeResearch>
           </div>
         </section>
 

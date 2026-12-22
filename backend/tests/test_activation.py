@@ -89,6 +89,7 @@ async def test_ordered_funnel_is_distinct_from_independent_milestones(db):
     ]
     assert result["seven_day_return"] == {
         "after_visit": {"eligible": 2, "pending": 1, "returned": 1, "rate": 0.5},
+        "after_follow": {"eligible": 2, "pending": 0, "returned": 2, "rate": 1},
         "after_save": {"eligible": 2, "pending": 0, "returned": 1, "rate": 0.5},
         "after_ordered_save": {"eligible": 1, "pending": 0, "returned": 1, "rate": 1},
     }
@@ -110,6 +111,48 @@ async def test_return_windows_use_foreground_visits_and_independent_clocks(db):
     assert groups["after_save"] == {"eligible": 0, "pending": 1, "returned": 0, "rate": None}
     groups = (await activation_report(db, 30, now + 5 * DAY))["seven_day_return"]
     assert groups["after_save"]["returned"] == 1
+
+
+async def test_first_follow_has_its_own_window_even_without_a_position(db):
+    start = datetime.now(timezone.utc) - 10 * DAY
+    early, day_one, day_seven, late, no_visit = (uuid4() for _ in range(5))
+    for visitor in (early, day_one, day_seven, late, no_visit):
+        await record(db, visitor, "visit", start - 8 * DAY)
+        await record(db, visitor, "followed", start)
+    await record(db, early, "visit", start + DAY - MINUTE)
+    await record(db, day_one, "visit", start + DAY)
+    await record(db, day_one, "followed", start + 2 * DAY)
+    await record(db, no_visit, "report", start + 3 * DAY)
+    pending = await activation_report(db, 30, start + 7 * DAY - MINUTE)
+    assert pending["seven_day_return"]["after_follow"] == {
+        "eligible": 0, "pending": 5, "returned": 0, "rate": None,
+    }
+
+    await record(db, day_seven, "visit", start + 7 * DAY)
+    mature = await activation_report(db, 30, start + 7 * DAY)
+    assert mature["seven_day_return"]["after_follow"] == {
+        "eligible": 5, "pending": 0, "returned": 2, "rate": 0.4,
+    }
+    assert mature["seven_day_return"]["after_visit"]["returned"] == 0
+    assert mature["seven_day_return"]["after_save"]["eligible"] == 0
+    await record(db, late, "followed", start + 7 * DAY)
+    await record(db, late, "visit", start + 7 * DAY + MINUTE)
+    assert (await activation_report(db, 30, start + 9 * DAY))["seven_day_return"] == mature["seven_day_return"]
+
+
+async def test_follow_before_tracking_started_stays_out_of_retention(db):
+    first = datetime.now(timezone.utc) - 10 * DAY
+    legacy = uuid4()
+    db.add(Activation(visitor_id=legacy, visited_at=first, followed_at=first))
+    await db.commit()
+    await record(db, legacy, "followed", first + MINUTE)
+    await record(db, legacy, "visit", first + DAY)
+    for days in (3, 9):
+        result = await activation_report(db, 30, first + days * DAY)
+        assert result["milestones"]["followed"] == 1
+        assert result["seven_day_return"]["after_follow"] == {
+            "eligible": 0, "pending": 0, "returned": 0, "rate": None,
+        }
 
 
 async def test_purge_is_based_on_first_visit(db, job_session_factory, monkeypatch):

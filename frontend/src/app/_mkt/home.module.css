@@ -75,6 +75,18 @@
 .examples a { display: inline-flex; align-items: center; gap: 6px; }
 .examples a { font-weight: 500; color: var(--forest); padding: 11px 0; text-decoration: underline; text-decoration-color: #9caa92; text-underline-offset: 4px; }
 .examples a:hover, .link:hover, .sources a:hover { text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 4px; }
+.returning {
+  display: grid;
+  justify-items: center;
+  max-width: 620px;
+  margin: 16px auto 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.returning a { display: grid; align-items: center; min-height: 40px; color: var(--forest); text-wrap: balance; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: #9caa92; text-underline-offset: 4px; }
+.returning a:first-child { font-size: 15px; font-weight: 500; }
+.returning a:hover { text-decoration-color: currentColor; }
 .dropdown {
   position: absolute;
   z-index: 5;

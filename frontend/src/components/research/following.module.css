@@ -21,6 +21,9 @@
 .filters button { padding: 9px 16px; font-size: 13px; color: var(--subtle); border-radius: 4px; }
 .filters button[aria-pressed=true] { color: var(--pine); box-shadow: 0 1px 4px #43372425; background: var(--card); font-weight: 500; }
 .list { border-radius: 14px; overflow: clip; background: var(--card); border: 1px solid var(--line); }
+.comparison { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 6px; color: var(--pine); font-size: 14px; font-weight: 500; }
+.comparison svg { flex-shrink: 0; }
+.comparison:hover { text-decoration: underline; text-underline-offset: 4px; }
 .card + .card, .card + .more { border-top: 1px solid var(--line); }
 .row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(350px, 2fr) auto; align-items: center; gap: 24px; padding: 20px 24px; }
 .company { min-width: 0; overflow-wrap: anywhere; }

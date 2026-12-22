@@ -278,7 +278,7 @@ page views. A browser can use the product without answering the prompt.
   registered or created a follow. A login is not a signup. These are browser-level
   sequences, not proof that the follow and reason concern the same company.
 - `seven_day_return`: a foreground visit 24–168 hours after first visit, first
-  save, or a save in the ordered funnel. Only a full week of observation enters
+  follow, first save, or a save in the ordered funnel. Only a full week of observation enters
   the denominator. `pending` is still waiting; a null rate means no eligible
   browsers. Use a window longer than seven days. Background jobs don't count.
 
@@ -328,6 +328,25 @@ page views. A browser can use the product without answering the prompt.
 - Compare the ordered follow → reason rate and seven-day returns with 11C.
   Notes and draft edits are not activations. The funnel cannot tell us which
   followers own shares, so a follow without a reason is not necessarily a loss.
+
+### Phase 11E: returning after a first follow
+
+- On the homepage, show a figure from an unread filing alongside the last
+  reviewed value and latest reporting period. Prefer changed values over
+  unchanged new periods. Open the company in Following, with a separate link
+  to all updates when more than one company has reported.
+- When there are no unread filings, offer one comparison on the homepage and
+  in Following. Rotate existing editorial pairs weekly. Open Growth, Profit
+  or Cash as appropriate. No match means no suggestion. Don't fetch either
+  report until the reader chooses the comparison.
+- After a successful follow, offer to include all followed companies in the
+  existing digest. Only change `following_digest` on explicit opt-in. If email
+  or digests are disabled, link to Settings. No new alert or email job.
+- Apply `20261222_follow_return` before serving the new API. Read
+  `seven_day_return.after_follow` for opted-in browsers, including people who
+  never add a holding. It measures a return to the app, not a click on a
+  particular company or email. Follows before rollout are excluded, and
+  repeat follows never restart the window.
 
 ### Voice experiment (not scheduled)
 

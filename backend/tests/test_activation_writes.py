@@ -67,7 +67,8 @@ async def test_follow_only_records_a_new_subscription(client, db, auth_headers):
             result = await client.post("/api/research/following", json={"ticker": "TEST"},
                                        headers=auth_headers | visitor_header(visitor))
             assert result.status_code == 200
-    assert (await db.get(Activation, new)).followed_at
+    entry = await db.get(Activation, new)
+    assert entry.followed_at and entry.returned_after_follow is False
     assert await db.get(Activation, repeat) is None
 
 

@@ -9,9 +9,11 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, type Follow } from "@/lib/following";
+import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, quietComparison, type Follow } from "@/lib/following";
 import { metricValue, questionId, saveResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 import { Button } from "@/components/ui/button";
+import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
+import { FollowDigest } from "./follow-digest";
 import { ResearchQuestions } from "./research-questions";
 import { FollowFigures, figurePeriod } from "./follow-figures";
 import styles from "./following.module.css";
@@ -165,11 +167,14 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
 
 export function FollowingList({ full = false, company }: { full?: boolean; company?: string }) {
   const { data, error, mutate, isLoading } = useFollowing();
+  const week = useWeeklyChallenge();
   const [onlyUpdates, setOnlyUpdates] = useState(false);
   const [showAll, setShowAll] = useState(false);
   if (error) return <Button variant="link" onClick={() => void mutate()}>Couldn’t load Following. Retry</Button>;
   if (!data?.length) return isLoading && full ? <p role="status">Loading companies…</p> : null;
-  const { all, updates } = followingFeed(data);
+  const feed = followingFeed(data);
+  const { all, updates } = feed;
+  const comparison = week && !onlyUpdates && !company && quietComparison(feed, week.weekIndex);
   const filtered = onlyUpdates ? updates : all;
   if (company) filtered.sort((a, b) => Number(b.row.ticker === company) - Number(a.row.ticker === company));
   const visible = full || showAll ? filtered : filtered.slice(0, 3);
@@ -192,6 +197,9 @@ export function FollowingList({ full = false, company }: { full?: boolean; compa
         {showAll ? "Show fewer" : `Show ${filtered.length - 3} more`} <ChevronDown size={16} />
       </button>}
     </div>
+    {comparison && <Link href={comparison.href} prefetch={false} className={styles.comparison}>
+      {comparison.question} <ArrowRight size={15} />
+    </Link>}
   </section>;
 }
 
@@ -207,7 +215,8 @@ export function FollowCompany({ ticker, questions, defaults, historical, period,
   const started = useRef<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<"tracking" | "existing" | "expired" | null>(null);
+  const [result, setResult] = useState<"tracking" | "updated" | "existing" | "expired" | null>(null);
+  const confirmed = result === "tracking" || result === "updated";
   const row = data?.find(item => item.ticker === ticker);
   const follow = useCallback(async (selected: ResearchQuestion[], replace = false) => {
     if (!selected.length) return;
@@ -225,7 +234,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, period,
       const saved = replace ? await api.put<Follow>(endpoint + "/" + ticker, body) : await api.post<Follow>(endpoint, body);
       const different = !replace && (saved.questions.length !== selected.length ||
         selected.some((q, i) => questionId(q) !== questionId(saved.questions[i]) || q.question.trim() !== saved.questions[i].question));
-      setResult(different ? "existing" : "tracking");
+      setResult(different ? "existing" : replace ? "updated" : "tracking");
       if (different) restoreQuestions(selected);
       void mutate(previous => [saved, ...(previous ?? []).filter(item => item.ticker !== ticker)], { revalidate: true });
       if (!replace && !different) recordMilestone("following");
@@ -279,7 +288,7 @@ export function FollowCompany({ ticker, questions, defaults, historical, period,
           <FollowCard row={row} changes={changedFigures(row)} inline />
         </div>
       </>}
-    {result === "tracking" && <div role="status" className="space-y-2">
+    {confirmed && <div role="status" className="space-y-2">
       <span className="sr-only">Following {ticker}</span>
       <FollowFigures questions={row.questions} />
     </div>}
@@ -287,8 +296,9 @@ export function FollowCompany({ ticker, questions, defaults, historical, period,
       <Link className="inline-flex min-h-10 items-center gap-1 text-sm text-primary" href={destination}>
         {historical ? "See latest figures in Following" : changedFigures(row).length ? "See updates in Following" : "View in Following"} <ArrowRight size={14} />
       </Link>
-      {result === "tracking" && !historical && <UseResearch ticker={row.ticker} questions={row.questions} compact />}
+      {confirmed && !historical && <UseResearch ticker={row.ticker} questions={row.questions} compact />}
     </div>
+    {result === "tracking" && <FollowDigest />}
   </div>;
   const tracking = questions.length ? questions : defaults;
   if (intent && !isLoading && isAuthenticated && !error && !result) return <p role="status" className="text-sm">Saving your figures…</p>;

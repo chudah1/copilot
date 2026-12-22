@@ -20,4 +20,6 @@ class Activation(Base):
     followed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reason_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # NULL: no observed first follow (including follows from before this metric).
+    returned_after_follow: Mapped[bool | None] = mapped_column()
     returned_after_save_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

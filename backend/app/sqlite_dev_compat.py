@@ -12,6 +12,9 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
 
     inspector = inspect(conn)
     tables = set(inspector.get_table_names())
+    if "activations" in tables:
+        if "returned_after_follow" not in {column["name"] for column in inspector.get_columns("activations")}:
+            conn.execute(text("ALTER TABLE activations ADD COLUMN returned_after_follow BOOLEAN"))
     if "research_follows" in tables:
         if "notified" not in {column["name"] for column in inspector.get_columns("research_follows")}:
             conn.execute(text("ALTER TABLE research_follows ADD COLUMN notified JSON"))

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, followPreview, pendingFollow, prepareFollow, type Follow } from "../src/lib/following.ts";
+import { changedFigures, comparedValues, featuredChange, figureUpdate, followingFeed, finishFollow, followPreview, pendingFollow, prepareFollow, quietComparison, type Follow } from "../src/lib/following.ts";
 import type { ResearchQuestion } from "../src/lib/research-intent.ts";
 
 const original: ResearchQuestion = {
@@ -39,6 +39,39 @@ test("revisions and new periods with the same value are distinct", () => {
   const next = { ...original, period_end: "2025-06-30" };
   assert.equal(figureUpdate(original, next), "New period · unchanged");
   assert.equal(figureUpdate(original, { ...next, value: 21 }), "New quarter");
+});
+
+test("the homepage prefers an actual change over an unchanged new period and uses the last review", () => {
+  const unchanged = { ...row, latest: [{ ...original, period_end: "2025-06-30" }] };
+  const prior = { ...original, value: 16 };
+  const revised = { ...row, ticker: "NEXT", reviewed: [prior] };
+  assert.deepEqual(featuredChange(followingFeed([unchanged, revised])), { ticker: "NEXT", prior, latest: original });
+  assert.equal(featuredChange(followingFeed([unchanged]))?.ticker, row.ticker);
+  assert.equal(featuredChange(followingFeed([row])), undefined);
+});
+
+test("quiet comparisons never displace a filing update or invent a match", () => {
+  const visa = { ...row, ticker: "V" };
+  const update = { ...row, latest: [{ ...original, value: 19 }] };
+  assert.equal(quietComparison(followingFeed([visa, update]), 0), null);
+  assert.equal(quietComparison(followingFeed([{ ...visa, latest: [null] }, row]), 0), null);
+  assert.equal(quietComparison(followingFeed([]), 0), null);
+  const read = { ...update, reviewed: update.latest };
+  assert.equal(quietComparison(followingFeed([read, visa]), 0)?.href, "/research/V?compare=MA&measure=net_income#compare");
+});
+
+test("quiet comparisons rotate pairs, not duplicate tickers, and open the matching measure", () => {
+  const visa = { ...row, ticker: "V", latest: [{ ...original, key: "revenue_growth" }] };
+  const mastercard = { ...visa, ticker: "MA" };
+  const netflix = { ...row, ticker: "NFLX", latest: [{ ...original, key: "free_cash_flow" }] };
+  const feed = followingFeed([visa, mastercard, netflix]);
+  assert.deepEqual(quietComparison(feed, 0), {
+    question: "How did sales growth compare at Visa and Mastercard?",
+    href: "/research/V?compare=MA&measure=revenue_growth#compare",
+  });
+  assert.equal(quietComparison(feed, 1)?.href, "/research/NFLX?compare=COST&measure=free_cash_flow#compare");
+  assert.deepEqual(quietComparison(feed, 2), quietComparison(feed, 0));
+  assert.equal(quietComparison(followingFeed([mastercard]), 0)?.href, "/research/MA?compare=V&measure=revenue_growth#compare");
 });
 
 test("comparisons reveal small revisions without expanding ordinary figures", () => {

@@ -40,11 +40,12 @@ export function CompareCompanies({ ticker, cutoff, primary, caps, setCap }: {
   ticker: string; cutoff: string; primary: SWRResponse<ResearchValuation>;
   caps: Record<string, string>; setCap: (symbol: string, value: string) => void;
 }) {
-  const peers = comparisonPeers(ticker, useSearchParams().get("compare"));
+  const params = useSearchParams();
+  const peers = comparisonPeers(ticker, params.get("compare"));
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
-  const [measure, setMeasure] = useState<Measure>("net_income");
-  const current = measures.find(m => m.key === measure)!;
+  const current = measures.find(m => m.key === params.get("measure")) ?? measures.find(m => m.key === "net_income")!;
+  const measure = current.key;
   const results = [primary, usePeer(peers[0], cutoff), usePeer(peers[1], cutoff)];
   const rows = results.flatMap(({ data, error }) => !error && data?.status === "available" && data.period_end ? [data] : []);
   const notes = comparisonNotes(rows, measure);
@@ -77,7 +78,11 @@ export function CompareCompanies({ ticker, cutoff, primary, caps, setCap }: {
     </div>
     <div role="group" aria-label="Comparison measure" className={styles.switches}>
       {measures.map(m => <button key={m.key} aria-pressed={m.key === measure}
-        onClick={() => setMeasure(m.key)}>{m.label}</button>)}
+        onClick={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.set("measure", m.key);
+          window.history.replaceState(null, "", url);
+        }}>{m.label}</button>)}
     </div>
     <div aria-live="polite"><h3>{current.question}</h3><p>{current.detail}</p>
       {!!notes.length && <aside>{notes.map(note => <p key={note}>{note}</p>)}</aside>}
