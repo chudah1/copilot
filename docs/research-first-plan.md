@@ -376,6 +376,58 @@ Use a test environment and an inbox you control. Don't use a tester’s account.
    A provider message ID means accepted, not delivered. A saved waitlist entry
    also does not prove the confirmation arrived.
 
+### Phase 12B: ten first visits
+
+After the [launch checks](#phase-12a-launch-checks), open the
+[moderator scorecard](pilot/index.html) locally in a browser. Send people the
+ordinary homepage, not the scorecard. It works offline and never calls the
+product API. Use one private browser profile, one tab and the same file path.
+Back up the ten slots outside the repository after each session. Clear the
+local copy and delete backups when the pilot is over.
+Run the scoring checks with `node --test docs/pilot/scorecard.test.cjs`.
+
+**Recruit.** Find ten people who haven't tried penKeep and have a real company
+in mind. Include people who are still deciding as well as people who own
+shares. Don't preselect companies with good coverage. Get permission to take
+anonymous notes and to ask one question a week later. Don't record screens,
+contact details, tickers, holdings or account information in the scorecard.
+
+**Invite:** “Could I watch you try penKeep for ten minutes? Bring a company
+you’ve actually been thinking about. I want to see where the site helps and
+where it gets in your way. There’s nothing to prepare, and you don’t need to
+connect a broker or share what you own. Can I check back once next week?”
+
+**During the session**
+
+1. Start at [penkeep.io](https://penkeep.io). Say: “Use this to decide what
+   you’d want to know about that business. Tell me when you’d normally stop.”
+   Start timing when they see the homepage. Don't steer their usage choice.
+   Record when the first usable report appears and when a follow is confirmed,
+   both from the same start. A click or signup alone isn't a follow. Use
+   **Mark now** for unaided results or select “with help” first. Stop the clock
+   when they finish. Use the same slot for the follow-up.
+2. Stay quiet until they stop. Ask: “What did you learn? What could go wrong?
+   What on the page tells you that?” Count two distinct, accurate findings and
+   one specific risk they can explain in their own words. Don't supply examples.
+   If the original company isn't covered, record that before trying another.
+3. Ask what, if anything, they'd want to check next time. Only then, if useful,
+   ask how they'd keep track of it. Mark a prompted or assisted follow separately.
+   Recording a written case is optional and only relevant to owners. Don't ask
+   anyone to share their password, balances or notes. Record the first obstacle.
+4. Don't send a reminder during the observation week. After seven full days ask:
+   “Since we spoke, did you use penKeep again? If so, what brought you back,
+   and did you look at another business?” Count a different company on a later
+   visit, not a second tab in the original session. No reply is unknown.
+
+**Decide what to fix.** Review after five sessions for blockers, then again
+after ten and the last follow-up. Keep the same task for both groups. If the
+same obstacle stops two people, reproduce it before changing the product.
+Separate missing coverage, comprehension, sign-in and reasons not to come back.
+Time targets are diagnostics, not substitutes for understanding. Report counts
+and missing observations, not a population conversion estimate. Use the
+[opt-in funnel](#phase-11a-measure-the-first-visit-and-return) only as context:
+it can't isolate these ten people or tell which business they researched.
+
 ### Voice experiment (not scheduled)
 
 First test “Ask about this report” with text and citations to the displayed

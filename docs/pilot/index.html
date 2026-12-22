@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>First visits · penKeep pilot</title>
+  <link rel="stylesheet" href="pilot.css">
+  <script defer src="scorecard.js"></script>
+  <script defer src="pilot.js"></script>
+</head>
+<body>
+  <header><strong>penKeep</strong><span>Private research · 12B</span><span id="saved" role="status"></span></header>
+  <main>
+    <div class="heading">
+      <h1>Ten first visits</h1>
+      <div class="actions">
+        <button id="backup">Back up</button>
+        <button id="restore">Restore</button>
+        <input id="file" type="file" accept="application/json,.json" hidden>
+        <button id="clear">Clear data</button>
+      </div>
+    </div>
+    <p id="warning" role="alert" hidden></p>
+    <nav aria-label="Pilot sessions" id="slots"></nav>
+    <div class="layout">
+      <section aria-labelledby="session">
+        <div class="heading">
+          <h2 id="session"></h2>
+          <button id="start" class="primary">Start session</button>
+          <output id="elapsed" aria-live="off"></output>
+          <button id="finish" hidden>Stop clock</button>
+        </div>
+        <blockquote>“Use this to decide what you’d want to know about that business. Tell me when you’d normally stop.”</blockquote>
+        <p class="hint" id="intro">Start on the homepage with a company they’re considering. Let them work without hints. Keep this sheet off their screen.</p>
+        <fieldset id="observations" aria-label="Observations">
+          <div class="pair" id="timed"></div>
+          <p class="hint">Mark now records an unaided result unless you select help. Mark a follow only after it’s confirmed. Both times start at the homepage.</p>
+          <h3>When they stop</h3>
+          <p>“What did you learn? What could go wrong? What on the page tells you that?”</p>
+          <div id="debrief"></div>
+          <h3>One week later</h3>
+          <p id="due"></p>
+          <div id="later"></div>
+          <button type="button" id="remove">Clear this session</button>
+        </fieldset>
+      </section>
+      <aside>
+        <h2>What happened</h2>
+        <p class="hint" id="progress"></p>
+        <div id="results"></div>
+        <details><summary>How to read the counts</summary>
+          <p>Attempts include failures. Missing coverage and people who chose not to follow are listed separately. Medians use timed, unaided successes only.</p>
+          <p>Understanding means two accurate findings and one specific risk without help. A saved reason only applies to owners who shared the outcome.</p>
+          <p>Returns are self-reported after a full week. Unknown answers don’t count as “no”. These numbers describe the pilot, not all users.</p>
+        </details>
+      </aside>
+    </div>
+    <footer>Stored in this browser only. Keep backups outside the repository. Restore replaces the ten slots. Clear data removes the browser copy, not downloaded backups.</footer>
+  </main>
+</body>
+</html>

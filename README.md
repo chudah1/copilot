@@ -150,6 +150,8 @@ Frontend deployment variables:
 | `NEXT_PUBLIC_ACTIVATION_METRICS` | Build with `true` to offer optional usage measurement. Off by default. |
 
 See the [launch checks](docs/research-first-plan.md#phase-12a-launch-checks) before inviting testers.
+For the first ten sessions, use the [pilot guide](docs/research-first-plan.md#phase-12b-ten-first-visits)
+and open [the private scorecard](docs/pilot/index.html) locally in a browser.
 
 ## Verification
 

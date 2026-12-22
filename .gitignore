@@ -2,6 +2,7 @@ docs/superpowers/
 .superpowers/
 .claude/
 backend/docs/soak-reports/
+penkeep-pilot-*.json
 content/
 __pycache__/
 *.pyc
