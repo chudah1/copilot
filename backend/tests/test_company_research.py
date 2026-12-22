@@ -12,19 +12,20 @@ async def test_profile_description_is_cached_and_optional(client, monkeypatch):
     with patch("app.routes.research.get_company_profile", AsyncMock(return_value=profile)), patch(
         "app.services.market_data._yfinance_info_sync",
         side_effect=[
-            {"symbol": "EXM-A", "longBusinessSummary": "Example  makes software."},
+            {"symbol": "BRK-A", "longBusinessSummary": "Example  makes software."},
             {"symbol": "OTHER", "longBusinessSummary": "Wrong company."},
             TimeoutError(),
         ],
     ) as info:
-        for symbol in ["EXM.A", "EXM-A"]:
+        for symbol in ["BRK.A", "BRK-A"]:
             response = await client.get(f"/api/research/companies/{symbol}/profile")
             assert response.json()["description"] == "Example makes software."
-        info.assert_called_once_with("EXM-A")
-        for symbol in ["EXM", "EXM2"]:
+        info.assert_called_once_with("BRK-A")
+        for symbol in ["EXM.L", "EXM2"]:
             response = await client.get(f"/api/research/companies/{symbol}/profile")
             assert response.json()["description"] is None
             assert response.json()["industry"] == "Software"
+        assert info.call_args_list[1].args == ("EXM.L",)
 
 
 def annual(value, *, year=2024, filed=None, accession=None, form="10-K"):

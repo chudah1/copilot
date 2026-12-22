@@ -246,7 +246,7 @@ class StressTestResponse(BaseModel):
     blind_spots: list[str]
     what_to_watch: list[str]
     current_price: float | None
-    currency: str = "USD"
+    currency: str | None = None
     cached: bool
     source_notes: list[StressTestSourceNoteResponse] = []
     candidate_signals: list[StressTestCandidateSignalResponse] = []

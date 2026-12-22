@@ -231,11 +231,16 @@ async def test_onboarding_after_broker_sync(client, auth_headers):
         current_price=175.0,
         ppl=250.0,
         fx_ppl=200.0,
+        native_currency="USD",
+        wallet_currency="GBP",
+        wallet_cost=1200,
+        wallet_value=1400,
     )
-    with patch("app.routes.portfolio.detect_trading212_base_url", new_callable=AsyncMock, return_value=_live_url):
-        with patch("app.routes.portfolio.Trading212Client.fetch_positions", new_callable=AsyncMock, return_value=[fake_position]):
-            with patch("app.routes.portfolio.fetch_company_overview", new_callable=AsyncMock, return_value=None):
-                sync_response = await client.post(f"/api/portfolio/sync/{connection_id}", headers=auth_headers)
+    with (
+        patch("app.services.trading212.Trading212Client.fetch_positions", return_value=[fake_position]),
+        patch("app.services.broker_sync.fetch_company_overview", return_value=None),
+    ):
+        sync_response = await client.post(f"/api/portfolio/sync/{connection_id}", headers=auth_headers)
 
     assert sync_response.status_code == 200
 

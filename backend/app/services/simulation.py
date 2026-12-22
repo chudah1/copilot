@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.services.market_data import fetch_company_data
+from app.services.trading212 import canonical_ticker
 
 
 @dataclass
@@ -99,7 +100,8 @@ async def simulate_trade(
     # Try to get sector for the simulated ticker
     sim_sector: str | None = None
     sim_name = ticker
-    existing = next((h for h in holdings if h.ticker.upper() == ticker.upper()), None)
+    ticker = canonical_ticker(ticker)
+    existing = next((h for h in holdings if canonical_ticker(h.ticker) == ticker), None)
     if existing:
         sim_sector = existing.sector
         sim_name = existing.name
@@ -118,12 +120,12 @@ async def simulate_trade(
     virtual_holdings: list[Holding] = []
     merged = False
     for h in holdings:
-        if h.ticker.upper() == ticker.upper():
+        if h is existing:
+            new_quantity = float(h.quantity) + quantity
             clone = Holding(
                 id=h.id, user_id=h.user_id, ticker=h.ticker, name=h.name,
-                quantity=float(h.quantity) + quantity,
-                average_cost_basis=h.average_cost_basis,
-                current_price=price_per_share,
+                quantity=new_quantity,
+                average_cost_basis=(_holding_cost(h) + sim_value) / new_quantity,
                 current_value=_holding_value(h) + sim_value,
                 sector=h.sector, geography=h.geography, currency=h.currency,
             )

@@ -105,8 +105,25 @@ def test_sqlite_dev_compatibility_adds_missing_signal_columns():
         assert "last_fired_at" in thesis_signal_columns
         assert "consecutive_ignores" in thesis_signal_columns
         assert "average_cost_native" in holding_columns
+        assert {"broker_ticker", "isin", "price_unit_verified"} <= holding_columns
         assert "last_monitored_at" in holding_columns
         assert "story_anchor" in monitoring_event_columns
+
+
+def test_listing_identity_migration_preserves_existing_holdings(monkeypatch):
+    path = _migration_path.with_name("20261222_listing_identity.py")
+    spec = importlib.util.spec_from_file_location("listing_identity", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with create_engine("sqlite:///:memory:").begin() as conn:
+        conn.execute(text("CREATE TABLE holdings (id INTEGER PRIMARY KEY, ticker TEXT)"))
+        conn.execute(text("INSERT INTO holdings VALUES (1, 'GOOGL')"))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        migration.upgrade()
+        assert conn.execute(text("SELECT id, ticker, broker_ticker, isin, price_unit_verified FROM holdings")).one() == (1, "GOOGL", None, None, None)
+        migration.downgrade()
+        assert conn.execute(text("SELECT * FROM holdings")).one() == (1, "GOOGL")
 
 
 def test_noise_suppression_migration_skips_existing_sqlite_columns(monkeypatch):

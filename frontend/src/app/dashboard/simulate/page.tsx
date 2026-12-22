@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { api } from "@/lib/api";
+import { getErrorMessage } from "@/lib/errors";
 import { classifyCaseQuality } from "@/lib/decision-state";
 import {
   buildPreActionCheckpointNote,
@@ -273,8 +274,7 @@ export default function SimulatePage() {
       });
       setResult(res);
     } catch (err) {
-      setError("Simulation failed. Check the ticker and try again.");
-      console.error(err);
+      setError(getErrorMessage(err, "Simulation failed. Check the ticker and try again."));
     } finally {
       setLoading(false);
     }
@@ -410,7 +410,7 @@ export default function SimulatePage() {
               <input
                 type="number"
                 inputMode="decimal"
-                step="0.01"
+                step="any"
                 placeholder="135.00"
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
@@ -429,8 +429,11 @@ export default function SimulatePage() {
           </p>
         </div>
 
+        {ticker.toUpperCase().endsWith(".L") && (
+          <p className="text-xs text-muted-foreground">If the price is in pence, enter pounds. For 250p, enter 2.50.</p>
+        )}
         {error && (
-          <p className="font-sans text-sm text-red-600">{error}</p>
+          <p role="alert" className="font-sans text-sm text-red-600">{error}</p>
         )}
       </div>
 

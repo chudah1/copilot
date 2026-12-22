@@ -1,77 +1,49 @@
 import logging
-from datetime import datetime, timezone
+import time
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.database import async_session
 from app.models.broker_connection import BrokerConnection
-from app.models.holding import Holding
-from app.services.encryption import decrypt
-from app.services.trading212 import Trading212Client
-from app.services.valuation import apply_broker_position
+from app.services.broker_sync import sync_trading212
 
 logger = logging.getLogger(__name__)
 
 
 async def run_portfolio_sync():
-    import time
     started = time.monotonic()
-    logger.info("Starting portfolio sync job")
-
+    # Older scheduler failures left valid connections in "error". Never retry
+    # disconnected credentials. Re-check eligibility after taking the row lock.
+    eligible = (
+        BrokerConnection.broker_type == "trading212",
+        BrokerConnection.status.in_(("active", "error")),
+        BrokerConnection.encrypted_api_key.is_not(None),
+    )
     async with async_session() as db:
-        result = await db.execute(
-            select(BrokerConnection).where(BrokerConnection.status == "active")
-        )
-        connections = result.scalars().all()
+        connections = (await db.scalars(select(BrokerConnection.id).where(*eligible))).all()
 
-        for conn in connections:
+    for connection_id in connections:
+        async with async_session() as db:
             try:
-                api_key = decrypt(conn.encrypted_api_key)
-                client = Trading212Client(api_key=api_key)
-                positions = await client.fetch_positions()
-
-                existing = await db.execute(
-                    select(Holding).where(Holding.broker_connection_id == conn.id)
+                conn = await db.scalar(
+                    select(BrokerConnection).where(BrokerConnection.id == connection_id, *eligible)
+                    .with_for_update(skip_locked=True)
                 )
-                existing_by_ticker = {h.ticker: h for h in existing.scalars().all()}
-
-                now = datetime.now(timezone.utc)
-                for pos in positions:
-                    ticker = pos.ticker.upper()
-                    holding = existing_by_ticker.get(ticker)
-                    if holding is None:
-                        holding = Holding(
-                            user_id=conn.user_id,
-                            broker_connection_id=conn.id,
-                            ticker=ticker,
-                            name=ticker.replace("_US_EQ", "").replace("_", " "),
-                            quantity=pos.quantity,
-                            average_cost_basis=pos.average_price,
-                        )
-                        db.add(holding)
-                    # Broker prices are in the instrument's native currency; convert
-                    # cost and value to GBP via the single valuation path so the
-                    # 4-hourly sync can't overwrite GBP fields with raw native numbers.
-                    await apply_broker_position(
-                        holding,
-                        quantity=pos.quantity,
-                        native_price=pos.current_price,
-                        native_avg_cost=pos.average_price,
-                        now=now,
-                    )
-
-                conn.last_synced_at = datetime.now(timezone.utc)
+                if conn is None:
+                    continue
+                holdings = await sync_trading212(db, conn)
                 await db.commit()
-                logger.info(f"Synced {len(positions)} positions for connection {conn.id}")
-
-            except PermissionError:
-                conn.status = "disconnected"
+                logger.info("Synced %s positions for connection %s", len(holdings), connection_id)
+            except Exception as exc:
+                # Never commit a partially imported portfolio when recording a failure.
+                await db.rollback()
+                status = "disconnected" if isinstance(exc, PermissionError) else "error"
+                await db.execute(
+                    update(BrokerConnection).where(BrokerConnection.id == connection_id, *eligible)
+                    .values(status=status)
+                )
                 await db.commit()
-                logger.warning("Connection %s disconnected — API key revoked", conn.id)
-            except Exception as e:
-                conn.status = "error"
-                await db.commit()
-                logger.error("Sync failed for connection %s: %s", conn.id, e, exc_info=True)
+                logger.warning("Trading 212 sync failed for %s (%s)", connection_id, type(exc).__name__)
 
     elapsed = time.monotonic() - started
     logger.info("Portfolio sync job complete — %d connections checked in %.1fs", len(connections), elapsed)

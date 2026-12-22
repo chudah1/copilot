@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.trading212 import canonical_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -245,11 +246,22 @@ async def _load_ticker_cik_map() -> dict[str, str]:
         return _ticker_cik_cache
 
 
+async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
+    """Prefer the SEC's exact symbol, then only known broker and share-class aliases.
+
+    A listing suffix like .L is not an SEC share class like -L.
+    """
+    mapping = await _load_ticker_cik_map()
+    symbol = ticker.strip().upper()
+    if symbol not in mapping:
+        symbol = canonical_ticker(symbol)
+    return symbol, mapping.get(symbol)
+
+
 async def get_cik_for_ticker(ticker: str) -> str | None:
-    clean = ticker.replace("_US_EQ", "").replace("_EQ", "").upper()
     try:
-        mapping = await _load_ticker_cik_map()
-        return mapping.get(clean)
+        _, cik = await _resolve_issuer(ticker)
+        return cik
     except Exception as exc:
         logger.warning("Failed to load EDGAR ticker→CIK map: %s", exc)
         return None
@@ -276,9 +288,7 @@ async def get_company_facts(ticker: str) -> tuple[str, dict[str, Any]] | None:
     monitoring's optional CIK lookups, a provider failure propagates here so
     the public research page can distinguish unavailable from unsupported.
     """
-    mapping = await _load_ticker_cik_map()
-    symbol = ticker.upper().replace("_US_EQ", "")
-    cik_value = mapping.get(symbol) or mapping.get(symbol.replace(".", "-"))
+    _, cik_value = await _resolve_issuer(ticker)
     if not cik_value:
         return None
     cik = str(int(cik_value))
@@ -295,9 +305,7 @@ async def get_company_facts(ticker: str) -> tuple[str, dict[str, Any]] | None:
 
 async def get_company_profile(ticker: str) -> dict[str, Any] | None:
     """Current issuer identity and industry, from SEC submissions metadata."""
-    mapping = await _load_ticker_cik_map()
-    symbol = ticker.upper().removesuffix("_US_EQ")
-    cik_value = mapping.get(symbol) or mapping.get(symbol.replace(".", "-"))
+    symbol, cik_value = await _resolve_issuer(ticker)
     if not cik_value:
         return None
     cik = str(int(cik_value))
@@ -305,7 +313,7 @@ async def get_company_profile(ticker: str) -> dict[str, Any] | None:
     tickers = data.get("tickers") or []
     exchanges = data.get("exchanges") or []
     exchange = next((exchanges[i] for i, item in enumerate(tickers)
-                     if item == symbol.replace(".", "-") and i < len(exchanges)), None)
+                     if item == symbol and i < len(exchanges)), None)
     return {
         "name": data.get("name") or symbol,
         "industry": data.get("sicDescription") or None,

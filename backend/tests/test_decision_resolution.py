@@ -61,6 +61,25 @@ async def _snapshot(db, user_id, *, bucket="held", verdict="reaffirmed", watch_h
     return snap, thesis, holding
 
 
+async def test_legacy_london_snapshot_does_not_report_pence_conversion_as_a_loss(db, test_user):
+    snap, *_ = await _snapshot(db, test_user.id, price_native=250)
+    snap.currency = "GBP"
+    company = _company(price=2.5)
+    company.currency = "GBP"
+    assert await resolve_snapshot(db, snap, company, now=_NOW, ticker="VOD.L")
+    price = snap.resolution_json["price"]
+    assert price["then"] is None and price["pct"] is None
+    assert price["now"] == 2.5 and snap.price_native == 250
+
+
+async def test_incompatible_currency_cannot_resolve_a_price_change(db, test_user):
+    snap, *_ = await _snapshot(db, test_user.id)
+    company = _company()
+    company.currency = "EUR"
+    assert not await resolve_snapshot(db, snap, company, now=_NOW)
+    assert snap.resolved_at is None
+
+
 # ── is_ready ─────────────────────────────────────────────────────────────────
 
 async def test_ready_when_earnings_test_passed(db, test_user):

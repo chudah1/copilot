@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 import uuid
 
@@ -33,6 +33,22 @@ def test_parse_ecb_rates_reads_daily_table():
 
     assert rates == {"EUR": 1.0, "USD": 1.17, "GBP": 0.87}
     assert as_of == datetime(2026, 7, 24, tzinfo=timezone.utc)
+
+
+async def test_ecb_outage_does_not_block_every_holding_or_serve_expired_rates(monkeypatch):
+    from app.services import display_currency
+
+    old = datetime.now(timezone.utc) - timedelta(days=8)
+    table = _ECBCache({"USD": 1, "GBP": 0.9}, old, old)
+    monkeypatch.setattr(display_currency, "_ecb_cache", table)
+    monkeypatch.setattr(display_currency, "_ecb_retry_after", None)
+    fetch = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(display_currency, "_fetch_ecb_rates", fetch)
+    monkeypatch.setattr(display_currency, "get_fx_rate_optional", AsyncMock(return_value=0.8))
+    for _ in range(3):
+        quote = await get_fx_quote("USD", "GBP")
+        assert quote.rate == 0.8 and quote.source == "yfinance"
+    fetch.assert_awaited_once()
 
 
 @pytest.mark.asyncio

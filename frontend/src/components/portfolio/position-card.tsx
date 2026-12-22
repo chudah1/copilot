@@ -148,7 +148,11 @@ export function PositionCard({
       <div className="text-right tabular-nums [overflow-wrap:anywhere] sm:col-start-4 sm:row-start-1">
         <p className="font-medium">{formatCurrency(value, currency)}</p>
         <p className={`text-[13px] ${pnl >= 0 ? "text-emerald-800" : "text-red-700"}`}>
-          {quote == null ? <span className="text-muted-foreground">At cost · no price</span> : <>{pnl > 0 ? "+" : ""}{formatCurrency(pnl, currency)}{cost > 0 && ` (${formatPercent(pnlPct)})`}</>}
+          {livePrice?.fx_unavailable && livePrice.current_value == null ? (
+            <span className="text-muted-foreground">{quote == null ? "At cost" : "Last saved"} · FX unavailable</span>
+          ) : quote == null ? (
+            <span className="text-muted-foreground">At cost · no price</span>
+          ) : <>{pnl > 0 ? "+" : ""}{formatCurrency(pnl, currency)}{cost > 0 && ` (${formatPercent(pnlPct)})`}</>}
         </p>
       </div>
       <div className="text-[13px] sm:col-start-2 sm:row-start-1">

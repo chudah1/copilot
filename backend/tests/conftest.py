@@ -48,7 +48,15 @@ app.dependency_overrides[get_db] = override_get_db
 
 
 @pytest.fixture
-async def client():
+async def client(monkeypatch):
+    # Most route tests create a holding as setup. Give these fixtures a known
+    # trading currency and no live price, independent of Yahoo availability.
+    # Provider and sync tests supply their own data at the relevant boundary.
+    async def fixture_overview(ticker):
+        return {"name": ticker, "sector": "Unknown", "country": "Unknown", "currency": "GBP"}
+
+    monkeypatch.setattr("app.services.market_data._fetch_yfinance_overview", fixture_overview)
+    monkeypatch.setattr("app.services.market_data._yfinance_fast_quote_sync", lambda ticker: None)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 

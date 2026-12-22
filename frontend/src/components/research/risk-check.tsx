@@ -255,7 +255,7 @@ export default function RiskCheck({ ticker }: { ticker: string }) {
           >
             <p className="ui-label text-muted-foreground">Risk check · Uses current information</p>
             {/* Price line */}
-            {result.current_price && (
+            {result.current_price != null && result.currency && (
               <p className="text-xs text-muted-foreground/70 flex flex-wrap items-center gap-x-2 gap-y-1">
                 {ticker} ·{" "}
                 <span className="text-foreground tabular-nums">{formatCurrency(result.current_price, result.currency)}</span>

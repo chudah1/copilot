@@ -29,6 +29,12 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
 
     if "holdings" in tables:
         holding_columns = {column["name"] for column in inspector.get_columns("holdings")}
+        if "broker_ticker" not in holding_columns:
+            conn.execute(text("ALTER TABLE holdings ADD COLUMN broker_ticker VARCHAR(64)"))
+        if "isin" not in holding_columns:
+            conn.execute(text("ALTER TABLE holdings ADD COLUMN isin VARCHAR(12)"))
+        if "price_unit_verified" not in holding_columns:
+            conn.execute(text("ALTER TABLE holdings ADD COLUMN price_unit_verified BOOLEAN"))
         if "average_cost_native" not in holding_columns:
             conn.execute(text("ALTER TABLE holdings ADD COLUMN average_cost_native NUMERIC(18, 4)"))
             logger.info("Added missing holdings.average_cost_native column for local SQLite compatibility")

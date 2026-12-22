@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from app.services import market_data
 from app.services.market_data import _TTLCache, QUALITATIVE_KEYWORDS
 from app.services.market_data import (
     _build_news_candidate,
@@ -22,6 +25,134 @@ from app.services.market_data import (
     is_current_earnings_call,
     shortlist_qualitative_candidates,
 )
+
+
+@pytest.fixture
+def yahoo(monkeypatch):
+    import pandas as pd
+
+    listing = SimpleNamespace(
+        info={"symbol": "VOD.L", "currency": "GBp", "currentPrice": 250.0, "marketCap": 12000},
+        fast_info=SimpleNamespace(last_price=250.0, currency="GBp"),
+        history_metadata={"symbol": "VOD.L", "currency": "GBp"},
+        history=Mock(return_value=pd.DataFrame({"Close": [200, 250]}, index=pd.date_range("2026-01-01", periods=2))),
+        analyst_price_targets={"mean": 275},
+        news=[],
+        earnings_dates=None,
+    )
+    monkeypatch.setattr("yfinance.Ticker", Mock(return_value=listing))
+    monkeypatch.setattr(market_data, "_cache", _TTLCache())
+    monkeypatch.setattr(market_data.settings, "market_data_provider", "yfinance")
+    monkeypatch.setattr(market_data.settings, "alpha_vantage_api_key", "")
+    return listing
+
+
+@pytest.mark.parametrize("currency, expected", [("GBp", 2.5), ("GBX", 2.5), ("GBP", 250.0), ("USD", 250.0)])
+async def test_quote_units_are_consistent_across_live_company_and_history(yahoo, currency, expected):
+    yahoo.info["currency"] = yahoo.fast_info.currency = yahoo.history_metadata["currency"] = currency
+    symbol = "VOD.L"
+    when = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    assert await market_data.fetch_live_price(symbol) == expected
+    quote = await market_data.fetch_live_quote(symbol)
+    assert quote.price == expected
+    assert quote.currency == ("USD" if currency == "USD" else "GBP")
+    company = await fetch_company_data(symbol)
+    assert company.current_price == expected
+    assert company.currency == quote.currency
+    assert company.market_cap == 12000
+    assert await market_data.fetch_price_on(symbol, when) == expected
+    assert (await market_data.fetch_daily_closes(symbol, when))[-1] == ("2026-01-02", expected)
+    assert await market_data.fetch_daily_closes(symbol, when, expected_currency="EUR") == []
+    assert (await market_data.fetch_daily_closes(symbol, when, expected_currency=quote.currency))[-1][1] == expected
+
+
+@pytest.mark.real_analyst_fetch
+def test_analyst_prices_and_targets_share_the_same_unit(yahoo):
+    result = market_data._fetch_analyst_consensus_sync("VOD.L", previous_target=2.4)
+    assert result["current_price"] == 2.5
+    assert result["mean_target"] == 2.75
+    assert result["previous_target"] == 2.4
+
+
+async def test_empty_quote_does_not_retry_another_share_class(yahoo, monkeypatch):
+    info = Mock(side_effect=lambda ticker: {} if ticker == "GOOGL" else {"symbol": "GOOG"})
+    monkeypatch.setattr(market_data, "_yfinance_info_sync", info)
+    assert await fetch_company_data("GOOGL") is None
+    info.assert_called_once_with("GOOGL")
+
+
+async def test_different_listing_never_supplies_profile_or_price(yahoo):
+    assert await market_data.fetch_company_overview("VOD") is None
+    assert await fetch_company_data("VOD") is None
+    assert await market_data.fetch_live_price("VOD") is None
+    when = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    assert await market_data.fetch_price_on("VOD", when) is None
+    assert await market_data.fetch_daily_closes("VOD", when) == []
+
+
+async def test_profile_echoing_requested_symbol_does_not_override_the_actual_listing(yahoo):
+    # Some yfinance versions populate info.symbol from the request itself.
+    yahoo.info["symbol"] = "VOD"
+    assert yahoo.history_metadata["symbol"] == "VOD.L"
+    assert await fetch_company_data("VOD") is None
+    assert await market_data.fetch_company_overview("VOD") is None
+
+
+async def test_company_uses_verified_chart_identity_without_another_history_lookup(yahoo):
+    assert await market_data.fetch_live_quote("VOD.L") is not None
+    del yahoo.history_metadata
+    assert (await fetch_company_data("VOD.L")).current_price == 2.5
+    market_data._cache.clear()
+    assert await fetch_company_data("VOD.L") is None
+
+
+async def test_company_does_not_guess_when_yahoo_disagrees_about_pounds_and_pence(yahoo):
+    yahoo.info["currency"] = "GBP"
+    company = await fetch_company_data("VOD.L")
+    assert company.current_price is None
+    assert company.market_cap == 12000
+
+
+def test_merging_a_missing_quote_does_not_mix_the_price_and_currency():
+    base = _yfinance_baseline()
+    base.current_price = None
+    enrichment = _yfinance_baseline()
+    enrichment.current_price, enrichment.currency = 2.5, "GBP"
+    merged = _merge_company_data(base, enrichment)
+    assert (merged.current_price, merged.currency) == (2.5, "GBP")
+
+
+@pytest.mark.parametrize("price, currency", [(float("nan"), "GBP"), (float("inf"), "GBP"), (-1, "GBP"), (250, None)])
+async def test_invalid_live_price_or_missing_unit_is_unavailable(yahoo, price, currency):
+    yahoo.fast_info.last_price = price
+    yahoo.fast_info.currency = yahoo.history_metadata["currency"] = currency
+    assert await market_data.fetch_live_price("VOD.L") is None
+
+
+def test_provider_tickers_keep_the_exact_listing_and_only_known_aliases():
+    assert market_data._normalize_ticker("BRK.B_US_EQ") == "BRK-B"
+    assert market_data._normalize_ticker("brk-b") == "BRK-B"
+    assert market_data._normalize_ticker("VOD.L") == "VOD.L"
+    assert market_data._normalize_ticker("VOD_UK_EQ") == "VOD.L"
+    assert market_data._normalize_ticker("AAA_ZZ_EQ") == "AAA_ZZ_EQ"
+    assert market_data.detect_native_currency("GOOGL") is None
+    assert market_data.detect_native_currency("AAA_ZZ_EQ") is None
+    assert market_data.detect_native_currency("BRK.B_US_EQ") == "USD"
+    assert market_data.detect_native_currency("VOD.L") == "GBP"
+    assert market_data.detect_native_currency("ASMLA_EQ") == "EUR"
+    assert market_data.detect_native_currency("ASML_NL_ETF") == "EUR"
+
+
+def test_alpha_vantage_quote_uses_reported_unit_and_rejects_another_listing():
+    payload = {
+        "quote": {"Global Quote": {"01. symbol": "VOD.L", "05. price": "250.0"}},
+        "overview": {"Symbol": "VOD.L", "Currency": "GBX"},
+    }
+    company = _build_company_data_from_alpha_vantage("VOD.L", payload)
+    assert (company.current_price, company.currency) == (2.5, "GBP")
+    payload["quote"]["Global Quote"]["01. symbol"] = "VOD"
+    with pytest.raises(ValueError, match="symbol"):
+        _build_company_data_from_alpha_vantage("VOD.L", payload)
 
 
 def test_parse_alpha_vantage_quote():
@@ -1058,6 +1189,7 @@ def test_analyst_revision_candidate_fires_on_net_downgrades():
     }
     mock_ticker.fast_info = MagicMock()
     mock_ticker.fast_info.last_price = 100.0
+    mock_ticker.history_metadata = {"symbol": "NVDA", "currency": "USD"}
 
     with patch("yfinance.Ticker", return_value=mock_ticker):
         result = _fetch_analyst_consensus_sync("NVDA", previous_target=None)
@@ -1114,6 +1246,7 @@ def test_fetch_analyst_consensus_handles_missing_columns():
     mock_ticker.analyst_price_targets = {"mean": 95.0}
     mock_ticker.fast_info = MagicMock()
     mock_ticker.fast_info.last_price = 90.0
+    mock_ticker.history_metadata = {"symbol": "NVDA", "currency": "USD"}
 
     with patch("yfinance.Ticker", return_value=mock_ticker):
         result = _fetch_analyst_consensus_sync("NVDA", previous_target=None)

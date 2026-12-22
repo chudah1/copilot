@@ -20,6 +20,7 @@ from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.services.dashboard_coach import attach_dashboard_coach_advice_to_snapshot
+from app.services.valuation import previous_market_price
 
 logger = logging.getLogger(__name__)
 
@@ -100,13 +101,14 @@ async def _persist_snapshot(
         bucket=bucket,
         decision_source=decision_source,
         decided_at=now,
-        price_native=holding.current_price,
+        price_native=previous_market_price(holding),
         value_gbp=holding.current_value,
         currency=holding.currency,
         benchmark_ticker=_benchmark_for(holding.currency),
         next_test_at=await _next_test_at(db, holding.ticker, now=now),
         bet_text=bet_text,
         condition_snapshot={
+            "price_unit_verified": holding.price_unit_verified,
             "written_reason": thesis.why_own_it,
             "thesis_action": thesis_action,
             "watch_hints": interpretation.get("watch_hints"),

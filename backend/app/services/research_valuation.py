@@ -12,6 +12,7 @@ from app.config import settings
 from app.services.company_research import _facts, _pick, _source, build_company_research
 from app.services.market_data import _alpha_vantage_request, _cached_request, _CACHE_TTL_LONG
 from app.services.reasoning.simple_cache import TTLCache
+from app.services.trading212 import canonical_ticker
 
 SHARES_TAG = ("EntityCommonStockSharesOutstanding",)
 EQUITY_TAG = ("StockholdersEquity",)
@@ -64,7 +65,7 @@ def _raw_quote(payload: dict, cutoff: date, shares_date: date) -> dict | None:
 async def _daily_series(ticker: str, *, full: bool = False) -> dict | None:
     if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
         return None
-    symbol = ticker.upper().removesuffix("_US_EQ")
+    symbol = canonical_ticker(ticker)
     if full and (cached := _replay_prices.get(symbol)):
         return cached
     try:

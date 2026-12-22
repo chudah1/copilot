@@ -31,7 +31,7 @@ class ManualHoldingRequest(BaseModel):
     exchange: str | None = None
     quantity: float = Field(gt=0)
     average_cost_basis: float = Field(gt=0)
-    currency: str = "GBP"
+    currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3}$")
     sector: str | None = None
     geography: str | None = None
     asset_class: str = "stock"

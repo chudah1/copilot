@@ -54,7 +54,7 @@ export interface StressTestResult {
   blind_spots: string[];
   what_to_watch: string[];
   current_price: number | null;
-  currency: string;
+  currency: string | null;
   cached: boolean;
   source_notes: Array<{
     label: string;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,8 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.quote_units import major_units, normalize_currency, same_quote_unit
+from app.services.trading212 import canonical_ticker as _normalize_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -51,131 +54,68 @@ class _TTLCache:
 _cache = _TTLCache()
 
 
-# Trading 212 exchange code (trailing letter before _EQ) → Yahoo Finance suffix.
-# T212 format: {BASE}{EXCHANGE_CODE}_EQ  e.g. ASMLA_EQ = ASML on Amsterdam.
-# US stocks use _US_EQ (no exchange code suffix needed).
-_T212_EXCHANGE_SUFFIXES: dict[str, str] = {
-    "A": ".AS",   # Euronext Amsterdam
-    "L": ".L",    # London Stock Exchange
-    "P": ".PA",   # Euronext Paris
-    "X": ".DE",   # Xetra (Frankfurt)
-    "I": ".MI",   # Borsa Italiana (Milan)
-    "E": ".MC",   # Bolsa de Madrid
-    "S": ".ST",   # Nasdaq Stockholm
-    "C": ".CO",   # Nasdaq Copenhagen
-    "H": ".HE",   # Nasdaq Helsinki
-    "W": ".VI",   # Wiener Börse (Vienna)
-    "B": ".BR",   # Euronext Brussels
-    "Z": ".SW",   # SIX Swiss Exchange
-    "N": ".OL",   # Oslo Børs
-    "T": ".T",    # Tokyo Stock Exchange
-}
-
-# Trading 212 exchange code → native trading currency (ISO 4217).
-_T212_EXCHANGE_CURRENCIES: dict[str, str] = {
-    "A": "EUR",   # Euronext Amsterdam
-    "L": "GBP",   # London Stock Exchange
-    "P": "EUR",   # Euronext Paris
-    "X": "EUR",   # Xetra (Frankfurt)
-    "I": "EUR",   # Borsa Italiana (Milan)
-    "E": "EUR",   # Bolsa de Madrid
-    "S": "SEK",   # Nasdaq Stockholm
-    "C": "DKK",   # Nasdaq Copenhagen
-    "H": "EUR",   # Nasdaq Helsinki
-    "W": "EUR",   # Wiener Börse (Vienna)
-    "B": "EUR",   # Euronext Brussels
-    "Z": "CHF",   # SIX Swiss Exchange
-    "N": "NOK",   # Oslo Børs
-    "T": "JPY",   # Tokyo Stock Exchange
+_EXCHANGE_CURRENCIES = {
+    "L": "GBP", "AS": "EUR", "PA": "EUR", "DE": "EUR", "MI": "EUR",
+    "MC": "EUR", "LS": "EUR", "ST": "SEK", "CO": "DKK", "OL": "NOK",
+    "HE": "EUR", "VI": "EUR", "BR": "EUR", "SW": "CHF", "IR": "EUR",
+    "WA": "PLN", "PR": "CZK", "BD": "HUF", "SI": "SGD", "HK": "HKD",
+    "AX": "AUD", "TO": "CAD", "T": "JPY",
 }
 
 
-def _normalize_ticker(ticker: str) -> str:
-    """Convert a Trading 212 ticker to a Yahoo Finance / Alpha Vantage symbol.
-
-    T212 formats:
-        NVDA_US_EQ  → NVDA          (US equity, no exchange suffix needed)
-        ASMLA_EQ    → ASML.AS       (Amsterdam: trailing A maps to .AS)
-        ASMLa_EQ    → ASML.AS       (same, lowercase variant)
-        VODL_EQ     → VOD.L         (London)
-        UNKNOWN_EQ  → UNKNOWN       (unrecognised code — fetcher retries)
-    """
-    upper = ticker.upper()
-
-    # US equities: strip _US_EQ, base ticker is already clean.
-    if upper.endswith("_US_EQ"):
-        return upper[: -len("_US_EQ")]
-
-    # Non-US equities: last letter before _EQ is the T212 exchange code.
-    if upper.endswith("_EQ"):
-        base_with_code = upper[: -len("_EQ")]       # e.g. "ASMLA"
-        if len(base_with_code) >= 2:
-            base = base_with_code[:-1]               # e.g. "ASML"
-            code = base_with_code[-1]                # e.g. "A"
-            suffix = _T212_EXCHANGE_SUFFIXES.get(code)
-            if suffix:
-                return f"{base}{suffix}"             # e.g. "ASML.AS"
-            # Unknown exchange code — return base without suffix.
-            # _fetch_yfinance_company_data will retry with last char stripped.
-            return base_with_code
-
-    # Already a clean ticker (or an unseen format) — return as-is.
-    return ticker
+def _matches_symbol(requested: str, returned: str | None) -> bool:
+    return isinstance(returned, str) and _normalize_ticker(returned) == _normalize_ticker(requested)
 
 
-def _normalize_currency(code: str | None) -> str | None:
-    """Normalise a provider-reported currency code to ISO 4217.
-
-    yfinance reports London-listed instruments as "GBp" (pence). For currency
-    *labelling* we fold that to "GBP"; price-in-pence scaling is handled
-    elsewhere. Returns None for empty/unknown input so callers can fall back.
-    """
-    if not code:
-        return None
-    normalized = code.strip().upper()
-    return normalized or None
-
-
-def detect_native_currency(ticker: str) -> str:
-    """Best-effort ISO 4217 currency for a T212 ticker, inferred from its suffix.
-
-    This is a HEURISTIC fallback used only when the data provider's authoritative
-    currency (CompanyData.currency / Holding.currency) is unavailable. The T212
-    suffix cases are deterministic and reliable:
-        NVDA_US_EQ  → "USD"
-        ASMLA_EQ    → "EUR"  (Amsterdam)
-        VODL_EQ     → "GBP"  (London)
-        NOVOL_EQ    → "NOK"  (Oslo)
-    A bare/clean ticker (e.g. "ASML" typed into research) carries NO exchange
-    information, so we cannot know its currency here — prefer the provider value
-    upstream. The final "GBP" return is a last-resort guess for manual LSE
-    holdings and will be wrong for clean US tickers; do not rely on it when a
-    provider currency is available.
-    """
-    upper = ticker.upper()
-    if upper.endswith("_US_EQ"):
+def detect_native_currency(ticker: str) -> str | None:
+    """Exchange hints only. The reported trading currency always takes priority."""
+    raw = ticker.strip().upper()
+    symbol = _normalize_ticker(raw)
+    if raw.endswith(("_US_EQ", "_US_ETF")) and symbol != raw:
         return "USD"
-    if upper.endswith("_EQ"):
-        base_with_code = upper[:-3]          # strip "_EQ"
-        if len(base_with_code) >= 2:
-            code = base_with_code[-1]
-            return _T212_EXCHANGE_CURRENCIES.get(code, "USD")
-    return "GBP"
+    return _EXCHANGE_CURRENCIES.get(symbol.rpartition(".")[2]) if "." in symbol else None
 
 
 _CACHE_TTL_PRICE = 60  # live price — refresh every minute
 
 
-def _yfinance_fast_price_sync(ticker: str) -> float | None:
-    """Blocking call — fetch current price via fast_info (lightweight, no heavy info call)."""
+@dataclass(frozen=True)
+class LiveQuote:
+    price: float
+    currency: str
+
+
+def _quote_price(value: Any, raw_currency: str | None) -> float | None:
+    price = _to_float(value)
+    if price is None or not math.isfinite(price) or price <= 0 or not normalize_currency(raw_currency):
+        return None
+    return major_units(price, raw_currency)
+
+
+def _history_unit(listing: Any, ticker: str) -> str | None:
+    """Read the quote unit and symbol from Yahoo's chart, not the requested ticker."""
+    metadata = getattr(listing, "history_metadata", None) or {}
+    if not _matches_symbol(ticker, metadata.get("symbol")):
+        return None
+    unit = metadata.get("currency")
+    if not normalize_currency(unit):
+        return None
+    # Reuse this verification for a profile, but always check the actual
+    # metadata of each new price series before accepting its numbers.
+    _cache.set(f"chart_unit:{ticker}", unit, _CACHE_TTL_SHORT)
+    return unit
+
+
+def _yfinance_fast_quote_sync(ticker: str) -> LiveQuote | None:
+    """FastInfo and chart metadata come from the same price history on this Ticker."""
     import yfinance as yf
 
-    t = yf.Ticker(ticker)
-    try:
-        price = t.fast_info.last_price
-        return float(price) if price else None
-    except Exception:
-        return None
+    listing = yf.Ticker(ticker)
+    raw_price = listing.fast_info.last_price
+    raw_currency = _history_unit(listing, ticker)
+    price = _quote_price(raw_price, raw_currency)
+    currency = normalize_currency(raw_currency)
+    return LiveQuote(price, currency) if price is not None and currency else None
 
 
 def _yfinance_close_on_sync(ticker: str, when: datetime) -> float | None:
@@ -183,42 +123,54 @@ def _yfinance_close_on_sync(ticker: str, when: datetime) -> float | None:
     import yfinance as yf
 
     try:
-        hist = yf.Ticker(ticker).history(
+        listing = yf.Ticker(ticker)
+        hist = listing.history(
             start=(when - timedelta(days=7)).date(),
             end=(when + timedelta(days=1)).date(),
         )
         if hist is None or hist.empty:
             return None
         closes = hist["Close"].dropna()
-        return float(closes.iloc[-1]) if not closes.empty else None
+        return _quote_price(closes.iloc[-1], _history_unit(listing, ticker)) if not closes.empty else None
     except Exception:
         return None
 
 
-def _yfinance_daily_closes_sync(ticker: str, start: datetime) -> list[tuple[str, float]]:
+def _yfinance_daily_closes_sync(
+    ticker: str, start: datetime, expected_currency: str | None = None,
+) -> list[tuple[str, float]]:
     """Blocking call — daily closing prices from `start` to now via history."""
     import yfinance as yf
 
     try:
-        hist = yf.Ticker(ticker).history(start=start.date())
+        listing = yf.Ticker(ticker)
+        hist = listing.history(start=start.date())
         if hist is None or hist.empty:
             return []
-        closes = hist["Close"].dropna()
-        return [(index.date().isoformat(), float(value)) for index, value in closes.items()]
+        raw_currency = _history_unit(listing, ticker)
+        if expected_currency and normalize_currency(raw_currency) != normalize_currency(expected_currency):
+            return []
+        return [
+            (index.date().isoformat(), price)
+            for index, value in hist["Close"].dropna().items()
+            if (price := _quote_price(value, raw_currency)) is not None
+        ]
     except Exception:
         return []
 
 
-async def fetch_daily_closes(ticker: str, start: datetime) -> list[tuple[str, float]]:
+async def fetch_daily_closes(
+    ticker: str, start: datetime, *, expected_currency: str | None = None,
+) -> list[tuple[str, float]]:
     """Daily closes since `start` (native trading currency). Cached a few hours —
     daily bars only gain one point per trading day."""
     normalized = _normalize_ticker(ticker)
-    cache_key = f"daily_closes_{normalized}_{start.date().isoformat()}"
+    cache_key = f"daily_closes_{normalized}_{start.date().isoformat()}_{expected_currency}"
     cached = _cache.get(cache_key)
     if cached is not None:
         return cached
     try:
-        closes = await asyncio.to_thread(_yfinance_daily_closes_sync, normalized, start)
+        closes = await asyncio.to_thread(_yfinance_daily_closes_sync, normalized, start, expected_currency)
     except Exception:
         logger.warning("daily closes fetch failed for %s", normalized, exc_info=True)
         return []
@@ -246,27 +198,29 @@ async def fetch_price_on(ticker: str, when: datetime) -> float | None:
     return price
 
 
-async def fetch_live_price(ticker: str) -> float | None:
-    """Return the latest market price for a ticker, cached for 60 seconds.
-
-    Normalises the T212 ticker format first.  Returns None if yfinance cannot
-    find the symbol — callers should fall back to the stored DB price.
-    """
+async def fetch_live_quote(ticker: str) -> LiveQuote | None:
+    """Cache the price and its trading currency together for 60 seconds."""
     normalized = _normalize_ticker(ticker)
-    cache_key = f"live_price_{normalized}"
+    cache_key = f"live_quote_{normalized}"
     cached = _cache.get(cache_key)
     if cached is not None:
         return cached
 
     try:
-        price = await asyncio.to_thread(_yfinance_fast_price_sync, normalized)
+        quote = await asyncio.to_thread(_yfinance_fast_quote_sync, normalized)
     except Exception:
         logger.warning("live price fetch failed for %s", normalized, exc_info=True)
         return None
 
-    if price and price > 0:
-        _cache.set(cache_key, price, _CACHE_TTL_PRICE)
-    return price
+    if quote is not None:
+        _cache.set(cache_key, quote, _CACHE_TTL_PRICE)
+    return quote
+
+
+async def fetch_live_price(ticker: str) -> float | None:
+    """Price-only view for comparisons, in major units of the native currency."""
+    quote = await fetch_live_quote(ticker)
+    return quote.price if quote else None
 
 
 def _yfinance_fx_sync(pair: str) -> float | None:
@@ -288,37 +242,8 @@ async def _fetch_fx_rate_direct(from_ccy: str, to_ccy: str) -> float | None:
         return None
 
 
-async def get_fx_rate(from_ccy: str, to_ccy: str) -> float:
-    """Return the exchange rate from_ccy → to_ccy, cached for 4 hours.
-
-    Falls back to 1.0 (no conversion) if the rate cannot be fetched, with a
-    warning logged so the issue is visible without crashing the sync.
-    """
-    if from_ccy == to_ccy:
-        return 1.0
-    cache_key = f"fx_{from_ccy}_{to_ccy}"
-    cached = _cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    rate = await get_fx_rate_optional(from_ccy, to_ccy)
-
-    if rate is None or rate <= 0:
-        logger.warning("FX rate unavailable for %s→%s, using 1.0 fallback", from_ccy, to_ccy)
-        rate = 1.0
-
-    _cache.set(cache_key, rate, _CACHE_TTL_SHORT)
-    return rate
-
-
 async def get_fx_rate_optional(from_ccy: str, to_ccy: str) -> float | None:
-    """Return a yfinance FX rate without inventing a 1:1 fallback.
-
-    The legacy valuation path deliberately remains tolerant via ``get_fx_rate``.
-    Customer-selected display currency uses this stricter function so a provider
-    outage can be surfaced honestly instead of showing incorrectly converted
-    money.
-    """
+    """Yahoo fallback for pairs not covered by the ECB. Cache successful rates only."""
     from_ccy = from_ccy.strip().upper()
     to_ccy = to_ccy.strip().upper()
     if from_ccy == to_ccy:
@@ -330,13 +255,13 @@ async def get_fx_rate_optional(from_ccy: str, to_ccy: str) -> float | None:
         return cached
 
     rate = await _fetch_fx_rate_direct(from_ccy, to_ccy)
-    if rate is None or rate <= 0:
+    if rate is None or not math.isfinite(rate) or rate <= 0:
         # Try inverse and reciprocate
         inverse = await _fetch_fx_rate_direct(to_ccy, from_ccy)
-        if inverse and inverse > 0:
+        if inverse and math.isfinite(inverse) and inverse > 0:
             rate = 1.0 / inverse
 
-    if rate is None or rate <= 0:
+    if rate is None or not math.isfinite(rate) or rate <= 0:
         return None
 
     _cache.set(cache_key, rate, _CACHE_TTL_SHORT)
@@ -1227,13 +1152,17 @@ def _fetch_analyst_consensus_sync(
     import yfinance as yf
 
     try:
+        ticker = _normalize_ticker(ticker)
         t = yf.Ticker(ticker)
         recs = getattr(t, "recommendations", None)
         targets = getattr(t, "analyst_price_targets", None) or {}
 
-        mean_target = targets.get("mean")
         current_price_raw = getattr(t.fast_info, "last_price", None)
-        current_price = float(current_price_raw) if current_price_raw else None
+        raw_currency = _history_unit(t, ticker)
+        if not normalize_currency(raw_currency):
+            return None
+        mean_target = _quote_price(targets.get("mean"), raw_currency)
+        current_price = _quote_price(current_price_raw, raw_currency)
 
         def _col_sum(df: Any, col: str) -> int:
             return int(df[col].sum()) if col in df.columns else 0
@@ -1252,8 +1181,9 @@ def _fetch_analyst_consensus_sync(
 
         return {
             "net_changes_30d": net_changes,
-            "mean_target": float(mean_target) if mean_target is not None else None,
+            "mean_target": mean_target,
             "current_price": current_price,
+            "currency": normalize_currency(raw_currency),
             "previous_target": previous_target,
         }
     except Exception:
@@ -1300,7 +1230,9 @@ def _build_analyst_revision_candidate(
     target_note = ""
     if mean_target is not None and current_price is not None:
         pct = ((mean_target - current_price) / current_price) * 100
-        target_note = f" Consensus target ${mean_target:.0f} ({pct:+.0f}% vs current)."
+        unit = consensus.get("currency")
+        amount = f"{unit} {mean_target:.2f}" if unit else f"{mean_target:.2f}"
+        target_note = f" Consensus target {amount} ({pct:+.0f}% vs current)."
 
     evidence: dict[str, Any] = {
         "net_changes_30d": net,
@@ -1455,8 +1387,20 @@ def _yfinance_info_sync(ticker: str) -> dict[str, Any]:
     """Blocking call — run via asyncio.to_thread."""
     import yfinance as yf
 
-    t = yf.Ticker(ticker)
-    return dict(t.info)
+    listing = yf.Ticker(ticker)
+    info = dict(listing.info or {})
+    # yfinance may echo the requested symbol in info. Independently verify
+    # the chart symbol before attaching a company or price to this holding.
+    if not info or not _matches_symbol(ticker, info.get("symbol")):
+        return {}
+    unit = _cache.get(f"chart_unit:{ticker}") or _history_unit(listing, ticker)
+    if not unit or (info.get("currency") and normalize_currency(unit) != normalize_currency(info["currency"])):
+        return {}
+    if not same_quote_unit(unit, info.get("currency")):
+        # Profile can still describe the issuer, but the quote is ambiguous.
+        info.pop("currentPrice", None)
+        info.pop("regularMarketPrice", None)
+    return info
 
 
 def _yfinance_news_sync(ticker: str) -> list[dict[str, Any]]:
@@ -1489,7 +1433,7 @@ def _yfinance_earnings_dates_sync(ticker: str) -> list[dict[str, Any]]:
 
 async def company_description(ticker: str) -> str | None:
     """Optional, current-only business context for a matched SEC issuer."""
-    symbol = ticker.removesuffix("_US_EQ").replace(".", "-")
+    symbol = _normalize_ticker(ticker)
     key = f"business:{symbol}"
     cached = _cache.get(key)
     if cached is not None:
@@ -1512,10 +1456,12 @@ async def _fetch_yfinance_overview(ticker: str) -> dict[str, str] | None:
         logger.warning("yfinance overview failed for %s", ticker, exc_info=True)
         return None
 
+    if not _matches_symbol(ticker, info.get("symbol")):
+        return None
     name = info.get("shortName") or info.get("longName") or ticker
     sector = info.get("sector") or "Unknown"
     country = info.get("country") or "Unknown"
-    currency = _normalize_currency(info.get("currency")) or ""
+    currency = normalize_currency(info.get("currency")) or ""
     return {"name": name, "sector": sector, "country": country, "currency": currency}
 
 
@@ -1548,7 +1494,7 @@ def _parse_yfinance_news(raw_news: list[dict[str, Any]], ticker: str) -> list[Ne
     return items
 
 
-async def _fetch_yfinance_company_data(ticker: str, _retried: bool = False) -> CompanyData | None:
+async def _fetch_yfinance_company_data(ticker: str) -> CompanyData | None:
     try:
         info, raw_news, earnings_rows = await asyncio.gather(
             asyncio.to_thread(_yfinance_info_sync, ticker),
@@ -1559,13 +1505,9 @@ async def _fetch_yfinance_company_data(ticker: str, _retried: bool = False) -> C
         logger.warning("yfinance fetch failed for %s", ticker, exc_info=True)
         return None
 
-    # yfinance returns an empty dict for unknown symbols. T212 non-US tickers
-    # often have a single trailing disambiguation letter (e.g. ASMLA → ASML).
-    # Retry once with the last character stripped before giving up.
-    if not info and not _retried and len(ticker) > 2:
-        fallback = ticker[:-1]
-        logger.info("yfinance returned no data for %s, retrying as %s", ticker, fallback)
-        return await _fetch_yfinance_company_data(fallback, _retried=True)
+    # Truncating an unrecognised symbol can silently change the security (GOOGL → GOOG).
+    if not _matches_symbol(ticker, info.get("symbol")):
+        return None
 
     name = info.get("shortName") or info.get("longName") or ticker
     sector = info.get("sector") or "Unknown"
@@ -1605,7 +1547,7 @@ async def _fetch_yfinance_company_data(ticker: str, _retried: bool = False) -> C
         sector=sector,
         industry=industry,
         country=country,
-        current_price=_to_float(current_price),
+        current_price=_quote_price(current_price, info.get("currency")),
         market_cap=_to_float(market_cap),
         pe_ratio=_to_float(pe_ratio),
         revenue_growth_yoy=_to_float(revenue_growth_yoy),
@@ -1622,7 +1564,7 @@ async def _fetch_yfinance_company_data(ticker: str, _retried: bool = False) -> C
         earnings_calls=[],
         insider_transactions=[],  # yfinance doesn't provide insider data
         provider_payload={"provider": "yfinance", "info": info},
-        currency=_normalize_currency(info.get("currency")),
+        currency=normalize_currency(info.get("currency")),
     )
 
 
@@ -1640,14 +1582,14 @@ async def fetch_company_overview(ticker: str) -> dict[str, str] | None:
     try:
         async with httpx.AsyncClient() as client:
             payload = await _cached_request(client, "OVERVIEW", _CACHE_TTL_LONG, symbol=ticker)
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or not _matches_symbol(ticker, payload.get("Symbol")):
             return None
         overview = _parse_alpha_vantage_overview(payload)
         return {
             "name": overview["name"] or ticker,
             "sector": overview["sector"] or "Unknown",
             "country": overview.get("country") or payload.get("Country") or "Unknown",
-            "currency": _normalize_currency(overview.get("currency")) or "",
+            "currency": normalize_currency(overview.get("currency")) or "",
         }
     except Exception:
         return None
@@ -1953,6 +1895,7 @@ def _normalize_transcript_fetch_result(
 
 def _merge_company_data(base: CompanyData, enrichment: CompanyData) -> CompanyData:
     """Preserve richer AV qualitative/transcript evidence on top of a yfinance baseline."""
+    quote = base if base.current_price is not None else enrichment
     news_items = enrichment.news_items or base.news_items
     recent_news = enrichment.recent_news or base.recent_news
     provider_payload = dict(base.provider_payload or {})
@@ -1968,7 +1911,7 @@ def _merge_company_data(base: CompanyData, enrichment: CompanyData) -> CompanyDa
         name=base.name or enrichment.name,
         sector=base.sector if base.sector != "Unknown" else enrichment.sector,
         industry=base.industry if base.industry != "Unknown" else enrichment.industry,
-        current_price=base.current_price if base.current_price is not None else enrichment.current_price,
+        current_price=quote.current_price,
         market_cap=base.market_cap if base.market_cap is not None else enrichment.market_cap,
         pe_ratio=base.pe_ratio if base.pe_ratio is not None else enrichment.pe_ratio,
         revenue_growth_yoy=base.revenue_growth_yoy if base.revenue_growth_yoy is not None else enrichment.revenue_growth_yoy,
@@ -1990,7 +1933,7 @@ def _merge_company_data(base: CompanyData, enrichment: CompanyData) -> CompanyDa
         earnings_calls=enrichment.earnings_calls or base.earnings_calls,
         insider_transactions=enrichment.insider_transactions or base.insider_transactions,
         country=base.country if base.country != "Unknown" else enrichment.country,
-        currency=base.currency or enrichment.currency,
+        currency=quote.currency if quote.current_price is not None else base.currency or enrichment.currency,
     )
 
 
@@ -2024,7 +1967,16 @@ def _build_company_data_from_alpha_vantage(ticker: str, provider_payload: dict[s
         transcript_payloads = [provider_payload.get("earnings_call_transcript")]
     insiders_payload = provider_payload.get("insider_transactions", {"data": []})
 
+    # GLOBAL_QUOTE doesn't include the quote unit. Only combine it with a
+    # currency from the same listing, never a different overview's currency.
+    quote = quote_payload.get("Global Quote", quote_payload) if isinstance(quote_payload, dict) else {}
+    quote_symbol = quote.get("01. symbol") or quote.get("symbol")
+    overview_symbol = overview_payload.get("Symbol") if isinstance(overview_payload, dict) else None
+    earnings_symbol = earnings_payload.get("symbol") if isinstance(earnings_payload, dict) else None
+    if any(key and not _matches_symbol(ticker, key) for key in (quote_symbol, overview_symbol, earnings_symbol)):
+        raise ValueError(f"Alpha Vantage returned a different symbol for {ticker}")
     overview = _parse_alpha_vantage_overview(overview_payload if isinstance(overview_payload, dict) else {})
+    price = _parse_alpha_vantage_quote(quote) if quote_symbol and overview_symbol else None
     earnings = _parse_alpha_vantage_earnings(earnings_payload if isinstance(earnings_payload, dict) else {})
     upcoming_earnings_date = _parse_alpha_vantage_earnings_calendar(
         earnings_calendar_payload if isinstance(earnings_calendar_payload, str) else "",
@@ -2056,7 +2008,7 @@ def _build_company_data_from_alpha_vantage(ticker: str, provider_payload: dict[s
         sector=overview["sector"] or "Unknown",
         industry=overview["industry"] or "Unknown",
         country=overview["country"] or "Unknown",
-        current_price=_parse_alpha_vantage_quote(quote_payload if isinstance(quote_payload, dict) else {}),
+        current_price=_quote_price(price, overview["currency"]),
         market_cap=overview["market_cap"],
         pe_ratio=overview["pe_ratio"],
         revenue_growth_yoy=overview["revenue_growth_yoy"],
@@ -2073,5 +2025,5 @@ def _build_company_data_from_alpha_vantage(ticker: str, provider_payload: dict[s
         earnings_calls=current_transcripts,
         insider_transactions=insider_transactions,
         provider_payload=provider_payload,
-        currency=_normalize_currency(overview["currency"]),
+        currency=normalize_currency(overview["currency"]),
     )

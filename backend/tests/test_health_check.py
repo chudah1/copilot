@@ -124,6 +124,32 @@ async def test_health_check_detects_breached_watch_hint(mock_classify, mock_fetc
     assert breached[0].metric == "revenue_growth_yoy"
 
 
+@patch("app.services.health_check.fetch_company_data")
+@patch("app.services.health_check.classify_event")
+async def test_legacy_pence_quote_needs_a_verified_baseline(mock_classify, mock_fetch):
+    from app.services.valuation import apply_market_price
+
+    data = _make_company_data("VOD.L", price=2.5)
+    data.currency = "GBP"
+    mock_fetch.return_value = data
+    mock_classify.return_value = SimpleNamespace(severity="warning", analysis="Price move.")
+    holding = Holding(ticker="VOD.L", quantity=2, currency="GBP", current_price=250)
+    thesis = Thesis(interpretation={"watch_hints": [{"kind": "price_move_pct", "threshold": 10.0}]})
+
+    result = await run_health_check(thesis, holding)
+    assert result.current_price == 2.5
+    assert not any(c.event_type == "price_move" for c in result.candidates)
+    assert await apply_market_price(holding, native_price=2.5, native_currency="GBP")
+    data.current_price = 3
+    result = await run_health_check(thesis, holding)
+    assert any(c.event_type == "price_move" for c in result.candidates)
+    data.currency = "USD"
+    result = await run_health_check(thesis, holding)
+    assert result.current_price is None
+    assert data.current_price == 3  # shared provider data was not mutated
+    assert not any(c.event_type == "price_move" for c in result.candidates)
+
+
 @pytest.mark.asyncio
 @patch("app.services.health_check.fetch_company_data")
 @patch("app.services.health_check.classify_event")

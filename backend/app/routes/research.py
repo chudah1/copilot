@@ -25,6 +25,7 @@ from app.limiter import limiter
 from app.schemas.thesis import StressTestRequest, StressTestResponse
 from app.services.stress_test import run_stress_test
 from app.services.market_data import company_description, fetch_company_data, detect_native_currency
+from app.services.trading212 import canonical_ticker
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ async def company_profile(request: Request, ticker: str):
 def _single_listing(profile: dict | None, symbol: str) -> bool:
     return bool(
         profile
-        and profile.get("listed_symbols") == [symbol.removesuffix("_US_EQ").replace(".", "-")]
+        and profile.get("listed_symbols") == [canonical_ticker(symbol)]
         and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
     )
 
@@ -270,7 +271,7 @@ async def stress_test(request: Request, body: StressTestRequest):
         risk_groups=result.risk_groups,
         blind_spots=result.blind_spots,
         what_to_watch=result.what_to_watch,
-        current_price=result.current_price,
+        current_price=result.current_price if currency else None,
         currency=currency,
         cached=result.cached,
         source_notes=result.source_notes,

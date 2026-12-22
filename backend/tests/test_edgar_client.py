@@ -131,6 +131,50 @@ async def test_company_facts_coalesce_same_issuer_and_cache_by_cik():
     request.assert_awaited_once_with("https://data.sec.gov/api/xbrl/companyfacts/CIK0001652044.json")
 
 
+@pytest.mark.parametrize("ticker", ["BRK.B", "brk.b_us_eq", "BRK-B"])
+async def test_share_class_resolves_consistently_for_monitoring_and_research(ticker):
+    submissions = {"tickers": ["BRK-A", "BRK-B"], "exchanges": ["Other", "NYSE"]}
+    facts = {"facts": {}}
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", AsyncMock(return_value={"BRK-B": "1067983"})),
+        patch.object(edgar, "_request_json", AsyncMock(return_value=facts)),
+        patch.object(edgar, "_get_submissions", AsyncMock(return_value=submissions)),
+    ):
+        assert await edgar.get_cik_for_ticker(ticker) == "1067983"
+        assert await edgar.get_company_facts(ticker) == ("1067983", facts)
+        assert (await edgar.get_company_profile(ticker))["exchange"] == "NYSE"
+
+
+@pytest.mark.parametrize("ticker", ["TEST.L", "TEST_UK_EQ", "TESTL_EQ", "TEST_ZZ_EQ"])
+async def test_exchange_suffix_cannot_match_a_different_sec_security(ticker):
+    mapping = {"TEST": "1", "TEST-L": "2", "TESTL": "3"}
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", AsyncMock(return_value=mapping)),
+        patch.object(edgar, "_request_json", AsyncMock()) as request,
+        patch.object(edgar, "_get_submissions", AsyncMock()) as submissions,
+    ):
+        assert await edgar.get_cik_for_ticker(ticker) is None
+        assert await edgar.get_company_facts(ticker) is None
+        assert await edgar.get_company_profile(ticker) is None
+    request.assert_not_awaited()
+    submissions.assert_not_awaited()
+
+
+async def test_exact_sec_symbol_wins_before_alias_lookup():
+    mapping = {"BRK.B": "1", "BRK-B": "2"}
+    with patch.object(edgar, "_load_ticker_cik_map", AsyncMock(return_value=mapping)):
+        assert await edgar.get_cik_for_ticker(" brk.b ") == "1"
+
+
+async def test_monitoring_lookup_is_optional_but_research_exposes_outages():
+    with patch.object(edgar, "_load_ticker_cik_map", AsyncMock(side_effect=RuntimeError("offline"))):
+        assert await edgar.get_cik_for_ticker("AAPL") is None
+        with pytest.raises(RuntimeError, match="offline"):
+            await edgar.get_company_facts("AAPL")
+        with pytest.raises(RuntimeError, match="offline"):
+            await edgar.get_company_profile("AAPL")
+
+
 async def test_company_facts_failed_fetch_can_retry():
     lookup = AsyncMock(return_value={"NVDA": "1045810"})
     request = AsyncMock(side_effect=[RuntimeError("offline"), {"facts": {}}])

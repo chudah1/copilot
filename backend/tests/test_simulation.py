@@ -136,6 +136,19 @@ async def test_simulate_endpoint(client, auth_headers, test_user, db: AsyncSessi
     assert len(data["warnings"]) >= 0
 
 
+async def test_simulate_matches_original_broker_ticker_and_values_added_shares_at_input_price(
+    client, auth_headers, test_user, db,
+):
+    db.add(Holding(user_id=test_user.id, ticker="VODL_EQ", name="Vodafone", sector="Telecom",
+                   quantity=2, average_cost_basis=1, currency="GBP", current_value=5))
+    await db.commit()
+    response = await client.post("/api/portfolio/simulate", headers=auth_headers,
+                                 json={"ticker": "VOD.L", "quantity": 2, "price_per_share": 2.5})
+    assert response.status_code == 200
+    after = response.json()["after"]
+    assert (after["holdings_count"], after["total_cost"], after["total_value"]) == (1, 7, 10)
+
+
 @pytest.mark.asyncio
 async def test_simulate_endpoint_converts_native_input_and_display_output(
     client,

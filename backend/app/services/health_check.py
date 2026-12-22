@@ -6,6 +6,7 @@ from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.services.ai_monitor import classify_event
 from app.services.market_data import CompanyData, fetch_company_data
+from app.services.valuation import data_for_holding, previous_market_price
 from app.services.monitoring import (
     RuleCheckResult,
     check_metric_watch_hints,
@@ -125,10 +126,11 @@ async def run_health_check(
     if company_data is None:
         return HealthCheckResult(ticker=holding.ticker)
 
+    company_data = data_for_holding(company_data, holding)
     raw_candidates = generate_monitoring_candidates(
         thesis.interpretation,
         company_data,
-        holding.current_price,
+        previous_market_price(holding),
         signal_labels_by_id=signal_labels_by_id,
     )
 

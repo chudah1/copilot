@@ -25,7 +25,7 @@ from app.services.market_data import (
     fetch_company_data,
     transcript_fetch_diagnostics,
 )
-from app.services.valuation import apply_market_price, compute_pnl, to_account_value
+from app.services.valuation import apply_market_price, compute_pnl, data_for_holding, previous_market_price, to_account_value
 from app.services.monitoring import check_metric_watch_hints, generate_monitoring_candidates
 from app.services.noise_filter import (
     apply_priority_suppression,
@@ -262,7 +262,7 @@ async def run_check_now(
         sector=holding.sector,
         quantity=float(holding.quantity),
         average_cost_basis=float(holding.average_cost_basis),
-        current_price=float(holding.current_price) if holding.current_price is not None else None,
+        current_price=previous_market_price(holding),
         current_value=float(holding.current_value) if holding.current_value is not None else None,
         currency=holding.currency,
     )
@@ -350,6 +350,7 @@ async def run_check_now(
         return CheckNowResult(status="no_data")
 
     # Generate monitoring candidates
+    company_data = data_for_holding(company_data, holding_snapshot)
     previous_price = holding_snapshot.current_price
     candidates = generate_monitoring_candidates(
         thesis_snapshot.interpretation,
@@ -1083,7 +1084,8 @@ async def _run_historical_audit_with_session(
             await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
             return
 
-        previous_price = float(holding.current_price) if holding.current_price is not None else None
+        company_data = data_for_holding(company_data, holding)
+        previous_price = previous_market_price(holding)
         candidates = generate_monitoring_candidates(
             thesis.interpretation,
             company_data,

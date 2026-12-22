@@ -35,7 +35,7 @@ const TAB_DETAILS = {
   },
   broker: {
     formTitle: "Connect Trading 212",
-    formBody: "Import holdings from your account. This won’t replace positions you’ve already added.",
+    formBody: "Trading 212 updates share counts and costs for matching positions. Your notes and reasons stay in place.",
   },
 };
 
@@ -307,6 +307,9 @@ function ConnectPageInner() {
           />
         </Field>
       </div>
+      {ticker.toUpperCase().endsWith(".L") && (
+        <p className="text-xs text-muted-foreground">If the price is in pence, enter pounds. For 250p, enter 2.50.</p>
+      )}
       {manualError && <p className="font-sans text-sm text-destructive" role="alert">{manualError}</p>}
       <Button type="submit" loading={manualLoading} disabled={(!isResearchFlow && !ticker) || !quantity || !avgCost}>
         <span className="ui-label">
@@ -365,7 +368,7 @@ function ConnectPageInner() {
                       {activeTab.formBody}
                     </p>
                   </div>
-                  <Field id="csvFile" label="CSV file" note="Trading 212 transaction export or a file with columns: ticker, name, quantity, average_cost_basis.">
+                  <Field id="csvFile" label="CSV file" note="Use a Trading 212 export or these columns: ticker, name, quantity, average_cost_basis. You can add currency and ISIN. Use GBP for pounds or GBX for pence.">
                     <input
                       id="csvFile"
                       type="file"
@@ -415,7 +418,7 @@ function ConnectPageInner() {
                     />
                   </Field>
                   <Note>
-                    Generate credentials in Trading 212 Settings → API. When generating, leave the IP restriction off.
+                    In Trading 212, go to Settings → API. Give penKeep read access to your account summary and positions. It doesn’t need permission to place orders.
                   </Note>
                   {brokerError && <p className="font-sans text-sm text-destructive" role="alert">{brokerError}</p>}
                   <Button type="submit" loading={brokerLoading}>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree
@@ -62,6 +63,8 @@ SUPPORTED_PORTFOLIO_CURRENCIES = frozenset(
 )
 
 _ECB_REFRESH_AFTER = timedelta(hours=12)
+# Allow long holiday weekends, but don't keep serving an old table indefinitely.
+_ECB_MAX_AGE = timedelta(days=7)
 _ECB_REQUEST_TIMEOUT_SECONDS = 8.0
 
 
@@ -95,6 +98,7 @@ class _ECBCache:
 
 
 _ecb_cache: _ECBCache | None = None
+_ecb_retry_after: datetime | None = None
 _ecb_lock = asyncio.Lock()
 
 
@@ -122,7 +126,7 @@ def _parse_ecb_rates(xml_text: str) -> tuple[dict[str, float], datetime]:
                 rate = float(raw_rate)
             except (TypeError, ValueError):
                 continue
-            if rate > 0:
+            if math.isfinite(rate) and rate > 0:
                 rates[currency.upper()] = rate
 
         raw_date = node.attrib.get("time")
@@ -132,10 +136,10 @@ def _parse_ecb_rates(xml_text: str) -> tuple[dict[str, float], datetime]:
             except ValueError:
                 pass
 
-    if len(rates) == 1:
-        raise ValueError("ECB response did not contain exchange rates")
+    if len(rates) == 1 or rate_date is None:
+        raise ValueError("ECB response did not contain dated exchange rates")
 
-    return rates, rate_date or datetime.now(timezone.utc)
+    return rates, rate_date
 
 
 async def _fetch_ecb_rates() -> _ECBCache:
@@ -154,7 +158,7 @@ async def _fetch_ecb_rates() -> _ECBCache:
 
 
 async def _get_ecb_rates() -> _ECBCache | None:
-    global _ecb_cache
+    global _ecb_cache, _ecb_retry_after
 
     now = datetime.now(timezone.utc)
     if _ecb_cache and now - _ecb_cache.fetched_at < _ECB_REFRESH_AFTER:
@@ -162,11 +166,16 @@ async def _get_ecb_rates() -> _ECBCache | None:
 
     async with _ecb_lock:
         now = datetime.now(timezone.utc)
+        if _ecb_retry_after and now < _ecb_retry_after:
+            return _ecb_cache
         if _ecb_cache and now - _ecb_cache.fetched_at < _ECB_REFRESH_AFTER:
             return _ecb_cache
         try:
             _ecb_cache = await _fetch_ecb_rates()
+            _ecb_retry_after = None
         except Exception:
+            # One timeout per outage window, not one per stock in a portfolio.
+            _ecb_retry_after = datetime.now(timezone.utc) + timedelta(minutes=1)
             logger.warning("ECB FX lookup failed; trying the last-known rate or yfinance", exc_info=True)
         return _ecb_cache
 
@@ -179,7 +188,7 @@ async def get_fx_quote(from_currency: str, to_currency: str) -> FXQuote | None:
         return FXQuote(rate=1.0, source="identity", as_of=now)
 
     ecb = await _get_ecb_rates()
-    if ecb:
+    if ecb and timedelta(0) <= now - ecb.as_of <= _ECB_MAX_AGE:
         from_rate = ecb.rates_per_eur.get(from_currency)
         to_rate = ecb.rates_per_eur.get(to_currency)
         if from_rate and to_rate:
@@ -190,9 +199,15 @@ async def get_fx_quote(from_currency: str, to_currency: str) -> FXQuote | None:
             )
 
     fallback = await get_fx_rate_optional(from_currency, to_currency)
-    if fallback and fallback > 0:
+    if fallback and math.isfinite(fallback) and fallback > 0:
         return FXQuote(rate=fallback, source="yfinance", as_of=now)
     return None
+
+
+async def get_fx_rate(from_currency: str, to_currency: str) -> float | None:
+    """Use the same reference rate for valuation and display."""
+    quote = await get_fx_quote(from_currency, to_currency)
+    return quote.rate if quote else None
 
 
 async def get_display_currency_context(user: User) -> DisplayCurrencyContext:

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { getErrorMessage } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
@@ -41,8 +42,8 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
       setQuantity("");
       setAvgCost("");
       onAdd();
-    } catch {
-      setError("Failed to add holding.");
+    } catch (error) {
+      setError(getErrorMessage(error, "Couldn’t add this holding. Try again."));
     } finally {
       setLoading(false);
     }
@@ -96,7 +97,7 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
           <Input
             type="number"
             aria-label="Average cost"
-            step="0.01"
+            step="any"
             min="0.000001"
             placeholder="0.00"
             value={avgCost}
@@ -134,7 +135,10 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
           </p>
         )}
 
-        {error && <p className="font-sans text-xs text-red-600">{error}</p>}
+        {ticker.toUpperCase().endsWith(".L") && (
+          <p className="text-xs text-muted-foreground">If the price is in pence, enter pounds. For 250p, enter 2.50.</p>
+        )}
+        {error && <p role="alert" className="font-sans text-xs text-red-600">{error}</p>}
       </div>
     </form>
   );

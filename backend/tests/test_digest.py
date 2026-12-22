@@ -184,7 +184,12 @@ async def test_digest_builder_records_missing_and_stale_theses(db, job_session_f
     assert send_mock.await_args.kwargs["subject"] == digest.content["subject_line"]
 
 
-async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db, test_user, job_session_factory):
+async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db, test_user, job_session_factory, monkeypatch):
+    # Match the currency in StubCompanyData below so this really is a price move.
+    monkeypatch.setattr("app.routes.portfolio.fetch_company_overview", AsyncMock(return_value={
+        "name": "Apple", "sector": "Technology", "country": "US", "currency": "USD",
+    }))
+    monkeypatch.setattr("app.services.valuation.get_fx_rate", AsyncMock(return_value=0.8))
     holding_response = await client.post(
         "/api/portfolio/holdings",
         json={"ticker": "AAPL", "name": "Apple", "quantity": 10, "average_cost_basis": 150},
@@ -194,7 +199,7 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
 
     db_holding = await db.get(Holding, holding["id"])
     db_holding.current_price = 150
-    db_holding.current_value = 1500
+    db_holding.current_value = 1200
     await db.commit()
 
     create_response = await client.post(

@@ -24,6 +24,8 @@ from app.models.thesis_claim import ThesisClaim
 from app.services.dashboard_coach import sync_dashboard_coach_outcome_for_snapshot
 from app.services.market_data import fetch_company_data, fetch_live_price, fetch_price_on
 from app.services.monitoring import check_metric_watch_hints
+from app.services.quote_units import normalize_currency
+from app.services.valuation import needs_price_baseline
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +73,10 @@ def _condition_reads(snapshot: DecisionSnapshot, company_data) -> list[dict]:
     ]
 
 
-def _price_read(snapshot: DecisionSnapshot, company_data) -> dict:
+def _price_read(snapshot: DecisionSnapshot, company_data, ticker: str) -> dict:
     then = float(snapshot.price_native) if snapshot.price_native is not None else None
+    if needs_price_baseline(ticker, snapshot.currency, (snapshot.condition_snapshot or {}).get("price_unit_verified")):
+        then = None
     now = company_data.current_price if company_data else None
     pct = round((now - then) / then * 100, 1) if (then and now and then > 0) else None
     return {"then": then, "now": now, "pct": pct, "currency": snapshot.currency}
@@ -192,6 +196,9 @@ async def resolve_snapshot(
     already loaded; only standalone callers fall back to a lookup."""
     if company_data is None or company_data.current_price is None:
         return False
+    quote_currency = getattr(company_data, "currency", None)
+    if quote_currency and snapshot.currency and normalize_currency(quote_currency) != normalize_currency(snapshot.currency):
+        return False
 
     if ticker is None:
         holding = (
@@ -200,7 +207,7 @@ async def resolve_snapshot(
         ticker = holding.ticker if holding else "?"
 
     conditions = _condition_reads(snapshot, company_data) if snapshot.bucket in ("held", "exited") else []
-    price = _price_read(snapshot, company_data)
+    price = _price_read(snapshot, company_data, ticker)
     if price.get("pct") is not None:
         bench_pct = await _benchmark_move_pct(snapshot)
         if bench_pct is not None:

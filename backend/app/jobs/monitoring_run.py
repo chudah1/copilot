@@ -22,7 +22,7 @@ from app.services.market_data import (
     shortlist_qualitative_candidates,
     transcript_fetch_diagnostics,
 )
-from app.services.valuation import apply_market_price
+from app.services.valuation import apply_market_price, data_for_holding, previous_market_price
 from app.services.noise_filter import (
     apply_priority_suppression,
     apply_thesis_floor,
@@ -287,7 +287,7 @@ def _snapshot_holding(holding: Holding) -> HoldingSnapshot:
         sector=holding.sector,
         quantity=float(holding.quantity),
         average_cost_basis=float(holding.average_cost_basis),
-        current_price=float(holding.current_price) if holding.current_price is not None else None,
+        current_price=previous_market_price(holding),
         current_value=float(holding.current_value) if holding.current_value is not None else None,
         currency=holding.currency,
     )
@@ -344,6 +344,7 @@ async def _process_monitoring_thesis(
         investor_profile = await load_investor_profile(prep_db, ctx.user.id)
 
     # Direct ticker candidates (external work, no session)
+    company_data = data_for_holding(company_data, ctx.holding)
     candidates = generate_monitoring_candidates(
         ctx.thesis.interpretation,
         company_data,

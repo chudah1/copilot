@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, Numeric
+from sqlalchemy import Boolean, String, DateTime, ForeignKey, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -16,6 +16,8 @@ class Holding(Base):
     broker_connection_id: Mapped[uuid.UUID | None] = mapped_column(
         UUIDType, ForeignKey("broker_connections.id"), nullable=True
     )
+    broker_ticker: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    isin: Mapped[str | None] = mapped_column(String(12), nullable=True)
     ticker: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     exchange: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -28,6 +30,8 @@ class Holding(Base):
     average_cost_native: Mapped[float | None] = mapped_column(Numeric(precision=18, scale=4), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), default="GBP")
     current_price: Mapped[float | None] = mapped_column(Numeric(precision=18, scale=4), nullable=True)
+    # Older GBP prices may have been written in pence. Do not guess which.
+    price_unit_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     current_value: Mapped[float | None] = mapped_column(Numeric(precision=18, scale=4), nullable=True)
     sector: Mapped[str | None] = mapped_column(String(100), nullable=True)
     geography: Mapped[str | None] = mapped_column(String(100), nullable=True)

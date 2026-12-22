@@ -1,9 +1,10 @@
+import logging
 import uuid
 from datetime import datetime, time, timezone
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File, status
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.limiter import limiter
@@ -34,18 +35,20 @@ from app.schemas.holding import (
     SimulateTradeResponse,
     UpcomingEarningsResponse,
 )
-from app.services.encryption import encrypt, decrypt
-from app.services.trading212 import Trading212Client, build_auth_header, detect_trading212_base_url, normalise_t212_ticker
+from app.services.broker_sync import ListingConflict, connect_trading212, match_holdings, sync_trading212
+from app.services.trading212 import build_auth_header, canonical_ticker, detect_trading212_base_url
 from app.services.csv_parser import parse_csv_detailed
-from app.services.market_data import detect_native_currency, fetch_company_overview, fetch_live_price
+from app.services.market_data import detect_native_currency, fetch_company_overview, fetch_live_quote
+from app.services.quote_units import normalize_currency
 from app.services.display_currency import (
     get_display_currency_context,
     get_fx_quote,
     serialize_holding,
     serialize_holdings,
 )
-from app.services.valuation import apply_broker_position, refresh_holding_price, to_account_value
+from app.services.valuation import ValuationUnavailable, apply_broker_position, refresh_holding_price, to_account_value
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 _REAL_DATETIME = datetime
 
@@ -58,15 +61,11 @@ async def _enrich_holding_metadata(
     geography: str | None = None,
     currency: str | None = None,
 ) -> tuple[str, str | None, str | None, str | None]:
-    """Resolve name/sector/geography/native currency from the market data
-    provider so a manual or CSV import matches what broker sync produces. The
-    provider is authoritative on currency (otherwise US stocks imported without
-    a currency column get valued as GBP — a large silent error). Existing
-    descriptive values win over provider defaults."""
+    """Keep explicit cost units; fill missing currency from a verified listing."""
     enriched_name = name
     enriched_sector = sector
     enriched_geography = geography
-    native_currency = currency
+    provider_currency = None
     try:
         overview = await fetch_company_overview(ticker)
         if overview:
@@ -76,11 +75,32 @@ async def _enrich_holding_metadata(
                 enriched_geography = overview["country"]
             if enriched_name == ticker and overview["name"] != ticker:
                 enriched_name = overview["name"]
-            if overview.get("currency"):
-                native_currency = overview["currency"]
+            provider_currency = overview.get("currency")
     except Exception:
-        pass
+        logger.warning("Could not look up %s for import", ticker)
+    if not currency and not provider_currency:
+        quote = await fetch_live_quote(ticker)
+        provider_currency = quote.currency if quote else None
+    if currency and provider_currency and normalize_currency(currency) != normalize_currency(provider_currency):
+        raise HTTPException(422, f"{ticker} trades in {provider_currency}. Check the listing and average cost currency.")
+    native_currency = currency or provider_currency or detect_native_currency(ticker)
     return enriched_name, enriched_sector, enriched_geography, native_currency
+
+
+async def _import_holding(
+    holding: Holding, quantity: float, cost: float, currency: str | None, *, average_cost_gbp: float | None = None,
+) -> None:
+    try:
+        await apply_broker_position(
+            holding, quantity=quantity, native_price=None, native_avg_cost=cost, native_currency=currency,
+            average_cost_gbp=average_cost_gbp,
+        )
+    except ValuationUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    try:
+        await refresh_holding_price(holding)
+    except Exception:
+        logger.warning("Could not fetch initial price for %s", holding.ticker, exc_info=True)
 
 
 @router.get("/search")
@@ -183,6 +203,12 @@ def _monitoring_status_message(*, holdings_with_current_theses_count: int) -> tu
     return monitoring_ready, "We check your theses each morning and email a weekly digest on Sunday."
 
 
+def _broker_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403:
+        return HTTPException(403, "Allow read access to your account summary and portfolio in Trading 212.")
+    return HTTPException(503, "Could not read your Trading 212 account. Try again shortly.")
+
+
 @router.post("/connect", response_model=BrokerConnectionResponse, status_code=status.HTTP_201_CREATED)
 async def connect_broker(
     body: ConnectBrokerRequest,
@@ -193,21 +219,17 @@ async def connect_broker(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only trading212 is supported")
 
     auth_header = build_auth_header(body.api_key, body.api_secret)
-    base_url = await detect_trading212_base_url(auth_header)
+    try:
+        base_url = await detect_trading212_base_url(auth_header)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise _broker_error(exc) from exc
     if base_url is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Credentials not accepted by Trading 212. Check you copied the full key and secret, and that they're from the correct account (live or practice).",
         )
 
-    encrypted_key = encrypt(f"{base_url}\n{auth_header}")
-    connection = BrokerConnection(
-        user_id=current_user.id,
-        broker_type=body.broker_type,
-        encrypted_api_key=encrypted_key,
-        status="active",
-    )
-    db.add(connection)
+    connection = await connect_trading212(db, current_user.id, base_url, auth_header)
     await db.commit()
     await db.refresh(connection)
     return connection
@@ -224,109 +246,28 @@ async def sync_broker(
         select(BrokerConnection).where(
             BrokerConnection.id == connection_id,
             BrokerConnection.user_id == current_user.id,
-        )
+            BrokerConnection.broker_type == "trading212",
+        ).with_for_update()
     )
     connection = result.scalar_one_or_none()
     if connection is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
 
-    stored = decrypt(connection.encrypted_api_key)
-    if "\n" in stored:
-        base_url, auth_header = stored.split("\n", 1)
-    else:
-        # Legacy records stored only the auth header; re-probe once to find the URL.
-        auth_header = stored
-        base_url = await detect_trading212_base_url(auth_header)
-        if base_url is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Trading 212 credentials are no longer valid. Reconnect your account.",
-            )
-    client = Trading212Client(auth_header=auth_header, base_url=base_url)
     try:
-        positions = await client.fetch_positions()
+        synced_holdings = await sync_trading212(db, connection)
+        await db.commit()
     except PermissionError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Trading 212 credentials are no longer valid. Reconnect your account.",
-        )
+        await db.rollback()
+        await db.execute(update(BrokerConnection).where(BrokerConnection.id == connection_id).values(status="disconnected"))
+        await db.commit()
+        raise HTTPException(400, "Trading 212 rejected these credentials. Reconnect your account.") from None
+    except ListingConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValuationUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise _broker_error(exc) from exc
 
-    if not positions:
-        logger.warning("Trading212 sync returned 0 positions for connection %s — portfolio may be empty or API permissions insufficient", connection.id)
-
-    synced_holdings = []
-    for pos in positions:
-        pos.ticker = normalise_t212_ticker(pos.ticker)
-        existing_result = await db.execute(
-            select(Holding).where(
-                Holding.user_id == current_user.id,
-                Holding.ticker == pos.ticker,
-            )
-        )
-        holding = existing_result.scalar_one_or_none()
-
-        now = datetime.now(timezone.utc)
-        if holding is None:
-            # Enrich new holdings with sector/geography from market data
-            h_sector = None
-            h_geography = None
-            h_name = pos.ticker
-            try:
-                overview = await fetch_company_overview(pos.ticker)
-                if overview:
-                    h_sector = overview["sector"] if overview["sector"] != "Unknown" else None
-                    h_geography = overview["country"] if overview["country"] != "Unknown" else None
-                    h_name = overview["name"] if overview["name"] != pos.ticker else pos.ticker
-            except Exception:
-                logger.warning("Failed to enrich sector/geography for %s", pos.ticker, exc_info=True)
-
-            holding = Holding(
-                user_id=current_user.id,
-                broker_connection_id=connection.id,
-                ticker=pos.ticker.upper(),
-                name=h_name,
-                quantity=pos.quantity,
-                average_cost_basis=pos.average_price,  # set to GBP by apply_broker_position below
-                sector=h_sector,
-                geography=h_geography,
-            )
-            db.add(holding)
-        else:
-            # Backfill sector/geography if missing
-            if not holding.sector or not holding.geography:
-                try:
-                    overview = await fetch_company_overview(pos.ticker)
-                    if overview:
-                        if not holding.sector and overview["sector"] != "Unknown":
-                            holding.sector = overview["sector"]
-                        if not holding.geography and overview["country"] != "Unknown":
-                            holding.geography = overview["country"]
-                        if holding.name == pos.ticker and overview["name"] != pos.ticker:
-                            holding.name = overview["name"]
-                except Exception:
-                    logger.warning("Failed to backfill sector/geography for %s", pos.ticker, exc_info=True)
-
-        # Convert the broker's native-currency price + cost into GBP (single path).
-        await apply_broker_position(
-            holding,
-            quantity=pos.quantity,
-            native_price=pos.current_price,
-            native_avg_cost=pos.average_price,
-            now=now,
-        )
-        synced_holdings.append(holding)
-
-    connection.last_synced_at = datetime.now(timezone.utc)
-    from app.services.onboarding import mark_portfolio_connected
-    await mark_portfolio_connected(db, current_user.id)
-    await db.commit()
-
-    for h in synced_holdings:
-        await db.refresh(h)
-
-    # No auto-drafting a thesis on import. The product leads with the user's own
-    # words (onboarding asks them first); AI drafting is now an explicit opt-in,
-    # so we never pre-write a reason before they've had their turn.
     display = await get_display_currency_context(current_user)
     return serialize_holdings(synced_holdings, display)
 
@@ -384,12 +325,10 @@ async def add_manual_holding(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    existing = await db.scalar(
-        select(Holding).where(
-            Holding.user_id == current_user.id,
-            Holding.ticker == body.ticker.upper(),
-        )
-    )
+    try:
+        existing = await match_holdings(db, current_user.id, [body.ticker])
+    except ListingConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -406,7 +345,7 @@ async def add_manual_holding(
 
     holding = Holding(
         user_id=current_user.id,
-        ticker=body.ticker.upper(),
+        ticker=canonical_ticker(body.ticker),
         name=enriched_name,
         exchange=body.exchange,
         sector=enriched_sector,
@@ -415,24 +354,7 @@ async def add_manual_holding(
     )
     db.add(holding)
 
-    # The entered average cost is in the instrument's native currency; convert it to
-    # the account currency (GBP) and keep the native figure for display. Mirrors the
-    # broker-sync and CSV paths so valuation is consistent everywhere.
-    await apply_broker_position(
-        holding,
-        quantity=body.quantity,
-        native_price=None,
-        native_avg_cost=body.average_cost_basis,
-        native_currency=native_currency,
-    )
-    await db.flush()
-
-    # Fetch a live price now so a manually-added position shows a real value
-    # immediately, instead of £0.00 / -100% until the next background sync.
-    try:
-        await refresh_holding_price(holding)
-    except Exception:
-        logger.warning("Could not fetch initial price for %s", holding.ticker, exc_info=True)
+    await _import_holding(holding, body.quantity, body.average_cost_basis, native_currency)
 
     from app.services.onboarding import mark_portfolio_connected
     await mark_portfolio_connected(db, current_user.id)
@@ -449,13 +371,7 @@ async def enrich_holdings(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Backfill sector/geography and fix mislabelled currency for all holdings.
-
-    Also repairs holdings created before currency was provider-resolved: a US stock
-    added by bare ticker was tagged GBP with its native price/cost written straight
-    into the GBP fields (no FX). When the provider reports a different currency, we
-    treat the stored figures as native and renormalise to the account currency.
-    """
+    """Backfill company details without reinterpreting a holding's purchase cost."""
     result = await db.execute(
         select(Holding).where(Holding.user_id == current_user.id)
     )
@@ -476,24 +392,6 @@ async def enrich_holdings(
                 changed = True
             if h.name == h.ticker and overview["name"] != h.ticker:
                 h.name = overview["name"]
-                changed = True
-
-            provider_ccy = overview.get("currency")
-            if provider_ccy and provider_ccy != h.currency:
-                # Currency was mislabelled. The stored avg/value were never FX-converted,
-                # so treat the stored cost as the native figure and renormalise.
-                native_avg = float(h.average_cost_native if h.average_cost_native is not None else h.average_cost_basis)
-                await apply_broker_position(
-                    h,
-                    quantity=h.quantity,
-                    native_price=None,
-                    native_avg_cost=native_avg,
-                    native_currency=provider_ccy,
-                )
-                try:
-                    await refresh_holding_price(h)
-                except Exception:
-                    logger.warning("Could not refresh price for %s during enrich", h.ticker, exc_info=True)
                 changed = True
 
             if changed:
@@ -524,7 +422,13 @@ async def upload_csv(
     except UnicodeDecodeError:
         text = content.decode("latin-1")
 
-    parsed, diag = parse_csv_detailed(text)
+    try:
+        parsed, diag = parse_csv_detailed(text)
+        matched = await match_holdings(db, current_user.id, [p.ticker for p in parsed])
+    except ListingConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not parsed:
         if diag.skipped_bad_numbers > 0:
             raise HTTPException(
@@ -537,24 +441,13 @@ async def upload_csv(
             )
         raise HTTPException(status_code=400, detail="No holdings found in CSV. Check the format.")
 
-    now = datetime.now(timezone.utc)
     created = []
     for p in parsed:
-        # Upsert: update if ticker already exists for this user
-        existing_result = await db.execute(
-            select(Holding).where(
-                Holding.user_id == current_user.id,
-                Holding.ticker == p.ticker,
-            )
-        )
-        holding = existing_result.scalar_one_or_none()
+        ticker = canonical_ticker(p.ticker)
+        holding = matched.get(ticker)
+        if holding and holding.isin and p.isin and holding.isin != p.isin:
+            raise HTTPException(409, f"The identifier for {ticker} differs from your saved position.")
 
-        # Ask the provider for the authoritative currency (and enrich sector /
-        # geography while we're at it). Generic CSVs rarely include a currency
-        # column, so parse_generic_csv defaults them to GBP — writing a US stock
-        # into current_value at £USD is the same silent FX bug portfolio_sync
-        # used to have. Trading 212 exports already carry the correct currency,
-        # so the provider only overrides when we're confident.
         enriched_name, enriched_sector, enriched_geography, native_currency = await _enrich_holding_metadata(
             p.ticker,
             name=p.name,
@@ -570,28 +463,17 @@ async def upload_csv(
         else:
             holding = Holding(
                 user_id=current_user.id,
-                ticker=p.ticker.upper(),
+                ticker=ticker,
                 name=enriched_name,
                 sector=enriched_sector,
                 geography=enriched_geography,
             )
             db.add(holding)
 
-        # Normalise valuation to the account currency (GBP), like broker sync.
-        # apply_broker_position converts the cost basis; refresh_holding_price
-        # fetches a live price for current_value.
-        await apply_broker_position(
-            holding,
-            quantity=p.quantity,
-            native_price=None,
-            native_avg_cost=p.average_cost_basis,
-            native_currency=native_currency,
-            now=now,
+        holding.isin = p.isin or holding.isin
+        await _import_holding(
+            holding, p.quantity, p.average_cost_basis, native_currency, average_cost_gbp=p.average_cost_gbp,
         )
-        try:
-            await refresh_holding_price(holding, now=now)
-        except Exception:
-            logger.warning("Could not fetch initial price for %s", holding.ticker, exc_info=True)
 
         created.append(holding)
 
@@ -625,33 +507,25 @@ async def live_prices(
 
     import asyncio as _asyncio
 
-    async def _price_for(holding: Holding) -> dict:
-        price = await fetch_live_price(holding.ticker)
-        if price is None or price <= 0:
-            return {
-                "ticker": holding.ticker,
-                "current_price": None,
-                "current_value": None,
-                "currency": holding.currency,
-                "portfolio_currency": display.portfolio_currency,
-                "preferred_currency": display.requested_currency,
-                "fx_unavailable": display.fx_unavailable,
-            }
+    async def _price_for(holding: Holding) -> dict | None:
+        quote = await fetch_live_quote(holding.ticker)
+        if not quote or quote.currency != normalize_currency(holding.currency):
+            return None
         current_value_gbp = await to_account_value(
-            holding.quantity, price, native_currency=holding.currency, ticker=holding.ticker
+            holding.quantity, quote.price, native_currency=quote.currency, ticker=holding.ticker
         )
         return {
             "ticker": holding.ticker,
-            "current_price": price,
+            "current_price": quote.price,
             "current_value": display.convert_from_gbp(current_value_gbp),
-            "currency": holding.currency,
+            "currency": quote.currency,
             "portfolio_currency": display.portfolio_currency,
             "preferred_currency": display.requested_currency,
-            "fx_unavailable": display.fx_unavailable,
+            "fx_unavailable": display.fx_unavailable or current_value_gbp is None,
         }
 
     prices = await _asyncio.gather(*[_price_for(h) for h in holdings])
-    return [p for p in prices if p["current_price"] is not None]
+    return [p for p in prices if p is not None]
 
 
 @router.get("/pulse", response_model=PortfolioPulseResponse)
@@ -1009,12 +883,12 @@ async def simulate_trade(
 ):
     from app.services.simulation import simulate_trade as run_simulation
 
-    existing_holding = await db.scalar(
-        select(Holding).where(
-            Holding.user_id == current_user.id,
-            func.upper(Holding.ticker) == body.ticker.upper(),
-        )
-    )
+    try:
+        matched = await match_holdings(db, current_user.id, [body.ticker])
+    except ListingConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    ticker = canonical_ticker(body.ticker)
+    existing_holding = matched.get(ticker)
     native_currency = existing_holding.currency if existing_holding else None
     if not native_currency:
         try:
@@ -1023,6 +897,8 @@ async def simulate_trade(
         except Exception:
             native_currency = None
     native_currency = native_currency or detect_native_currency(body.ticker)
+    if not native_currency:
+        raise HTTPException(503, f"Could not verify the trading currency for {body.ticker}. Check the listing and try again.")
 
     # The user enters the share price quoted by the market. Convert that native
     # price to the stable GBP calculation currency before running the simulator.
@@ -1035,7 +911,7 @@ async def simulate_trade(
     price_in_gbp = body.price_per_share * native_quote.rate
     result = await run_simulation(
         user_id=current_user.id,
-        ticker=body.ticker,
+        ticker=ticker,
         quantity=body.quantity,
         price_per_share=price_in_gbp,
         db=db,
@@ -1150,7 +1026,7 @@ async def get_price_history(
     thesis_anchored = thesis_created is not None and thesis_created < min_start
     start = min(max(thesis_created, max_start), min_start) if thesis_created else min_start
 
-    closes = await fetch_daily_closes(holding.ticker, start)
+    closes = await fetch_daily_closes(holding.ticker, start, expected_currency=holding.currency)
 
     events_result = await db.execute(
         select(MonitoringEvent)
