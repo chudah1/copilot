@@ -26,7 +26,7 @@ export function MarketingFooter() {
     {
       title: "Help",
       links: [
-        { label: "Privacy requests", href: "mailto:privacy@penkeep.io" },
+        { label: "Privacy", href: "/privacy" },
         { label: "FAQ", href: "/faq" },
         { label: "Refunds", href: "/refunds" },
         { label: "Security", href: "/security" },

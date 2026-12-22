@@ -163,8 +163,9 @@ The prompts compare business figures, not stock returns or investment skill.
   Marking a change reviewed preserves the original questions and figures.
   Historical reports link to current updates instead of mixing them in.
 - Targets to test with users: under 30 seconds to see a report and under 90
-  seconds to follow a company. The first successful report and follow in a
-  one-hour tab session log `research_timing` with stage and elapsed milliseconds.
+  seconds to follow a company. For opted-in browsers only, the first successful
+  report and follow in a one-hour tab session log `research_timing` with stage
+  and elapsed milliseconds, separately from the browser ID.
   These events do not measure abandonment or whether the user understood the report.
 
 ### Deployment
@@ -257,7 +258,7 @@ page views. A browser can use the product without answering the prompt.
 2. Review the usage notice and privacy page before rollout. Build the frontend
    with `NEXT_PUBLIC_ACTIVATION_METRICS=true` to offer the choice; default is off.
    Decline, Do Not Track and Global Privacy Control prevent funnel collection.
-   Users can change their choice in the site footer or Settings.
+   Users can change their choice at `/privacy#usage`, in the site footer or in Settings.
 3. Read the aggregate from a trusted terminal with the token in the environment:
 
    ```sh
@@ -347,6 +348,33 @@ page views. A browser can use the product without answering the prompt.
   never add a holding. It measures a return to the app, not a click on a
   particular company or email. Follows before rollout are excluded, and
   repeat follows never restart the window.
+
+### Phase 12A: launch checks
+
+Use a test environment and an inbox you control. Don't use a tester’s account.
+
+1. **Privacy.** Check the footer and signup links to `/privacy` on phone and
+   desktop. Verify that `privacy@penkeep.io` receives mail. Before public
+   release, confirm the operator’s identity, retention of logs and backups,
+   and provider locations and transfer safeguards against the actual contracts.
+2. **Signup.** Apply migrations and match the two registration flags above.
+   When open, follow a company from a signed-out report, register and verify
+   the follow survives signing out and back in. When closed, check waitlist
+   submission, rejection of new registrations by the API, and that existing
+   users can sign in and return to their report. Google is optional.
+3. **Measurement.** Keep it off until the notice is ready. In a fresh browser,
+   check for no activation or timing requests before consent or after declining.
+   Allow, open a report and follow a company. Check the private aggregate in
+   Phase 11A for one new visitor, report and follow, and a signup only if you
+   created an account. A new opt-in after declining starts a new browser ID.
+   Check that the daily expiry job is running. Never put the report token in
+   frontend code or a public URL.
+4. **Email.** Set the API’s `FRONTEND_URL` to the deployed frontend origin and
+   configure `RESEND_API_KEY` with a verified penkeep.io sender domain. Request
+   a password reset and opt in to a Following digest. Check provider acceptance,
+   inbox arrival, the reset link and the digest’s company and settings links.
+   A provider message ID means accepted, not delivered. A saved waitlist entry
+   also does not prove the confirmation arrived.
 
 ### Voice experiment (not scheduled)
 

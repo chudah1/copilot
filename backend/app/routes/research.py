@@ -12,7 +12,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.research_follow import ResearchFollow
 from app.models.user import User
-from app.services.activation import BrowserStage, after_save, record, visitor_from
+from app.services.activation import BrowserStage, after_save, measurement_allowed, record, visitor_from
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
 from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
@@ -45,6 +45,10 @@ async def activation(request: Request, body: BrowserMilestone, db: AsyncSession 
 @router.post("/timing", status_code=204)
 @limiter.limit("20/minute")
 async def research_timing(request: Request, body: ResearchTiming):
+    # Older builds posted timings even with measurement disabled. Require an
+    # explicit opt-in signal without attaching the browser ID to these logs.
+    if not measurement_allowed(request) or request.headers.get("X-Penkeep-Usage") != "allow":
+        return
     logging.getLogger("uvicorn.error").info("research_timing stage=%s elapsed_ms=%d", body.stage, body.elapsed_ms)
 
 

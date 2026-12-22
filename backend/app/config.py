@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -82,6 +83,12 @@ class Settings(BaseSettings):
     llm_response_cache_ttl_seconds: int = 15 * 60
     openai_prompt_cache_key: str = "thesis_decompose_v3"
     openai_prompt_cache_retention: str = "24h"  # "in_memory" | "24h"
+
+    @field_validator("frontend_url")
+    @classmethod
+    def normalize_frontend_url(cls, value: str) -> str:
+        # Email and redirect paths include their own leading slash.
+        return value.strip().rstrip("/")
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILES,

@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 from app.limiter import limiter
+from app.services.email import send_account_email
 
 logger = logging.getLogger(__name__)
 MANIFESTO_URL = "https://penkeep.io/blog"
@@ -35,34 +36,19 @@ async def join_waitlist(request: Request, body: WaitlistRequest):
             await db.commit()
             inserted = result.rowcount > 0
         except Exception as exc:
-            logger.warning("Waitlist insert failed: %s", exc)
+            logger.warning("Waitlist insert failed (%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=503,
                 detail="Waitlist is temporarily unavailable. Please try again.",
             ) from exc
 
     if inserted:
-        _send_confirmation(str(body.email))
+        await send_account_email(
+            str(body.email),
+            "You're on the penKeep waitlist",
+            "<p>Thanks for joining the penKeep waitlist.</p>"
+            "<p>We'll email you when it's ready. In the meantime, "
+            f"read the <a href='{MANIFESTO_URL}'>manifesto</a>.</p>"
+            "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>",
+        )
     return {"ok": True}
-
-
-def _send_confirmation(email: str) -> None:
-    try:
-        from app.config import settings
-        if not settings.resend_api_key:
-            return
-        import resend
-        resend.api_key = settings.resend_api_key
-        resend.Emails.send({
-            "from": "penKeep <noreply@penkeep.io>",
-            "to": email,
-            "subject": "You're on the penKeep waitlist",
-            "html": (
-                "<p>Thanks for joining the penKeep waitlist.</p>"
-                "<p>We'll email you when it's ready. In the meantime, "
-                f"read the <a href='{MANIFESTO_URL}'>manifesto</a>.</p>"
-                "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>"
-            ),
-        })
-    except Exception as exc:
-        logger.warning("Waitlist confirmation email failed: %s", exc)

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 const sections = [
   {
     title: "What penKeep stores",
@@ -10,8 +12,9 @@ const sections = [
   {
     title: "Broker access",
     items: [
-      ["Read-only connection", "We read your current positions, not your trade history. penKeep can’t place trades or move your money."],
-      ["Security", "Broker API keys are encrypted at rest. Connections use TLS. We restrict production data access to the engineers who need it."],
+      ["Trading 212", "The read-only connection imports current positions. penKeep can’t place trades or move your money."],
+      ["CSV imports", "If you upload a transaction history, we use buys and sells to work out what you still own."],
+      ["Security", "We encrypt your broker API key before storing it."],
       ["Payments", "A separate payment processor handles billing. We don’t store your bank or card details."],
     ],
   },
@@ -19,8 +22,7 @@ const sections = [
     title: "Your data",
     items: [
       ["Export", "Contact us for a copy of your data. Self-service export isn’t available yet."],
-      ["Delete your account", "Email us to delete your account and data. We’ll confirm within 7 days."],
-      ["Subject access requests", "We reply within 14 days, free of charge."],
+      ["Delete your account", "Email us from the address you used to sign up to request deletion."],
     ],
   },
 ] as const;
@@ -43,6 +45,7 @@ export default function SecurityPage() {
         </section>
       ))}
       <div className="mt-9 space-y-3 text-sm">
+        <p><Link href="/privacy" className="text-primary underline">Read our privacy policy</Link></p>
         <p>Data requests: <a className="text-primary underline" href="mailto:privacy@penkeep.io">privacy@penkeep.io</a></p>
         <p>Report a security issue: <a className="text-primary underline" href="mailto:security@penkeep.io">security@penkeep.io</a></p>
       </div>

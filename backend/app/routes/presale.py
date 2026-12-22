@@ -19,6 +19,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import async_session
 from app.limiter import limiter
+from app.services.email import send_account_email
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ def _stripe():
         raise HTTPException(status_code=503, detail="Presale is not open yet.")
     try:
         import stripe
-    except ImportError as exc:  # pragma: no cover - dependency missing in dev
-        logger.error("stripe package not installed: %s", exc)
+    except ImportError:  # pragma: no cover - dependency missing in dev
+        logger.error("Stripe package not installed")
         raise HTTPException(status_code=503, detail="Presale is not open yet.")
     stripe.api_key = settings.stripe_secret_key
     return stripe
@@ -90,7 +91,7 @@ async def seats_remaining():
         try:
             sold = await _seats_sold(db) if charging else await _reservations_count(db)
         except Exception as exc:  # table may not exist pre-migration
-            logger.warning("Seat count failed: %s", exc)
+            logger.warning("Seat count failed (%s)", type(exc).__name__)
             sold = 0
     return {
         "total": total,
@@ -128,10 +129,19 @@ async def reserve_seat(request: Request, body: ReserveRequest):
             )
             await db.commit()
         except Exception as exc:
-            logger.warning("Founding reservation insert failed: %s", exc)
+            logger.warning("Founding reservation insert failed (%s)", type(exc).__name__)
             raise HTTPException(status_code=500, detail="Could not save your reservation.")
 
-    _send_reservation_confirmation(str(body.email), body.tier)
+    await send_account_email(
+        str(body.email),
+        "Your penKeep founding seat is reserved",
+        f"<p>Your founding seat is reserved — <strong>{FOUNDING_TIERS[body.tier]['label']}</strong>.</p>"
+        "<p>You won't be charged now. We'll lock in your founding price and email "
+        "you to complete it the moment we open the doors, before the public launch.</p>"
+        "<p>Reply any time — as a founding member you get a direct line into what "
+        "we build next.</p>"
+        "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>",
+    )
     return {"reserved": True}
 
 
@@ -176,7 +186,7 @@ async def create_checkout(request: Request, body: CheckoutRequest):
             cancel_url=f"{base}/pricing?checkout=cancelled",
         )
     except Exception as exc:
-        logger.exception("Stripe checkout creation failed: %s", exc)
+        logger.error("Stripe checkout creation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Could not start checkout. Try again.")
 
     # Record the intent as pending; the webhook flips it to paid. ON CONFLICT keeps
@@ -201,7 +211,7 @@ async def create_checkout(request: Request, body: CheckoutRequest):
             )
             await db.commit()
         except Exception as exc:
-            logger.warning("Founding order insert failed: %s", exc)
+            logger.warning("Founding order insert failed (%s)", type(exc).__name__)
 
     return {"checkout_url": session.url}
 
@@ -226,7 +236,7 @@ async def stripe_webhook(request: Request):
             payload, sig, settings.stripe_webhook_secret
         )
     except Exception as exc:
-        logger.warning("Stripe webhook signature verification failed: %s", exc)
+        logger.warning("Stripe webhook signature verification failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=400, detail="Invalid signature.")
 
     if event["type"] == "checkout.session.completed":
@@ -255,61 +265,17 @@ async def _mark_paid(session_id: str, email: str | None, tier: str | None) -> No
             await db.commit()
             newly_paid = result.rowcount > 0
         except Exception as exc:
-            logger.warning("Marking founding order paid failed: %s", exc)
+            logger.warning("Marking founding order paid failed (%s)", type(exc).__name__)
 
     if newly_paid and email:
-        _send_receipt(email, tier)
-
-
-def _send_reservation_confirmation(email: str, tier: str | None) -> None:
-    try:
-        if not settings.resend_api_key:
-            return
-        import resend
-
-        resend.api_key = settings.resend_api_key
-        label = (FOUNDING_TIERS.get(tier or "") or {}).get("label", "Founding Member")
-        resend.Emails.send(
-            {
-                "from": "penKeep <noreply@penkeep.io>",
-                "to": email,
-                "subject": "Your penKeep founding seat is reserved",
-                "html": (
-                    f"<p>Your founding seat is reserved — <strong>{label}</strong>.</p>"
-                    "<p>You won't be charged now. We'll lock in your founding price and email "
-                    "you to complete it the moment we open the doors, before the public launch.</p>"
-                    "<p>Reply any time — as a founding member you get a direct line into what "
-                    "we build next.</p>"
-                    "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>"
-                ),
-            }
+        label = FOUNDING_TIERS.get(tier or "", {}).get("label", "Founding Member")
+        await send_account_email(
+            email,
+            "You're a penKeep Founding Member",
+            f"<p>You're in — <strong>{label}</strong>.</p>"
+            "<p>Your founding price is locked. We'll email you the moment "
+            "your account is ready, before the public launch.</p>"
+            "<p>Reply to this email any time — as a founding member you get a "
+            "direct line into what we build next.</p>"
+            "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>",
         )
-    except Exception as exc:
-        logger.warning("Reservation confirmation email failed: %s", exc)
-
-
-def _send_receipt(email: str, tier: str | None) -> None:
-    try:
-        if not settings.resend_api_key:
-            return
-        import resend
-
-        resend.api_key = settings.resend_api_key
-        label = (FOUNDING_TIERS.get(tier or "") or {}).get("label", "Founding Member")
-        resend.Emails.send(
-            {
-                "from": "penKeep <noreply@penkeep.io>",
-                "to": email,
-                "subject": "You're a penKeep Founding Member",
-                "html": (
-                    f"<p>You're in — <strong>{label}</strong>.</p>"
-                    "<p>Your founding price is locked. We'll email you the moment "
-                    "your account is ready, before the public launch.</p>"
-                    "<p>Reply to this email any time — as a founding member you get a "
-                    "direct line into what we build next.</p>"
-                    "<p style='color:#7a7268;font-size:13px'>— The penKeep team</p>"
-                ),
-            }
-        )
-    except Exception as exc:
-        logger.warning("Founding receipt email failed: %s", exc)

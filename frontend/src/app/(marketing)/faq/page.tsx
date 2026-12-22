@@ -32,11 +32,11 @@ const FAQS = [
     cat: "Connections & data",
     items: [
       ["Will it connect to my broker?",
-        "Optional, and read-only. We can read your positions to save you re-typing. We don't read your trade history. We don't execute trades. We never will."],
+        "Only if you choose to connect it. We can import your current positions, but we can’t place trades or move money."],
       ["Which brokers are supported?",
-        "At launch: Trading 212, plus CSV upload. We're adding more through 2026."],
-      ["Where is my data?",
-        "Encrypted at rest. Your thesis notes are scoped to your account; we don't read them for ad targeting, and we don't sell them. Email privacy@penkeep.io to request an export or to delete your account."],
+        "You can connect Trading 212 or upload a CSV. If you upload a transaction history, we use buys and sells to calculate what you still own."],
+      ["How do I get a copy of my data or delete my account?",
+        "Email privacy@penkeep.io from the address you used to sign up. Tell us whether you want a copy of your data or want us to delete your account."],
     ],
   },
   {

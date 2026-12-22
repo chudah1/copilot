@@ -1,4 +1,6 @@
+import logging
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -50,10 +52,27 @@ async def test_privacy_and_disabled_collection(client, db, monkeypatch):
     assert empty["visitors"] == 0
     assert all(step["conversion"] is None for step in empty["ordered_funnel"])
     assert all(group["rate"] is None for group in empty["seven_day_return"].values())
-    monkeypatch.setattr(settings, "metrics_token", "")
-    assert (await client.get(REPORT, headers=TOKEN)).status_code == 404
-    assert (await client.post(INGEST, headers=valid, json={"stage": "visit"})).status_code == 204
+    for token in ("", "   "):
+        monkeypatch.setattr(settings, "metrics_token", token)
+        assert (await client.get(REPORT, headers=TOKEN)).status_code == 404
+        assert (await client.post(INGEST, headers=valid, json={"stage": "visit"})).status_code == 204
     assert await db.scalar(select(Activation.visitor_id)) is None
+
+
+async def test_timing_requires_explicit_choice_and_respects_privacy_signals(client, monkeypatch):
+    url = "/api/research/timing"
+    allow = {"X-Penkeep-Usage": "allow"}
+    body = {"stage": "report", "elapsed_ms": 4000}
+    with patch.object(logging.getLogger("uvicorn.error"), "info") as log:
+        for headers in ({}, {"X-Penkeep-Usage": "decline"}, allow | {"DNT": "1"}, allow | {"Sec-GPC": "1"}):
+            assert (await client.post(url, headers=headers, json=body)).status_code == 204
+        assert (await client.post(url, headers=allow, json=body | {"ticker": "TEST"})).status_code == 422
+        log.assert_not_called()
+        assert (await client.post(url, headers=allow, json=body)).status_code == 204
+        log.assert_called_once_with("research_timing stage=%s elapsed_ms=%d", "report", 4000)
+        monkeypatch.setattr(settings, "metrics_token", "")
+        assert (await client.post(url, headers=allow, json=body)).status_code == 204
+        assert log.call_count == 1
 
 
 async def test_ordered_funnel_is_distinct_from_independent_milestones(db):

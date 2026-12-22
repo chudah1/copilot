@@ -36,7 +36,7 @@ function RegisterPageInner() {
         footer={(
           <p className="text-sm text-muted-foreground text-center">
             Already have an account?{" "}
-            <Link href="/login" className="underline underline-offset-2 hover:text-foreground transition-colors">
+            <Link href={redirectTo ? `/login?next=${encodeURIComponent(redirectTo)}` : "/login"} className="underline underline-offset-2 hover:text-foreground transition-colors">
               Sign in
             </Link>
           </p>

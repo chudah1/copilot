@@ -20,8 +20,12 @@ WriteStage = Literal["signed_up", "followed", "reason_saved"]
 WEEK = timedelta(days=7)
 
 
+def measurement_allowed(request: Request) -> bool:
+    return bool(settings.metrics_token.strip()) and request.headers.get("DNT") != "1" and request.headers.get("Sec-GPC") != "1"
+
+
 def visitor_from(request: Request) -> UUID | None:
-    if not settings.metrics_token or request.headers.get("DNT") == "1" or request.headers.get("Sec-GPC") == "1":
+    if not measurement_allowed(request):
         return None
     try:
         visitor = UUID(request.headers.get("X-Penkeep-Visitor", ""))

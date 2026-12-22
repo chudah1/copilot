@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from html import escape
 
@@ -65,32 +66,41 @@ def _btn(href: str, label: str) -> str:
     )
 
 
-def _send_email_via_resend(from_addr: str, to_email: str, subject: str, html: str, *, idempotency_key: str | None = None) -> bool:
+async def _send_email_via_resend(from_addr: str, to_email: str, subject: str, html: str, *, idempotency_key: str | None = None) -> bool:
     if not settings.resend_api_key:
         logger.warning("No Resend API key configured — skipping email send")
         return False
     try:
         message = {"from": from_addr, "to": [to_email], "subject": subject, "html": html}
         if idempotency_key:
-            resend.Emails.send(message, {"idempotency_key": idempotency_key})
+            result = await asyncio.to_thread(resend.Emails.send, message, {"idempotency_key": idempotency_key})
         else:
-            resend.Emails.send(message)
-        return True
+            result = await asyncio.to_thread(resend.Emails.send, message)
     except Exception as e:
-        logger.error(f"Failed to send email to {to_email}: {e}")
+        # Provider messages can include the recipient or sensitive message content.
+        logger.error("Resend request failed (%s)", type(e).__name__)
         return False
+    message_id = result.get("id") if isinstance(result, dict) else None
+    if not isinstance(message_id, str) or not message_id.strip():
+        logger.error("Resend did not confirm acceptance with a message ID")
+        return False
+    return True
 
 
 async def send_digest_email(to_email: str, subject: str, html_content: str) -> bool:
-    return _send_email_via_resend("penKeep <digest@penkeep.io>", to_email, subject, html_content)
+    return await _send_email_via_resend("penKeep <digest@penkeep.io>", to_email, subject, html_content)
 
 
 async def send_onboarding_email(to_email: str, subject: str, html_content: str) -> bool:
-    return _send_email_via_resend("penKeep <hello@penkeep.io>", to_email, subject, html_content)
+    return await _send_email_via_resend("penKeep <hello@penkeep.io>", to_email, subject, html_content)
 
 
 async def send_earnings_alert_email(to_email: str, subject: str, html_content: str) -> bool:
-    return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, subject, html_content)
+    return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, subject, html_content)
+
+
+async def send_account_email(to_email: str, subject: str, html_content: str) -> bool:
+    return await _send_email_via_resend("penKeep <noreply@penkeep.io>", to_email, subject, html_content)
 
 
 def render_alert_evidence(evidence: EvidenceAlert) -> str:
@@ -116,7 +126,7 @@ async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, e
             + '<p>Read the evidence and decide whether your original reason still holds.</p>'
             + _btn(review_url, "Review this evidence")
         )
-        return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", _email_shell("Thesis alert", _R, _R, body))
+        return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", _email_shell("Thesis alert", _R, _R, body))
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">Your thesis may be breaking</h1>'
@@ -129,7 +139,7 @@ async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, e
         + _btn(review_url, "Review your reason")
     )
     html = _email_shell("Thesis alert", _R, _R, body)
-    return _send_email_via_resend(
+    return await _send_email_via_resend(
         "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", html
     )
 
@@ -143,7 +153,7 @@ async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *,
             + '<p>Does this change your view? Keep your decision on record.</p>'
             + _btn(review_url, "Review this evidence")
         )
-        return _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body))
+        return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body))
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">One of your reasons is under pressure</h1>'
@@ -156,7 +166,7 @@ async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *,
         + _btn(review_url, "Review the evidence")
     )
     html = _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body)
-    return _send_email_via_resend(
+    return await _send_email_via_resend(
         "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", html
     )
 
@@ -171,6 +181,4 @@ async def send_password_reset_email(to_email: str, reset_token: str) -> bool:
         + f'<p style="margin:24px 0 0;font-family:{_MONO};font-size:12px;line-height:1.6;color:{_F};">Or copy this link into your browser:<br><span style="color:{_M};word-break:break-all;">{escape(reset_url)}</span></p>'
     )
     html = _email_shell("Account", _F, _M, body)
-    return _send_email_via_resend(
-        "penKeep <noreply@penkeep.io>", to_email, "Reset your password", html
-    )
+    return await send_account_email(to_email, "Reset your password", html)

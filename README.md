@@ -134,6 +134,9 @@ Start from [`backend/.env.example`](backend/.env.example). Important settings in
 | `GEMINI_API_KEY` | Gemini fallback/provider path |
 | `ALPHA_VANTAGE_API_KEY` | Required when `MARKET_DATA_PROVIDER=alpha_vantage` |
 | `RESEND_API_KEY` | Email delivery for digests and account flows |
+| `FRONTEND_URL` | Public frontend origin used in reset links, alerts and digests; use the deployed HTTPS URL outside development |
+| `ENABLE_PUBLIC_REGISTRATION` | Allow new accounts; match the frontend signup flag |
+| `METRICS_TOKEN` | Private reporting token. Blank disables activation and research timing collection. Never include it in a browser build. |
 | `ENABLE_SCHEDULER` | Enables recurring monitoring and digest jobs |
 
 The application can boot without AI-provider keys, but AI-assisted writing and model-based monitoring require a configured provider. Never commit `.env` files or production secrets.
@@ -144,6 +147,9 @@ Frontend deployment variables:
 | --- | --- |
 | `NEXT_PUBLIC_API_URL` | Public backend URL; defaults to local port `8000` in development |
 | `NEXT_PUBLIC_REGISTRATION_OPEN` | Set to `false` to show the waitlist instead of public signup |
+| `NEXT_PUBLIC_ACTIVATION_METRICS` | Build with `true` to offer optional usage measurement. Off by default. |
+
+See the [launch checks](docs/research-first-plan.md#phase-12a-launch-checks) before inviting testers.
 
 ## Verification
 

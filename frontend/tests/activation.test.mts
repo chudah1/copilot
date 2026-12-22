@@ -4,14 +4,17 @@ import test from "node:test";
 process.env.NEXT_PUBLIC_ACTIVATION_METRICS = "true";
 process.env.NEXT_PUBLIC_API_URL = "http://localhost:8011";
 const { activationHeaders, getChoice, recordVisit, setChoice } = await import("../src/lib/activation.ts");
+const { startResearch, recordMilestone } = await import("../src/lib/research-timing.ts");
 
 const storage = new Map<string, string>();
+const session = new Map<string, string>();
 const privacy = { doNotTrack: "0", globalPrivacyControl: false };
 const doc = { visibilityState: "visible" };
 const requests: RequestInit[] = [];
 const follow = () => activationHeaders("POST", "/api/research/following");
 test.beforeEach(() => {
   storage.clear();
+  session.clear();
   requests.length = 0;
   privacy.doNotTrack = "0";
   privacy.globalPrivacyControl = false;
@@ -20,6 +23,11 @@ test.beforeEach(() => {
     window: { configurable: true, value: new EventTarget() },
     document: { configurable: true, value: doc },
     navigator: { configurable: true, value: privacy },
+    sessionStorage: { configurable: true, value: {
+      getItem: (key: string) => session.get(key),
+      setItem: (key: string, value: string) => session.set(key, value),
+      removeItem: (key: string) => session.delete(key),
+    } },
     localStorage: { configurable: true, value: {
       getItem: (key: string) => storage.get(key),
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -29,6 +37,41 @@ test.beforeEach(() => {
     requests.push(init!);
     return new Response(null, { status: 204 });
   };
+});
+
+test("research timings need permission and do not survive withdrawal", (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  startResearch();
+  recordMilestone("report");
+  assert.equal(session.size, 0);
+  assert.ok(setChoice(true));
+  startResearch();
+  now += 1200;
+  privacy.globalPrivacyControl = true;
+  recordMilestone("report");
+  privacy.globalPrivacyControl = false;
+  doc.visibilityState = "hidden";
+  recordMilestone("report");
+  assert.equal(requests.length, 0);
+  doc.visibilityState = "visible";
+  recordMilestone("report");
+  recordMilestone("report");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body, '{"stage":"report","elapsed_ms":1200}');
+  assert.deepEqual(requests[0].headers, { "Content-Type": "application/json", "X-Penkeep-Usage": "allow" });
+  assert.equal(requests[0].credentials, "omit");
+  assert.equal(requests[0].referrerPolicy, "no-referrer");
+  assert.ok(setChoice(false));
+  startResearch();
+  assert.equal(session.size, 0);
+  assert.ok(setChoice(true));
+  recordMilestone("following");
+  assert.equal(requests.length, 1);
+  startResearch();
+  now += 3_600_001;
+  recordMilestone("following");
+  assert.equal(requests.length, 1);
 });
 
 test("no identifier or events before permission, after withdrawal, or with privacy signals", () => {

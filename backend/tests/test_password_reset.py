@@ -115,6 +115,28 @@ async def test_forgot_password_returns_200_for_nonexistent_email(client):
     assert response.json()["message"] == "If that email exists, a reset link has been sent."
 
 
+async def test_password_reset_provider_and_private_failure_logs(monkeypatch, caplog):
+    from app.config import Settings
+    from app.services import email
+
+    recipient = "private@example.test"
+    config = Settings(_env_file=None, frontend_url="https://app.example.test/")
+    monkeypatch.setattr(email.settings, "frontend_url", config.frontend_url)
+    monkeypatch.setattr(email.settings, "resend_api_key", "")
+    with patch.object(email.resend.Emails, "send", return_value={"id": "accepted"}) as send:
+        assert not await email.send_password_reset_email(recipient, "first-token")
+        send.assert_not_called()
+        monkeypatch.setattr(email.settings, "resend_api_key", "test-only")
+        assert await email.send_password_reset_email(recipient, "second-token")
+        message = send.call_args.args[0]
+        assert message["to"] == [recipient]
+        assert 'href="https://app.example.test/reset-password?token=second-token"' in message["html"]
+        send.side_effect = RuntimeError(f"provider error for {recipient} and third-token")
+        assert not await email.send_password_reset_email(recipient, "third-token")
+    assert "RuntimeError" in caplog.text
+    assert recipient not in caplog.text and "third-token" not in caplog.text
+
+
 async def test_reset_password_changes_password(client, db):
     from app.services.auth import hash_password, verify_password
     from app.services.password_reset import create_reset_token

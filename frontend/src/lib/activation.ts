@@ -4,7 +4,8 @@ const key = "penkeep:usage:v1";
 const changed = "penkeep:usage-changed";
 const lifetime = 90 * 24 * 60 * 60 * 1000;
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
-export const measurementEnabled = process.env.NEXT_PUBLIC_ACTIVATION_METRICS === "true";
+const measurementEnabled = process.env.NEXT_PUBLIC_ACTIVATION_METRICS === "true";
+export const timingKey = "penkeep:research-timing:v2";
 
 function disabled() {
   return !measurementEnabled || typeof window === "undefined" ||
@@ -28,12 +29,23 @@ export function getChoice() {
 }
 
 export function subscribeChoice(listener: () => void) {
+  function sync(event: StorageEvent) {
+    if (event.key !== key && event.key !== null) return;
+    clearTiming();
+    listener();
+  }
   window.addEventListener(changed, listener);
-  window.addEventListener("storage", listener);
+  window.addEventListener("storage", sync);
   return () => {
     window.removeEventListener(changed, listener);
-    window.removeEventListener("storage", listener);
+    window.removeEventListener("storage", sync);
   };
+}
+
+function clearTiming() {
+  try {
+    sessionStorage.removeItem(timingKey);
+  } catch { /* Tab storage may be blocked independently of local storage. */ }
 }
 
 export function setChoice(allow: boolean) {
@@ -43,6 +55,7 @@ export function setChoice(allow: boolean) {
     if (getChoice() === next) return true;
     const value = allow ? crypto.randomUUID() : "decline";
     localStorage.setItem(key, value + ":" + Date.now());
+    clearTiming();
     window.dispatchEvent(new Event(changed));
     return getChoice() === next;
   } catch { return false; }

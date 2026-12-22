@@ -4,11 +4,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy import select
 
+from app.config import Settings
 from app.jobs import digest_builder as builder
 from app.models.digest import Digest
 from app.models.holding import Holding
 from app.models.research_follow import ResearchFollow
-from app.services import following_email as email, research_follows as follows
+from app.services import email as mailer, following_email as email, research_follows as follows
 from app.services.digest_schedule import next_run
 from app.services.digest_story import pick_digest_story, story_candidates
 
@@ -51,7 +52,7 @@ def follow(user, ticker="TEST", current=None):
 
 @pytest.fixture
 def delivery(monkeypatch, job_session_factory):
-    send = Mock(return_value=True)
+    send = AsyncMock(return_value=True)
     monkeypatch.setattr(follows, "async_session", job_session_factory)
     monkeypatch.setattr(follows, "get_company_facts", AsyncMock(return_value=("1", {})))
     monkeypatch.setattr(follows, "compare_questions", lambda *args: [figure(14)])
@@ -108,6 +109,30 @@ def digest_send(monkeypatch, job_session_factory):
     monkeypatch.setattr(builder, "async_session", job_session_factory)
     monkeypatch.setattr(builder, "send_digest_email", send)
     return send
+
+
+async def test_digest_requires_provider_acceptance_before_advancing_schedule(db, test_user, monkeypatch, job_session_factory):
+    send = Mock(side_effect=[{}, {"id": "accepted"}])
+    monkeypatch.setattr(mailer.settings, "resend_api_key", "test-only")
+    config = Settings(_env_file=None, frontend_url="https://app.example.test/")
+    monkeypatch.setattr(mailer.settings, "frontend_url", config.frontend_url)
+    monkeypatch.setattr(mailer.resend.Emails, "send", send)
+    monkeypatch.setattr(builder, "async_session", job_session_factory)
+    test_user.preferences = {"following_digest": True}
+    db.add(follow(test_user))
+    await db.commit()
+
+    await builder.run_digest_builder()
+    failed = (await db.scalars(select(Digest))).one()
+    assert failed.status == "failed" and failed.sent_at is None
+    await builder.run_digest_builder()
+    await builder.run_digest_builder()
+    sent = (await db.scalars(select(Digest).where(Digest.status == "sent"))).one()
+    assert sent.sent_at is not None and send.call_count == 2
+    message = send.call_args.args[0]
+    assert message["to"] == [test_user.email]
+    assert 'href="https://app.example.test/research?company=TEST"' in message["html"]
+    assert 'href="https://app.example.test/settings"' in message["html"]
 
 
 async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client, auth_headers):

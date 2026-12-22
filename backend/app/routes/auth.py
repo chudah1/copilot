@@ -88,6 +88,16 @@ def _set_auth_cookies(
     )
 
 
+async def _user_by_email(db: AsyncSession, email: str) -> User | None:
+    # Older accounts may share a spelling apart from case. Keep exact logins
+    # working, but never guess which account should receive a reset or session.
+    exact = await db.scalar(select(User).where(User.email == email))
+    if exact is not None:
+        return exact
+    matches = (await db.scalars(select(User).where(func.lower(User.email) == email.lower()).limit(2))).all()
+    return matches[0] if len(matches) == 1 else None
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("3/minute")
 async def register(request: Request, body: RegisterRequest, response: Response, background_tasks: BackgroundTasks,
@@ -98,13 +108,20 @@ async def register(request: Request, body: RegisterRequest, response: Response, 
             detail="Public registration is currently closed. Join the waitlist and we'll email you access.",
         )
 
-    result = await db.execute(select(User).where(User.email == body.email))
-    if result.scalar_one_or_none() is not None:
+    email = body.email.lower()
+    exists = select(User.id).where(func.lower(User.email) == email)
+    if await db.scalar(exists):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-    user = User(email=body.email, password_hash=hash_password(body.password))
+    user = User(email=email, password_hash=hash_password(body.password))
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if not await db.scalar(exists):
+            raise
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered") from None
     after_save(request, background_tasks, db, "signed_up")
     await db.refresh(user)
 
@@ -117,8 +134,7 @@ async def register(request: Request, body: RegisterRequest, response: Response, 
 @router.post("/login", response_model=TokenResponse)
 @limiter.limit("5/minute")
 async def login(request: Request, body: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == body.email))
-    user = result.scalar_one_or_none()
+    user = await _user_by_email(db, body.email)
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
@@ -262,8 +278,7 @@ async def me(user: User = Depends(get_current_user)):
 @router.post("/forgot-password")
 @limiter.limit("3/10minute")
 async def forgot_password(request: Request, body: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == body.email))
-    user = result.scalar_one_or_none()
+    user = await _user_by_email(db, body.email)
     if user is not None:
         raw_token = await create_reset_token(user.id, db)
         await send_password_reset_email(user.email, raw_token)

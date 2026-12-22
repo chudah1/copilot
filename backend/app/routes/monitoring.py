@@ -754,7 +754,7 @@ async def get_thesis_coverage_retrieval_compare(
 
 
 def require_metrics_token(x_metrics_token: str | None = Header(default=None)):
-    if not settings.metrics_token:
+    if not settings.metrics_token.strip():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     if not secrets.compare_digest((x_metrics_token or "").encode(), settings.metrics_token.encode()):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")

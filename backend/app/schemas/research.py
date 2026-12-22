@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FinancialSource(BaseModel):
@@ -42,6 +42,7 @@ class FollowReview(BaseModel):
 
 
 class ResearchTiming(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     stage: Literal["report", "following"]
     elapsed_ms: int = Field(ge=0, le=3_600_000)
 

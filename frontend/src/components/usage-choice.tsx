@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { X } from "lucide-react";
 import { getChoice, recordVisit, setChoice, subscribeChoice } from "@/lib/activation";
@@ -13,8 +14,9 @@ function useChoice() {
 function Explanation() {
   return (
     <p className="text-sm leading-relaxed text-muted-foreground">
-      A random browser ID lets us count visits, reports, signups, follows and saved reasons for 90 days.
-      We don’t include company names, account details or what you write. You can change this in Usage preferences.
+      With your permission, we use a random browser ID for 90 days to count visits, reports, signups,
+      follows and saved reasons. We also time the first report and follow.{" "}
+      <Link className="text-primary underline underline-offset-2" href="/privacy#usage">How it works</Link>
     </p>
   );
 }
@@ -78,18 +80,19 @@ export function UsageChoice() {
   );
 }
 
-export function UsagePreferences({ settings = false }: { settings?: boolean }) {
+export function UsagePreferences({ settings = false, inline = false }: { settings?: boolean; inline?: boolean }) {
   const choice = useChoice();
-  if (choice === "disabled") return null;
+  if (choice === "disabled") return inline ? <p role="status">Usage measurement is off in this browser.</p> : null;
   const controls = (
     <div className="max-w-xl space-y-3">
-      <Explanation />
+      {!inline && <Explanation />}
       <div className="max-w-64"><Choices choice={choice} /></div>
       <p role="status" className="text-xs text-muted-foreground">
         {choice === "allow" ? "Usage measurement is on." : "Usage measurement is off."} Changes apply immediately in this browser.
       </p>
     </div>
   );
+  if (inline) return controls;
   if (settings) return (
     <section className="grid gap-4 border-t py-8 sm:grid-cols-[30%_1fr] sm:gap-8">
       <h2 className="text-lg font-semibold tracking-tight">Usage preferences</h2>

@@ -28,6 +28,9 @@ export function AuthShell({
           </header>
           {children}
           {footer}
+          <p className="text-center text-sm text-muted-foreground">
+            <Link href="/privacy" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4 hover:text-primary">Privacy policy</Link>
+          </p>
         </div>
       </section>
     </main>

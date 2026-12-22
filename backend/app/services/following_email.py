@@ -1,5 +1,4 @@
 """Filing comparisons for Following emails. No price, thesis or AI inference."""
-import asyncio
 from datetime import date
 from hashlib import sha256
 from html import escape
@@ -123,7 +122,7 @@ async def send_following_alert(user, rows):
             f'<p><a href="{url}" style="color:#174D31">Manage Following emails</a></p>')
     message = _email_shell("Following", "#174D31", "#174D31", body)
     key = sha256(f"{user.id}:{message}".encode()).hexdigest()
-    return await asyncio.to_thread(
-        _send_email_via_resend, "penKeep <alerts@penkeep.io>", user.email, subject, message,
+    return await _send_email_via_resend(
+        "penKeep <alerts@penkeep.io>", user.email, subject, message,
         idempotency_key="following/" + key,
     )
