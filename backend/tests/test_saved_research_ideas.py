@@ -41,7 +41,8 @@ async def test_save_preserves_first_snapshot_without_following_or_monitoring(cli
     result = await client.post(URL, headers=auth_headers, json={"idea": IDEA})
     assert result.status_code == 200, result.text
     saved = result.json()
-    assert set(saved) == {"id", "created_at", "idea"}
+    assert set(saved) == {"id", "created_at", "idea", "tracks"}
+    assert saved["tracks"] == []
     assert saved["idea"] == IDEA
     changed = {**IDEA, "question": "  WHAT IF   shipping costs rise?  ", "title": "New title"}
     duplicate = await client.post(URL, headers=auth_headers, json={"idea": changed})

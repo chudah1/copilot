@@ -2,6 +2,7 @@
 from datetime import date
 from hashlib import sha256
 from html import escape
+from itertools import groupby
 from urllib.parse import quote
 
 from app.config import settings
@@ -111,12 +112,33 @@ def render_following(rows, *, alerts=False):
     return updated, preview, "".join(parts)
 
 
-async def send_following_alert(user, rows):
+def _render_ideas(ideas):
+    """The alert query orders comparisons by idea and ticker for stable retries."""
+    base = settings.frontend_url.rstrip("/")
+    parts = []
+    for (idea_id, title), group in groupby(ideas, key=lambda pair: (pair[0].idea_id, pair[1])):
+        href = escape(f"{base}/research/ideas?id={idea_id}")
+        parts.append(
+            '<div style="padding:16px 0;border-top:1px solid #C8BBA8">'
+            f'<a style="color:#174D31;font-weight:600" href="{href}">Idea: {escape(title)} &rarr;</a>'
+        )
+        for track, _ in group:
+            parts.append(f'<p><strong>{escape(track.ticker)}</strong></p>')
+            parts.append(_figure(track.latest, track.reviewed))
+        parts.append("</div>")
+    return "".join(parts)
+
+
+async def send_following_alert(user, rows, *, ideas=()):
     tickers, _, html = render_following(rows, alerts=True)
-    if not tickers:
+    if not tickers and not ideas:
         return False
-    count = len(tickers)
-    subject = f"{tickers[0]}: new filing figures" if count == 1 else f"New figures for {count} companies you follow"
+    if ideas:
+        html += _render_ideas(ideas)
+        subject = "New filing figures for your companies and ideas" if tickers else "New filing figures for your tracked ideas"
+    else:
+        count = len(tickers)
+        subject = f"{tickers[0]}: new filing figures" if count == 1 else f"New figures for {count} companies you follow"
     url = escape(settings.frontend_url.rstrip("/") + "/settings#following-emails")
     body = (f'<h2>{escape(subject)}</h2>{html}'
             f'<p><a href="{url}" style="color:#174D31">Manage Following emails</a></p>')

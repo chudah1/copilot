@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clearIdeaDrafts, comparisonPath, draftPath, ideaFigure, ideaSavePreview, readIdea, rememberIdea,
-  requestIdeaSave, takeIdeaSave, type ResearchIdea,
+  ideaFeed, requestIdeaSave, takeIdeaSave, trackOptions, type ResearchIdea, type IdeaTrack,
 } from "../src/lib/research-ideas.ts";
 import type { ResearchSnapshot } from "../src/lib/research-report.ts";
 
@@ -28,7 +28,8 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
   assert.deepEqual(readIdea(id), idea);
   assert.equal(ideaSavePreview(next), null);
   assert.ok(requestIdeaSave(id));
-  assert.deepEqual(ideaSavePreview(next), idea);
+  assert.deepEqual(ideaSavePreview(next), { ...idea, configure: false });
+  assert.deepEqual(ideaSavePreview(next + "&configure=1"), { ...idea, configure: true });
   assert.equal(takeIdeaSave("wrong-id"), false);
   assert.ok(takeIdeaSave(id));
   assert.equal(takeIdeaSave(id), false);
@@ -55,9 +56,34 @@ test("sales must match the company, period and SEC sources", () => {
     metrics: [{ key: "revenue", label: "Sales", value: 0, unit: "USD", sources: [source, source], definition: "", question: "" }],
   };
   assert.equal(ideaFigure(report, "CEG")?.metric.value, 0);
+  assert.equal(trackOptions("CEG", report)[0]?.value, 0);
+  assert.deepEqual(trackOptions("CEG", { ...report, period: "quarterly" }), []);
+  assert.deepEqual(trackOptions("ETN", report), []);
+  assert.deepEqual(trackOptions("CEG", { ...report, period_end: "2024-12-31" }), []);
   assert.equal(ideaFigure(report, "CEG")?.sources.length, 1);
   assert.equal(ideaFigure(report, "VRT"), null);
   assert.equal(ideaFigure({ ...report, period_end: "2024-12-31" }, "CEG"), null);
   source.url = "https://www.sec.gov.example.org/Archives/example";
   assert.equal(ideaFigure(report, "CEG"), null);
+  assert.deepEqual(trackOptions("CEG", report), []);
+});
+
+test("idea updates come first, including unread changes from before a filing outage", () => {
+  const checked_at = "2026-04-01T09:00:00Z";
+  const initial: IdeaTrack["reviewed"] = {
+    key: "revenue", label: "Revenue", unit: "USD", period: "annual", period_end: "2025-12-31",
+    value: 100, as_of: "2026-03-01", question: "How much did it sell?",
+    sources: [{ url: "https://www.sec.gov/Archives/example", filed_at: "2026-02-01", period_end: "2025-12-31" }],
+  };
+  const same = { ticker: "CEG", reviewed: initial, latest: { ...initial, period_end: "2026-12-31" }, checked_at };
+  const gap = { ...same, latest: null, failed_at: checked_at };
+  const changed = { ...gap, latest: { ...initial, value: 120 } };
+  const saved = (id: string, tracks: IdeaTrack[]) => ({ id, tracks, idea, created_at: checked_at });
+  const rows = [saved("saved", []), saved("quiet", [same]), saved("gap", [gap]), saved("alert", [changed])];
+  const feed = ideaFeed(rows);
+  assert.deepEqual(feed.map(({ row, changes, gap }) => [row.id, changes.length, gap]), [
+    ["alert", 1, true], ["gap", 0, true], ["quiet", 0, false], ["saved", 0, false],
+  ]);
+  assert.deepEqual(trackOptions("CEG", undefined, changed), [changed.latest]);
+  assert.deepEqual(trackOptions("CEG", undefined, gap), [initial]);
 });

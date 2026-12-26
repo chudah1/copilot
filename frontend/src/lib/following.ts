@@ -61,7 +61,8 @@ export function figureUpdate(prior: ResearchQuestion, latest: ResearchQuestion) 
   return latest.period === "quarterly" ? "New quarter" : latest.period === "annual" ? "New financial year" : "New 12-month period";
 }
 
-export function comparedValues(prior: ResearchQuestion, latest: ResearchQuestion) {
+type ComparableValue = Pick<ResearchQuestion, "unit" | "key" | "value">;
+export function comparedValues(prior: ComparableValue, latest: ComparableValue) {
   const labels = [metricValue(prior), metricValue(latest)];
   if (prior.value === latest.value || labels[0] !== labels[1]) return labels;
   // Use more precision only when the usual rounding would hide a revision.

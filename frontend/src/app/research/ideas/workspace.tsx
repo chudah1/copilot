@@ -10,8 +10,7 @@ import { IdeaSearch } from "@/components/research/idea-search";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { fetchReport } from "@/lib/report-request";
-import { reportPath, type ResearchSnapshot } from "@/lib/research-report";
+import { IdeaFollow, useIdeaReport, type IdeaReport } from "./idea-follow";
 import { metricValue } from "@/lib/research-intent";
 import {
   comparisonPath, draftPath, ideaFigure, ideaPath, ideasEndpoint, readIdea, requestIdeaSave,
@@ -19,10 +18,8 @@ import {
 } from "@/lib/research-ideas";
 import styles from "./ideas.module.css";
 
-function CompanyFigure({ ticker }: { ticker: string }) {
-  const { data, error, isLoading } = useSWR<ResearchSnapshot>(reportPath(ticker), fetchReport, {
-    shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 30_000,
-  });
+function CompanyFigure({ ticker, report }: { ticker: string; report: IdeaReport }) {
+  const { data, error, isLoading } = report;
   const figure = data && ideaFigure(data, ticker);
   if (!figure) return <p className={styles.note}>
     {isLoading ? "Checking filings…" : error ? "Couldn’t load figures." : "No comparable sales figure available."}
@@ -41,7 +38,7 @@ function CompanyFigure({ ticker }: { ticker: string }) {
   </div>;
 }
 
-function Business({ company }: { company: IdeaCompany }) {
+function Business({ company, report }: { company: IdeaCompany; report: IdeaReport }) {
   const { ticker, name, connection, role, check, filing_url } = company;
   return <article id={"company-" + ticker} className={styles.company}>
     <div>
@@ -57,7 +54,7 @@ function Business({ company }: { company: IdeaCompany }) {
       {filing_url?.startsWith("https://www.sec.gov/Archives/edgar/data/") &&
         <a className={styles.link} href={filing_url} target="_blank" rel="noreferrer">Read the annual report <ArrowUpRight size={14} /></a>}
     </div>
-    <CompanyFigure ticker={ticker} />
+    <CompanyFigure ticker={ticker} report={report} />
   </article>;
 }
 
@@ -68,7 +65,9 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const resume = useSearchParams().get("save") === "1";
+  const params = useSearchParams();
+  const resume = params.get("save") === "1";
+  const configure = params.get("configure") === "1";
 
   const save = useCallback(async () => {
     setBusy(true);
@@ -76,12 +75,12 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
     try {
       const row = await api.post<SavedIdea>(ideasEndpoint, { idea });
       void mutate([ideasEndpoint, sessionVersion]);
-      router.replace(savedIdeaPath(row.id), { scroll: false });
+      router.replace(savedIdeaPath(row.id) + (configure && !row.tracks?.length ? "&configure=1" : ""), { scroll: false });
     } catch {
       setError("We couldn’t save your idea. Try again.");
       setBusy(false);
     }
-  }, [idea, mutate, router, sessionVersion]);
+  }, [configure, idea, mutate, router, sessionVersion]);
 
   useEffect(() => {
     if (!resume || !isAuthenticated || isLoading || saved) return;
@@ -108,11 +107,10 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
   const next = encodeURIComponent(draftPath(draft) + "&save=1");
   return <div className={styles.actions}>
     {saved ? confirm ? <>
-      <span>Remove this saved idea?</span>
+      <span>{saved.tracks?.length ? "Remove this idea and stop checking its figures?" : "Remove this saved idea?"}</span>
       <button disabled={busy} className={styles.link} onClick={() => setConfirm(false)}>Cancel</button>
       <button disabled={busy} className={styles.remove} onClick={() => void remove(saved.id)}>Remove</button>
     </> : <>
-      <span role="status"><Check size={16} /> Saved {dateLabel(saved.created_at.slice(0, 10))}</span>
       <button className={styles.link} onClick={() => setConfirm(true)}>Remove idea</button>
     </> : isAuthenticated ? <button className={styles.primary} onClick={save} disabled={busy}>
       <Bookmark size={16} /> {busy ? "Saving…" : "Save idea"}
@@ -129,11 +127,24 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
 
 function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: string; saved?: SavedIdea }) {
   const [editing, setEditing] = useState(false);
+  const { isLoading } = useAuth();
+  const configure = useSearchParams().get("configure") === "1";
+  const following = Boolean(saved?.tracks?.length);
+  // An outline always contains two or three businesses. Reuse the same snapshots
+  // for the page, example and figure picker, including retries.
+  const reports = [
+    useIdeaReport(idea.companies[0].ticker),
+    useIdeaReport(idea.companies[1].ticker),
+    useIdeaReport(idea.companies[2]?.ticker),
+  ];
+  const follow = !isLoading && <IdeaFollow idea={idea} reports={reports} draft={draft} saved={saved}
+    startOpen={!!saved && configure} />;
   return <>
     <header className={styles.header}>
       <div className={styles.toolbar}>
         <span className={styles.note}>{idea.mode === "guide" ? "Research guide" : "AI-generated research outline"}</span>
-        <SaveAction idea={idea} draft={draft} saved={saved} />
+        {saved ? <span className={styles.saved}><Check size={14} /> Saved {dateLabel(saved.created_at.slice(0, 10))}</span>
+          : <SaveAction idea={idea} draft={draft} />}
       </div>
       <h1>{idea.title}</h1>
       <div className={styles.question}>
@@ -143,11 +154,12 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
         </button>
       </div>
       {editing && <IdeaSearch initial={idea.question} compact />}
-      <div className={styles.index}>
+      {following ? follow : <div className={styles.index}>
         {idea.companies.map(c => <a key={c.ticker} href={"#company-" + c.ticker}>{c.name}</a>)}
-      </div>
+      </div>}
       <p className={styles.lead}>{idea.explanation}</p>
       <aside><h2>What could go wrong?</h2><p>{idea.counterpoint}</p></aside>
+      {!following && follow}
     </header>
     <section aria-labelledby="businesses">
       <div className={styles.toolbar}>
@@ -159,10 +171,10 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
       <p className={styles.note}>Figures cover each whole company. They don’t show how much it earns from this idea.</p>
       {idea.mode === "generated" && <p className={styles.note}>Check the connections against the filings. They’re suggestions for research, not verified findings.</p>}
       <div className={styles.companies}>
-        {idea.companies.map(company => <Business key={company.ticker} company={company} />)}
+        {idea.companies.map((company, i) => <Business key={company.ticker} company={company} report={reports[i]} />)}
       </div>
     </section>
-    <p className={styles.note}>Saving keeps this outline in Research. Figures refresh when you reopen it. To get updates, follow a company from its report.</p>
+    {saved && <SaveAction idea={idea} draft={draft} saved={saved} />}
   </>;
 }
 

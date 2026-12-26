@@ -1,12 +1,14 @@
 """Compare like-for-like SEC figures, independently of the portfolio alert pipeline."""
 import logging
 from datetime import datetime, timezone
+from math import isfinite
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.database import async_session
 from app.models.research_follow import ResearchFollow
+from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.models.user import User
 from app.services.user_preferences import get_user_prefs
 from app.services.following_email import changes, send_following_alert
@@ -18,18 +20,47 @@ from app.services.edgar import get_company_facts
 logger = logging.getLogger(__name__)
 
 
+def company_cik(company) -> str | None:
+    """Check the ticker mapping against the issuer in the SEC response when present."""
+    if not company:
+        return None
+    cik, facts = company
+    digits = str(cik)
+    if not (1 <= len(digits) <= 10 and digits.isascii() and digits.isdecimal()):
+        return None
+    issuer = digits.lstrip("0")
+    if not issuer or str(facts.get("cik", cik)).lstrip("0") != issuer:
+        return None
+    return issuer
+
+
+def idea_changed(track: IdeaTrack, *, alerts=False) -> bool:
+    """New dates alone aren't changes. A gap doesn't erase an unread comparison."""
+    if not track.latest or track.latest["value"] == track.reviewed["value"]:
+        return False
+    return not alerts or (track.failed_at is None and track.latest["value"] != track.notified["value"])
+
+
+def _alerts_enabled(user: User) -> bool:
+    prefs = get_user_prefs(user)
+    return prefs.email_enabled and prefs.following_alerts
+
+
 def latest_figures(ticker, company, period, reports):
     if period not in reports:
         cik, facts = company
         today = datetime.now(timezone.utc).date()
         report = CompanyResearchResponse.model_validate(build_company_research(ticker, cik, facts, today, period))
+        if report.status != "available" or report.period != period or not report.period_end:
+            reports[period] = {}
+            return reports[period]
         reports[period] = {
             metric.key: {
                 **metric.model_dump(mode="json", exclude={"definition"}),
                 "period": period, "as_of": today.isoformat(), "period_end": report.period_end.isoformat(),
             }
             for metric in report.metrics
-            if metric.value is not None and metric.sources and report.period_end
+            if metric.value is not None and isfinite(metric.value) and metric.sources
         }
     return reports[period]
 
@@ -45,6 +76,23 @@ def compare_questions(ticker, company, questions, reports):
         else:
             latest.append({**figure, "question": question["question"]})
     return latest
+
+
+def _filing_order(figure):
+    return figure["period_end"], max(s["filed_at"] for s in figure["sources"])
+
+
+def _check_idea(track: IdeaTrack, company, issuer: str, reports, now: datetime):
+    latest = None
+    if issuer == track.cik.lstrip("0"):
+        [latest] = compare_questions(track.ticker, company, [track.reviewed], reports)
+    # A stale feed can also undo an *unreviewed* period or a later amendment.
+    if not latest or _filing_order(latest) < _filing_order(track.latest or track.reviewed):
+        track.failed_at = now
+        return
+    track.latest = latest
+    track.checked_at = now
+    track.failed_at = None
 
 
 async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
@@ -75,57 +123,89 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
 
 async def _deliver_updates(user_id, tickers):
     async with async_session() as db:
-        user = await db.get(User, user_id)
-        if not user:
-            return True
-        prefs = get_user_prefs(user)
-        if not prefs.email_enabled or not prefs.following_alerts:
+        user = await db.get(User, user_id, with_for_update=True)
+        if not user or not _alerts_enabled(user):
             return True
         # Re-read after refresh: a review, unfollow or second worker may have won.
         rows = await db.scalars(select(ResearchFollow).where(
             ResearchFollow.user_id == user_id, ResearchFollow.ticker.in_(tickers)
         ).order_by(ResearchFollow.ticker).with_for_update())
         pending = [row for row in rows if changes(row, alerts=True)]
-        if not pending:
+        tracks = await db.execute(
+            select(IdeaTrack, SavedResearchIdea.idea["title"].as_string())
+            .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
+            .where(SavedResearchIdea.user_id == user_id, IdeaTrack.ticker.in_(tickers))
+            .order_by(IdeaTrack.idea_id, IdeaTrack.ticker)
+            .with_for_update(of=IdeaTrack)
+        )
+        ideas = [(track, title) for track, title in tracks if idea_changed(track, alerts=True)]
+        if not pending and not ideas:
             return True
-        if not await send_following_alert(user, pending):
+        if not await send_following_alert(user, pending, ideas=ideas):
             return False
         for row in pending:
             row.notified = [new or old for new, old in zip(row.latest, row.notified or row.reviewed, strict=True)]
+        for track, _ in ideas:
+            track.notified = track.latest
         await db.commit()
         return True
+
+
+async def _refresh_ticker(ticker):
+    company = await get_company_facts(ticker)
+    issuer = company_cik(company)
+    if not issuer:
+        raise ValueError("Could not verify SEC issuer")
+    reports = {}
+    changed_users = set()
+    async with async_session() as db:
+        rows = await db.execute(select(ResearchFollow, User).join(
+            User, User.id == ResearchFollow.user_id
+        ).where(ResearchFollow.ticker == ticker).with_for_update(of=ResearchFollow))
+        tracks = await db.execute(
+            select(IdeaTrack, User)
+            .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
+            .join(User, User.id == SavedResearchIdea.user_id)
+            .where(IdeaTrack.ticker == ticker)
+            .with_for_update(of=IdeaTrack)
+        )
+        now = datetime.now(timezone.utc)
+        for row, user in rows:
+            row.latest = compare_questions(ticker, company, row.reviewed, reports)
+            row.checked_at = now
+            if changes(row, alerts=True) and _alerts_enabled(user):
+                changed_users.add(row.user_id)
+        for track, user in tracks:
+            _check_idea(track, company, issuer, reports, now)
+            if idea_changed(track, alerts=True) and _alerts_enabled(user):
+                changed_users.add(user.id)
+        await db.commit()
+    return changed_users
 
 
 async def refresh_follows():
     """Fetch once per ticker and compute each period once, regardless of follower count."""
     async with async_session() as db:
-        tickers = list(await db.scalars(select(ResearchFollow.ticker).distinct()))
+        tickers = list(await db.scalars(select(ResearchFollow.ticker).union(select(IdeaTrack.ticker))))
     failures = 0
     recipients = {}
     for ticker in tickers:
+        started = datetime.now(timezone.utc)
         try:
-            company = await get_company_facts(ticker)
-            if not company:
-                failures += 1
-                continue
-            reports = {}
-            async with async_session() as db:
-                rows = await db.execute(select(ResearchFollow, User).join(
-                    User, User.id == ResearchFollow.user_id
-                ).where(ResearchFollow.ticker == ticker).with_for_update(of=ResearchFollow))
-                changed_users = []
-                for row, user in rows:
-                    row.latest = compare_questions(ticker, company, row.reviewed, reports)
-                    row.checked_at = datetime.now(timezone.utc)
-                    prefs = get_user_prefs(user)
-                    if prefs.email_enabled and prefs.following_alerts and changes(row, alerts=True):
-                        changed_users.append(row.user_id)
-                await db.commit()
-                for user_id in changed_users:
-                    recipients.setdefault(user_id, []).append(ticker)
+            for user_id in await _refresh_ticker(ticker):
+                recipients.setdefault(user_id, []).append(ticker)
         except Exception:
             failures += 1
             logger.exception("Could not refresh followed company %s", ticker)
+            # Preserve every last good comparison, including unreviewed changes.
+            try:
+                async with async_session() as db:
+                    await db.execute(update(IdeaTrack).where(
+                        IdeaTrack.ticker == ticker, IdeaTrack.checked_at <= started
+                    ).values(failed_at=datetime.now(timezone.utc)))
+                    await db.commit()
+            except Exception:
+                logger.exception("Could not record failed idea check for %s", ticker)
     failed_emails = 0
     for user_id, symbols in recipients.items():
         try:

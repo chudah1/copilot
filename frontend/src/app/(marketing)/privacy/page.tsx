@@ -59,7 +59,8 @@ export default function PrivacyPage() {
         <p>
           We save the companies you follow, holdings you add, questions, notes and decisions.
           When you save a research idea, your question and the outline stay in Research until you remove them.
-          We use them to show your history and check company updates against what you wrote.
+          If you follow an idea, we keep the figures you select and your last comparison until you stop following it.
+          We use these records to show your history and check for changes in company filings.
           Your preferences tell us which alerts, reminders and digests to send.
         </p>
       </Section>

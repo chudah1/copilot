@@ -9,14 +9,23 @@ import { SavedIdeas, useSavedIdeas } from "@/components/research/saved-ideas";
 import { ResearchStart } from "@/components/research/idea-search";
 import { StoryShelf } from "@/components/stories/story-library";
 import { startResearch } from "@/lib/research-timing";
+import { hasIdeaChange } from "@/lib/research-ideas";
 import { StressTestSearch } from "../_mkt/stress-test-search";
 import styles from "./research.module.css";
 
-function FollowingFromEmail() {
+function ResearchLibrary() {
   const ticker = useSearchParams().get("company")?.toUpperCase();
   const { isAuthenticated, isLoading } = useAuth();
   const { data } = useFollowing();
-  if (!ticker || !/^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(ticker)) return <FollowingList full />;
+  const ideas = useSavedIdeas();
+  if (!ticker || !/^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(ticker)) {
+    const ideasFirst = ideas.data?.some(row => row.tracks?.some(hasIdeaChange));
+    return <>
+      {ideasFirst && <SavedIdeas />}
+      <FollowingList full />
+      {!ideasFirst && <SavedIdeas />}
+    </>;
+  }
   if (isLoading) return <p role="status">Loading companies…</p>;
   if (!isAuthenticated) {
     const next = encodeURIComponent(`/research?company=${ticker}`);
@@ -27,6 +36,7 @@ function FollowingFromEmail() {
       You’re not following {ticker} on this account. <Link className="underline" href={`/research/${ticker}`}>Open the report</Link>
     </p>}
     <FollowingList key={ticker} full company={ticker} />
+    <SavedIdeas />
   </>;
 }
 
@@ -45,8 +55,7 @@ export default function ResearchLandingPage() {
       </div>
       {returning ? <StressTestSearch showExamples={false} /> : <ResearchStart><StressTestSearch /></ResearchStart>}
     </header>
-    <Suspense><FollowingFromEmail /></Suspense>
-    <SavedIdeas />
+    <Suspense><ResearchLibrary /></Suspense>
     <StoryShelf />
   </div>;
 }

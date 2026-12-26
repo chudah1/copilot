@@ -50,7 +50,8 @@ function LoginPageInner() {
     <AuthShell
 
       title={follow?.questions ? `Follow ${follow.ticker}` : "Welcome back"}
-      description={idea ? `Sign in to save “${idea.title}” in Research.` : undefined}
+      description={idea?.configure ? `Sign in to save “${idea.title}” and choose which figures to follow.`
+        : idea ? `Sign in to save “${idea.title}” in Research.` : undefined}
       context={follow && <FollowPreview follow={follow} />}
       footer={(
         <p className="text-sm font-medium text-center">

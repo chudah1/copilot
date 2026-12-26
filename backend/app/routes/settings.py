@@ -6,6 +6,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
 from app.models.research_follow import ResearchFollow
+from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.services.user_preferences import UserPreferences, get_user_prefs
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -35,5 +36,13 @@ async def update_settings(
         rows = await db.scalars(select(ResearchFollow).where(ResearchFollow.user_id == user.id).with_for_update())
         for row in rows:
             row.notified = row.latest
+        tracks = await db.scalars(
+            select(IdeaTrack)
+            .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
+            .where(SavedResearchIdea.user_id == user.id)
+            .with_for_update(of=IdeaTrack)
+        )
+        for track in tracks:
+            track.notified = track.latest or track.reviewed
     await db.commit()
     return get_user_prefs(user)

@@ -5,6 +5,7 @@ import { ArrowRight, ArrowUpRight, Check, ChevronDown, Plus, X } from "lucide-re
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { followingEndpoint as endpoint, useFollowing } from "./use-following";
+import { SavedIdeas } from "./saved-ideas";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
@@ -166,6 +167,13 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
 }
 
 export function FollowingList({ full = false, company }: { full?: boolean; company?: string }) {
+  return <>
+    {!full && <SavedIdeas updatesOnly />}
+    <CompanyList full={full} company={company} />
+  </>;
+}
+
+function CompanyList({ full, company }: { full: boolean; company?: string }) {
   const { data, error, mutate, isLoading } = useFollowing();
   const week = useWeeklyChallenge();
   const [onlyUpdates, setOnlyUpdates] = useState(false);
@@ -181,7 +189,7 @@ export function FollowingList({ full = false, company }: { full?: boolean; compa
   return <section className={styles.feed} aria-label="Following">
     <div className={styles.header}>
       <div>
-        <h2>Following <span>{data.length}</span></h2>
+        <h2>Companies you follow <span>{data.length}</span></h2>
         <p role="status">{updates.length ? `${updates.length} ${updates.length === 1 ? "company has" : "companies have"} unread updates.` : "No unread updates."} We check filings daily.</p>
         {full && <Link className="text-sm text-primary underline underline-offset-4" href="/settings#following-emails">Choose email updates</Link>}
       </div>

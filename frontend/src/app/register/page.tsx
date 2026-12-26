@@ -72,7 +72,8 @@ function RegisterPageInner() {
     <AuthShell
 
       title={idea ? "Save your research" : follow?.questions ? `Follow ${follow.ticker}` : "Create your account"}
-      description={idea ? `We’ll save “${idea.title}” in Research. You can come back to it any time.`
+      description={idea?.configure ? `We’ll save “${idea.title}”. Next, you’ll choose which figures to follow.`
+        : idea ? `We’ll save “${idea.title}” in Research. You can come back to it any time.`
         : follow ? undefined : "Save companies and see what changes in their filings. No portfolio needed."}
       context={follow && <FollowPreview follow={follow} />}
       footer={(

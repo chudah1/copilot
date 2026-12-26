@@ -1,4 +1,5 @@
 import type { ResearchSnapshot } from "./research-report";
+import type { ResearchQuestion } from "./research-intent";
 
 export type IdeaCompany = {
   ticker: string;
@@ -18,11 +19,53 @@ export type ResearchIdea = {
   mode: "guide" | "generated";
 };
 
-export type SavedIdea = { id: string; idea: ResearchIdea; created_at: string };
+export type IdeaTrack = {
+  ticker: string;
+  reviewed: ResearchQuestion;
+  latest?: ResearchQuestion | null;
+  checked_at: string;
+  failed_at?: string | null;
+};
+export type SavedIdea = { id: string; idea: ResearchIdea; created_at: string; tracks?: IdeaTrack[] };
+export type Selection = { ticker: string; key: string; period: "annual" | "ttm" };
 export const ideasEndpoint = "/api/research/ideas";
 export const ideaPath = "/research/ideas";
 export const savedIdeaPath = (id: string) => ideaPath + "?id=" + encodeURIComponent(id);
 export const draftPath = (id: string) => ideaPath + "?draft=" + encodeURIComponent(id);
+
+export function hasIdeaChange(track: IdeaTrack) {
+  return Boolean(track.latest && track.latest.value !== track.reviewed.value);
+}
+
+export function ideaFeed(rows: SavedIdea[]) {
+  return rows.map(row => {
+    const tracks = row.tracks ?? [];
+    const changes = tracks.filter(hasIdeaChange);
+    const gap = tracks.some(track => track.failed_at || !track.latest);
+    return { row, changes, gap, priority: changes.length ? 0 : gap ? 1 : tracks.length ? 2 : 3 };
+  }).sort((a, b) => a.priority - b.priority);
+}
+
+const supported = ["revenue_growth", "revenue", "net_income", "operating_margin", "operating_cash_flow", "free_cash_flow"];
+
+// Keep the previous selection even if its filings are temporarily unavailable.
+// A different period is a different baseline, even for the same metric.
+export function trackOptions(ticker: string, report?: ResearchSnapshot, track?: IdeaTrack) {
+  const options: ResearchQuestion[] = [];
+  if (report?.ticker === ticker && report.status === "available" && report.period_end && report.period !== "quarterly") {
+    for (const key of supported) {
+      const metric = report.metrics.find(item => item.key === key);
+      if (!metric || metric.value === null || !Number.isFinite(metric.value)
+        || !metric.sources.some(source => source.period_end === report.period_end)
+        || !metric.sources.every(source => source.url.startsWith("https://www.sec.gov/Archives/"))) continue;
+      options.push({ ...metric, value: metric.value, period: report.period, period_end: report.period_end, as_of: report.as_of });
+    }
+  }
+  if (track && !options.some(item => item.key === track.reviewed.key && item.period === track.reviewed.period)) {
+    options.unshift(track.latest ?? track.reviewed);
+  }
+  return options;
+}
 
 export const examples = [
   "Who supplies the electricity and equipment AI data centres need?",
@@ -96,7 +139,8 @@ export function ideaSavePreview(next: string | null) {
   const id = params.get("draft");
   try {
     if (!id || params.get("save") !== "1" || sessionStorage.getItem(pendingKey) !== id) return null;
-    return readIdea(id);
+    const idea = readIdea(id);
+    return idea && { ...idea, configure: params.get("configure") === "1" };
   } catch { return null; }
 }
 

@@ -25,9 +25,15 @@ const idea = {
   ],
 };
 const id = "3c1c6b26-5f37-4453-b17d-334d81710970";
-const filing = { url: "https://www.sec.gov/Archives/example", filed_at: "2026-05-01", period_end: "2026-03-31" };
+const archive = "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/0000000001-26-000001-index.htm";
+const filing = { url: archive, filed_at: "2026-05-01", period_end: "2026-03-31" };
 const report = {
   period: "ttm", as_of: "2026-05-31", period_end: filing.period_end, filed_at: filing.filed_at, source_url: filing.url,
+  history: [2024, 2025].map((year, i) => ({
+    period_start: year + "-01-01", period_end: year + "-12-31", revenue: [30_000_000, 36_000_000][i],
+    revenue_tag: "Revenues", revenue_label: "Revenue",
+    source: { period_end: year + "-12-31", filed_at: "2026-02-01", url: archive },
+  })),
   metrics: [
     { key: "revenue", label: "Sales", unit: "USD", value: 42_000_000, sources: [filing] },
     { key: "revenue_growth", label: "Sales growth", unit: "percent", value: 13.7, sources: [filing] },
@@ -99,6 +105,32 @@ test("mobile idea research stays private, survives a report visit, and can be sa
   const urls = await guest.evaluate(() => [location.href, ...Array.from(document.links, link => link.href)]);
   assert.doesNotMatch(urls.join(" "), /private-shop-782/);
   await guest.getByText(/13\.7%|\$42M/).first().waitFor();
+  const preview = guest.getByRole("button", { name: "Try an example update" });
+  const updates = [];
+  const watch = request => {
+    if (new URL(request.url()).pathname.startsWith("/api/")) updates.push(request.method() + " " + request.url());
+  };
+  await guest.getByText("No comparable sales figure available.").waitFor();
+  guest.on("request", watch);
+  await preview.click();
+  const dialog = guest.getByRole("dialog", { name: "Annual revenue rose 20%" });
+  await dialog.waitFor();
+  for (const part of ["Visa", "$30M", "$36M", "31 Dec 2024", "31 Dec 2025", idea.companies[0].check]) {
+    await dialog.getByText(part).waitFor();
+  }
+  assert.equal(await dialog.getByRole("link", { name: /SEC filing/ }).getAttribute("href"), archive);
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const review = dialog.getByRole("button", { name: "Mark example as reviewed" });
+  await review.click();
+  await dialog.getByRole("status").getByText(/next annual result with \$36M/).waitFor();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await preview.click();
+  await review.waitFor();
+  await guest.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  guest.off("request", watch);
+  assert.deepEqual(updates, [], "Practising an update should never make API requests");
   await guest.locator('a[href="/research/V"]').first().waitFor();
   await guest.locator('a[href*="/research/V?compare=MA"]').first().waitFor();
   assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -126,5 +158,6 @@ test("mobile idea research stays private, survives a report visit, and can be sa
     savedLink.click(),
   ]);
   await member.getByText(idea.title).first().waitFor();
+  await member.getByRole("button", { name: "Try an example update" }).waitFor();
   assert.equal(submissions.length, 2, "Reopening a saved idea should not regenerate it");
 });

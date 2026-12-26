@@ -1,13 +1,30 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const key = "penkeep:moderator:12b:v1";
+const ideaFirst = new URLSearchParams(location.search).get("study") === "idea";
+const Pilot = createScorecard(ideaFirst);
+const { key } = Pilot;
+const study = ideaFirst ? "idea" : "company";
+const firstResult = ideaFirst ? "Idea outline" : "Report";
 const blank = () => Array(Pilot.slots).fill(null);
 const number = n => String(n).padStart(2, "0");
 let rows = blank();
 let selected = 0;
 let locked = false;
 let lastSaved = null;
+
+$(study).setAttribute("aria-current", "page");
+document.title = (ideaFirst ? "Idea first" : "Company first") + " · penKeep pilot";
+if (ideaFirst) {
+  $("prompt").textContent = "“Pick a trend or a product you’re curious about. Use this to explore it. Tell me when you’d normally stop.”";
+  $("intro").textContent = "Start on the homepage. Don’t suggest a company or share this sheet. Saving a question alone isn’t a follow.";
+  $("questions").textContent = "“Who gets paid here? What might go wrong? Can you show me where a figure came from? What would Save and Follow each do?”";
+  $("practice").hidden = false;
+  $("scoring").textContent = "Each task shows unaided successes out of those assessed. Help and misses count in the denominator. Saving a question or trying an example doesn’t count as following the idea.";
+}
+for (const link of document.querySelectorAll(".studies a")) {
+  link.onclick = () => !locked || confirm("These sessions may be unsaved. Leave this page without a backup?");
+}
 
 function warn(message) {
   $("warning").hidden = !message;
@@ -32,7 +49,7 @@ try {
 function save() {
   try {
     if (locked || localStorage.getItem(key) !== lastSaved) throw Error("Storage unavailable or changed");
-    const text = JSON.stringify({ version: 1, rows });
+    const text = JSON.stringify(Pilot.pack(rows));
     localStorage.setItem(key, text);
     lastSaved = text;
     $("saved").textContent = "Saved locally";
@@ -73,7 +90,7 @@ function field(parent, id, title) {
   parent.append(label, menu);
 }
 
-for (const [id, title] of [["report", "First report"], ["follow", "First follow"]]) {
+for (const [id, title] of [["report", ideaFirst ? "First idea outline" : "First report"], ["follow", ideaFirst ? "First idea follow" : "First follow"]]) {
   const group = document.createElement("div");
   field(group, id, title);
   const stamp = document.createElement("div");
@@ -102,9 +119,14 @@ for (const [id, title] of [["report", "First report"], ["follow", "First follow"
   group.append(stamp);
   $("timed").append(group);
 }
-field($("debrief"), "understanding", "What could they explain?");
-field($("debrief"), "reason", "Written case, if relevant");
-field($("debrief"), "blocker", "First obstacle");
+if (ideaFirst) {
+  for (const [id, title] of Object.entries(Pilot.debrief)) field($("debrief"), id, title);
+  for (const [id, title] of Object.entries(Pilot.practice)) field($("practice"), id, title);
+} else {
+  field($("debrief"), "understanding", "What could they explain?");
+  field($("debrief"), "reason", "Written case, if relevant");
+}
+field($("obstacle"), "blocker", "First obstacle");
 field($("later"), "returnVisit", "Return during the first week");
 
 function slotStatus(row) {
@@ -134,26 +156,34 @@ function results() {
   }
   const ratio = (n, total) => total ? n + " / " + total : "—";
   const median = t => t.median === null ? "—" : t.median + "s";
-  for (const [name, t, limit] of [["Report", s.reports, 30], ["Follow", s.follows, 90]]) {
+  for (const [name, t, limit] of [[firstResult, s.reports, 30], ["Follow", s.follows, 90]]) {
     panel.append(element("h3", name));
     stat("Unaided / attempted", ratio(t.solo, t.attempts));
-    stat("Unaided in under " + limit + "s", ratio(t.under, t.attempts));
+    if (!ideaFirst) stat("Unaided in under " + limit + "s", ratio(t.under, t.attempts));
     stat("Median time", median(t));
     if (t.untimed) stat("Unaided without a time", t.untimed);
-    if (name === "Report") {
-      stat("Company not covered", s.missingCoverage);
-      stat("Understood / assessed", ratio(s.understood, s.assessed));
+    if (name === firstResult) {
+      stat(Pilot.choices.report.coverage, s.missingCoverage);
+      if (!ideaFirst) stat("Understood / assessed", ratio(s.understood, s.assessed));
     } else {
       stat("Chose not to follow", s.declinedFollow);
-      stat("Saved, including with help", s.followed);
-      stat("Saved reason / known owners", ratio(s.reasons, s.owners));
+      stat("Followed, including with help", s.followed);
+      if (!ideaFirst) stat("Saved reason / known owners", ratio(s.reasons, s.owners));
+    }
+  }
+  if (ideaFirst) {
+    panel.append(element("h3", "Without help / assessed"));
+    for (const [id, label] of Object.entries({ ...Pilot.debrief, ...Pilot.practice })) {
+      const task = s.tasks[id];
+      stat(label, ratio(task.solo, task.assessed));
     }
   }
   panel.append(element("h3", "After seven days"));
   stat("Still in the first week", s.pending);
   stat("Unknown or awaiting reply", s.unknown);
   stat("Returned / known answers", ratio(s.returned, s.replied));
-  stat("Another company / known answers", ratio(s.secondCompany, s.replied));
+  if (ideaFirst) stat("Revisited the idea / known answers", ratio(s.revisited, s.replied));
+  else stat("Another company / known answers", ratio(s.secondCompany, s.replied));
   panel.append(element("h3", "First obstacles"));
   if (!s.blockers.length) panel.append(element("p", "No obstacles recorded."));
   for (const [label, n] of s.blockers) stat(label, n);
@@ -189,7 +219,8 @@ function sync() {
   }
   $("returnVisit").disabled = !due;
   $("due").textContent = !row ? "Follow up after seven full days."
-    : due ? "“Did you use penKeep again that week? What brought you back? Did you look at another business?”"
+    : due ? (ideaFirst ? "“Did you use penKeep again that week? What brought you back? Did you revisit the idea?”"
+      : "“Did you use penKeep again that week? What brought you back? Did you look at another business?”")
     : "Ask after " + new Date(row.started + Pilot.week).toLocaleString() + ". No reminders before then.";
   tick();
   results();
@@ -221,11 +252,11 @@ $("remove").onclick = () => {
   load();
 };
 $("backup").onclick = () => {
-  const file = new Blob([JSON.stringify({ version: 1, rows })], { type: "application/json" });
+  const file = new Blob([JSON.stringify(Pilot.pack(rows))], { type: "application/json" });
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "penkeep-pilot-" + Date.now() + ".json";
+  link.download = "penkeep-pilot-" + study + "-" + Date.now() + ".json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
@@ -237,16 +268,16 @@ $("file").onchange = async () => {
   try {
     if (file.size > 32768) throw Error("File too large");
     const restored = read(await file.text());
-    if (rows.some(Boolean) && !confirm("Replace all ten slots with this backup?")) return;
+    if (rows.some(Boolean) && !confirm("Replace all ten " + study + " sessions with this backup?")) return;
     rows = restored;
     save();
     load();
   } catch {
-    warn("That isn’t a valid scorecard backup. Your sessions haven’t changed.");
+    warn("That isn’t a valid " + study + " study backup. Your sessions haven’t changed.");
   }
 };
 $("clear").onclick = () => {
-  if (!confirm("Clear all ten sessions in this browser? Downloaded backups won’t be removed.")) return;
+  if (!confirm("Clear all ten " + study + " sessions in this browser? Downloaded backups won’t be removed.")) return;
   try {
     if (localStorage.getItem(key) !== lastSaved) throw Error("Changed elsewhere");
     localStorage.removeItem(key);

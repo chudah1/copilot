@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { summary, validate, week, slots } = require("./scorecard.js");
+const { summary, validate, week, slots, pack, idea, key } = require("./scorecard.js");
 
 const now = Date.UTC(2026, 11, 22, 12);
 const started = now - week;
@@ -63,4 +63,51 @@ test("restore only accepts ten known slots and valid observations", () => {
   ]) assert.equal(validate(backup(row), now), false);
   assert.equal(validate({ version: 1, rows: [] }), false);
   assert.equal(validate({ ...backup(null), version: 2 }), false);
+});
+
+test("company v1 data stays compatible; studies never share storage or restore each other", () => {
+  const original = backup({ started, report: "solo", reason: "saved" });
+  assert.equal(key, "penkeep:moderator:12b:v1");
+  assert.notEqual(idea.key, key);
+  assert.deepEqual(pack(original.rows), original);
+  assert.equal(validate(original, now), true);
+  assert.equal(idea.validate(original, now), false);
+  assert.equal(idea.validate(backup(null), now), false);
+  assert.equal(validate(idea.pack(backup(null).rows), now), false);
+  assert.equal(idea.validate(idea.pack(original.rows), now), false);
+  const restore = row => idea.validate(idea.pack(backup(row).rows), now);
+  assert.equal(restore({ started, payment: "solo", review: "assisted", returnVisit: "revisited" }), true);
+  for (const row of [
+    { started, question: "private" }, { started, scope: "unknown" }, { started, review: "solo", followSeconds: 33 },
+    { started, returnVisit: "second" }, { started: started + 1, returnVisit: "revisited" },
+  ]) assert.equal(restore(row), false);
+});
+
+test("idea tasks count help and misses separately from missing assessments; examples aren't follows or returns", () => {
+  const sessions = [
+    { started, payment: "solo", risk: "missed", source: "assisted", review: "solo", scope: "solo", baseline: "solo" },
+    { started, payment: "assisted", risk: "skipped", source: "solo", saveFollow: "solo", review: "missed", scope: "skipped" },
+    { started, payment: "missed", follow: "passed", review: "skipped", baseline: "missed" },
+  ];
+  const result = idea.summary(sessions, now);
+  assert.deepEqual(result.tasks, {
+    payment: { solo: 1, assessed: 3 }, risk: { solo: 0, assessed: 1 },
+    source: { solo: 1, assessed: 2 }, saveFollow: { solo: 1, assessed: 1 },
+    review: { solo: 1, assessed: 2 }, scope: { solo: 1, assessed: 1 }, baseline: { solo: 1, assessed: 2 },
+  });
+  assert.equal(result.followed, 0);
+  assert.equal(result.follows.attempts, 0);
+  assert.equal(result.returned, 0);
+  assert.equal(result.revisited, 0);
+  const later = idea.summary([
+    { started, follow: "assisted", returnVisit: "same" },
+    { started, follow: "solo", returnVisit: "revisited" },
+    { started, returnVisit: "unknown" },
+    { started, returnVisit: "no" },
+  ], now);
+  assert.equal(later.followed, 2);
+  assert.equal(later.follows.solo, 1);
+  assert.equal(later.replied, 3);
+  assert.equal(later.returned, 2);
+  assert.equal(later.revisited, 1);
 });

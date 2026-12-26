@@ -5,8 +5,14 @@
   gap: 8px 22px; padding: 16px 0; border-bottom: 1px solid var(--border); color: #174e37;
 }
 .list a:first-of-type { border-top: 1px solid var(--border); }
-.list span { font-weight: 500; overflow-wrap: anywhere; }
+.list svg { grid-column: 3; }
+.list a div { overflow-wrap: anywhere; }
+.list span { font-weight: 500; }
 .list small { color: var(--muted-foreground); font-size: 13px; }
+.list div small { display: block; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.list .update { color: #174e37; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+.update::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #23704e; }
+.list .gap { color: #84541a; }
 .list button { font-size: 14px; padding-block: 14px; }
 .list a:hover span, .list button:hover { text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 640px) {

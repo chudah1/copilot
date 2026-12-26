@@ -455,15 +455,41 @@ which businesses to investigate, how they earn money and what evidence to check.
 3. **Come back to the question.** Save the original wording and outline privately in Research.
    Refresh company figures on open. Keep this separate from following a figure, recording
    a holding or opting into notifications. Keep free text out of URLs and usage events.
-4. **Test before automating.** Watch first-time users try their own idea. Can they explain
+4. **Follow the idea.** Pick one reported figure per company and skip any that don't fit.
+   Use the existing daily filing check. Show changes together in Research, with the last
+   reviewed value, new value, reporting periods, sources and the original question to check.
+   Surface unread comparisons on the portfolio as research, never as a thesis warning.
+   Stopping keeps the saved outline. Removing an idea also removes its comparisons.
+5. **Test understanding.** Watch first-time users try their own idea. Can they explain
    who gets paid, name one reason the idea might fail and check a source without help?
-   Check whether they reopen a saved idea when results come out. Only then consider
-   selecting a figure to monitor per company and summarising actual changes across the idea.
-   A company-wide sales change alone is not evidence that a theme played out.
+   Can they tell a change in a company-wide figure from proof of a trend? Can they
+   find an update, review it, and tell which comparison will be used next time?
 
-The first release covers 1–3. Apply the saved-research-ideas migration before enabling
-the UI. Custom questions use the existing OpenAI fast model with Anthropic fallback;
-the examples work without either key. No new scheduler or notification job.
+Run `alembic upgrade head` from the backend before release (through
+`20261226_research_idea_tracks`). The existing `research_follows` job must be running.
+It shares SEC requests across all users and ideas but keeps review history separate.
+A later reporting date alone does not create an idea update. Failed checks retain the
+last verified data and show a gap. The existing opt-in filing alert groups changes in
+one email; sending it never marks anything reviewed. The weekly digest is unchanged.
+Custom questions use the existing OpenAI fast model with Anthropic fallback; neither
+the examples nor daily comparisons need a model call.
+
+### Testing an idea before the next filing
+
+Open the [moderator scorecard](pilot/index.html) locally and select **Idea first**.
+Use the [first-visit protocol](#phase-12b-ten-first-visits) with ten new participants.
+Ask them to explore a trend or product of their own choosing. Don't suggest a ticker
+or tell them where to click. When they stop, ask who gets paid, what could go wrong,
+where a figure came from and what they think Save and Follow each do.
+
+Before they follow, ask them to show how they'd review an update. **Try an example
+update** uses the latest two comparable financial years for the first eligible
+company on the page, with links to the filings. It doesn't save or review anything.
+Can they explain why the change doesn't prove their idea, and which figure the
+next result would be compared with? If they've already followed or no example
+is available, mark those tasks **Not assessed**. Record a real follow only once
+confirmed. Ask about a return to the idea after seven days. The two studies use
+separate local records and backups; don't record participants' questions.
 
 ## Boundaries and validation
 

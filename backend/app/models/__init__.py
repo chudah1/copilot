@@ -1,7 +1,7 @@
 from app.models.user import GoogleIdentity, User
 from app.models.activation import Activation
 from app.models.research_follow import ResearchFollow
-from app.models.saved_research_idea import SavedResearchIdea
+from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.models.broker_connection import BrokerConnection
 from app.models.holding import Holding
 from app.models.thesis import Thesis
@@ -34,6 +34,7 @@ __all__ = [
     "Activation",
     "GoogleIdentity",
     "ResearchFollow",
+    "IdeaTrack",
     "SavedResearchIdea",
     "User",
     "BrokerConnection",

@@ -6,6 +6,10 @@ header, .heading, .actions, nav, .stat { display: flex; align-items: center; fle
 header { border-bottom: 1px solid var(--line); padding: 18px 0; font-size: 14px; color: var(--muted) }
 header strong { margin-right: 12px; color: var(--green); font: 600 24px Georgia, serif; letter-spacing: -1px }
 #saved { margin-left: auto }
+.studies { display: flex; gap: 6px }
+.studies a { color: var(--green); padding: 10px; border-radius: 7px; font-weight: 550; text-decoration: none; border: 1px solid transparent }
+.studies a[aria-current] { background: #e6efe8; border-color: #bfcfc4 }
+.studies a:hover { text-decoration: underline; text-underline-offset: 4px }
 .heading, .stat { justify-content: space-between }
 h1, h2, h3, p { margin: 0 }
 h1 { font: 500 clamp(38px, 5vw, 56px)/1.2 Georgia, serif; letter-spacing: -1.5px }

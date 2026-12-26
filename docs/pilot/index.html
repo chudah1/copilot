@@ -10,7 +10,14 @@
   <script defer src="pilot.js"></script>
 </head>
 <body>
-  <header><strong>penKeep</strong><span>Private research · 12B</span><span id="saved" role="status"></span></header>
+  <header>
+    <strong>penKeep</strong>
+    <div class="studies" role="group" aria-label="Pilot study">
+      <a href="index.html" id="company">Company first</a>
+      <a href="index.html?study=idea" id="idea">Idea first</a>
+    </div>
+    <span id="saved" role="status"></span>
+  </header>
   <main>
     <div class="heading">
       <h1>Ten first visits</h1>
@@ -31,14 +38,20 @@
           <output id="elapsed" aria-live="off"></output>
           <button id="finish" hidden>Stop clock</button>
         </div>
-        <blockquote>“Use this to decide what you’d want to know about that business. Tell me when you’d normally stop.”</blockquote>
+        <blockquote id="prompt">“Use this to decide what you’d want to know about that business. Tell me when you’d normally stop.”</blockquote>
         <p class="hint" id="intro">Start on the homepage with a company they’re considering. Let them work without hints. Keep this sheet off their screen.</p>
         <fieldset id="observations" aria-label="Observations">
           <div class="pair" id="timed"></div>
           <p class="hint">Mark now records an unaided result unless you select help. Mark a follow only after it’s confirmed. Both times start at the homepage.</p>
           <h3>When they stop</h3>
-          <p>“What did you learn? What could go wrong? What on the page tells you that?”</p>
+          <p id="questions">“What did you learn? What could go wrong? What on the page tells you that?”</p>
           <div id="debrief"></div>
+          <div id="practice" hidden>
+            <h3>Example update</h3>
+            <p>“Show me how you’d check an update. What does it tell you? If you review it, what will you see next time?”</p>
+            <p class="hint">Look for “Try an example update” before following. If they already followed or no example is available, leave these unassessed. Count hints as help. “Mark example as reviewed” never counts as a follow or a return.</p>
+          </div>
+          <div id="obstacle"></div>
           <h3>One week later</h3>
           <p id="due"></p>
           <div id="later"></div>
@@ -51,12 +64,12 @@
         <div id="results"></div>
         <details><summary>How to read the counts</summary>
           <p>Attempts include failures. Missing coverage and people who chose not to follow are listed separately. Medians use timed, unaided successes only.</p>
-          <p>Understanding means two accurate findings and one specific risk without help. A saved reason only applies to owners who shared the outcome.</p>
+          <p id="scoring">Understanding means two accurate findings and one specific risk without help. A saved reason only applies to owners who shared the outcome.</p>
           <p>Returns are self-reported after a full week. Unknown answers don’t count as “no”. These numbers describe the pilot, not all users.</p>
         </details>
       </aside>
     </div>
-    <footer>Stored in this browser only. Keep backups outside the repository. Restore replaces the ten slots. Clear data removes the browser copy, not downloaded backups.</footer>
+    <footer>Each study has ten separate slots in this browser. Restore and Clear data only affect the selected study. Keep backups outside the repository. Clear data won’t remove downloaded backups.</footer>
   </main>
 </body>
 </html>
