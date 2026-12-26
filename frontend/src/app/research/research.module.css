@@ -18,7 +18,9 @@
 .compact form input { font-size: 16px; }
 .intro { max-width: 800px; margin: 7vh auto 2vh; text-align: center; }
 .intro h1 { font-size: clamp(34px, 4.4vw, 58px); }
-.intro p { margin: 20px auto 32px; max-width: 530px; line-height: 1.65; color: var(--muted); }
+.intro > div:first-child p { margin: 20px auto; max-width: 530px; line-height: 1.65; color: var(--muted); }
+.ideaLink { display: inline-flex; padding-top: 10px; font-size: 15px; font-weight: 500; color: var(--forest); }
+.ideaLink:hover { text-decoration: underline; text-underline-offset: 4px; }
 @media (max-width: 850px) {
   .page { width: calc(100% - 32px); margin-top: 20px; }
   .compact { grid-template-columns: minmax(0, 1fr); gap: 18px; margin-bottom: 22px; padding-bottom: 22px; }

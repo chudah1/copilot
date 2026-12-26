@@ -1,4 +1,5 @@
 import type { TokenResponse } from "@/types";
+import { clearIdeaDrafts } from "./research-ideas.ts";
 
 const ACCESS_TOKEN_KEY = "penkeep_access_token";
 const REFRESH_TOKEN_KEY = "penkeep_refresh_token";
@@ -38,6 +39,7 @@ export function storeTokens(tokens: Tokens) {
 
 export function clearStoredTokens() {
   tabTokens = null;
+  clearIdeaDrafts();
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(ACCESS_TOKEN_KEY);

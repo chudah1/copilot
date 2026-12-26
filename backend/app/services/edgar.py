@@ -56,6 +56,7 @@ MATERIAL_8K_ITEMS: dict[str, str] = {
 _ADMIN_ONLY_ITEMS = {"9.01"}
 
 _ticker_cik_cache: dict[str, str] | None = None
+_ticker_names: dict[str, str] = {}
 _ticker_cik_lock = asyncio.Lock()
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -286,15 +287,26 @@ async def _get_submissions(cik: str) -> dict[str, Any]:
 
 
 async def _load_ticker_cik_map() -> dict[str, str]:
-    global _ticker_cik_cache
+    global _ticker_cik_cache, _ticker_names
     async with _ticker_cik_lock:
         if _ticker_cik_cache is not None:
             return _ticker_cik_cache
         data = await _request_json(TICKERS_URL)
         if not data:
             raise ValueError("Empty SEC issuer directory")
+        _ticker_names = {v["ticker"].upper(): v["title"].strip() for v in data.values() if isinstance(v.get("title"), str)}
         _ticker_cik_cache = {v["ticker"].upper(): str(v["cik_str"]) for v in data.values()}
         return _ticker_cik_cache
+
+
+async def get_sec_issuer(symbol: str) -> tuple[str, str] | None:
+    """Exact SEC ticker to (CIK, registered name), without broker aliases or a submissions fetch."""
+    mapping = await _load_ticker_cik_map()
+    if symbol not in mapping:
+        return None
+    if not (name := _ticker_names.get(symbol)):
+        raise ValueError("SEC issuer directory is missing a company name")
+    return mapping[symbol], name
 
 
 async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:

@@ -23,7 +23,7 @@ export default function PrivacyPage() {
     <main className="mx-auto max-w-4xl px-5 py-12 sm:px-8 sm:py-16">
       <header className="mb-10 max-w-2xl">
         <h1 className="font-display text-5xl font-medium tracking-tight sm:text-6xl">Privacy policy</h1>
-        <p className="mt-3 text-sm text-muted-foreground">Updated 22 December 2026</p>
+        <p className="mt-3 text-sm text-muted-foreground">Updated 26 December 2026</p>
         <p className="mt-6 text-lg leading-relaxed">
           You can read company reports without an account. If you follow a company or save a note,
           penKeep keeps it with your account so you can come back to it.
@@ -58,6 +58,7 @@ export default function PrivacyPage() {
         </p>
         <p>
           We save the companies you follow, holdings you add, questions, notes and decisions.
+          When you save a research idea, your question and the outline stay in Research until you remove them.
           We use them to show your history and check company updates against what you wrote.
           Your preferences tell us which alerts, reminders and digests to send.
         </p>
@@ -73,7 +74,7 @@ export default function PrivacyPage() {
 
       <Section title="Who processes data">
         <p>
-          To summarise research or check your reasoning, we may send company names, tickers,
+          To explore an idea, summarise research or check your reasoning, we may send company names, tickers,
           relevant questions, investment reasons and public evidence to OpenAI, Anthropic or Google.
           Leave personal details and account numbers out of your notes and questions.
         </p>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { useFollowing } from "@/components/research/use-following";
+import { ResearchStart } from "@/components/research/idea-search";
 import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
 import { comparedValues, featuredChange, figureUpdate, followingFeed, quietComparison } from "@/lib/following";
 import { instantCompany } from "@/lib/ticker-matches";
@@ -15,9 +16,12 @@ export function HomeResearch({ children }: { children: React.ReactNode }) {
   const { data, error } = useFollowing();
   const feed = !error && data?.length ? followingFeed(data) : null;
   return <>
-    <p>Explore sales, profit and cash flow. {!feed && <span>No account needed.</span>}</p>
-    {children}
-    {feed ? <HomeShortcuts feed={feed} /> : <SearchExamples />}
+    <p>Start with a question or look up a stock. {!feed && <span>No account needed.</span>}</p>
+    <ResearchStart ideaFirst={!feed}>
+      {children}
+      {!feed && <SearchExamples />}
+    </ResearchStart>
+    {feed && <HomeShortcuts feed={feed} />}
   </>;
 }
 

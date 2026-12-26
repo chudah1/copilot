@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { FollowPreview } from "@/components/auth/follow-preview";
 import { followPreview } from "@/lib/following";
+import { ideaSavePreview } from "@/lib/research-ideas";
 import { Button } from "@/components/ui/button";
 import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
@@ -24,6 +25,7 @@ function RegisterPageInner() {
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/research") : null;
   const follow = isLoading ? null : followPreview(redirectTo);
+  const idea = isLoading ? null : ideaSavePreview(redirectTo);
 
   const passwordOk = password.length >= 8;
 
@@ -69,8 +71,9 @@ function RegisterPageInner() {
   return (
     <AuthShell
 
-      title={follow?.questions ? `Follow ${follow.ticker}` : "Create your account"}
-      description={follow ? undefined : "Save companies and see what changes in their filings. No portfolio needed."}
+      title={idea ? "Save your research" : follow?.questions ? `Follow ${follow.ticker}` : "Create your account"}
+      description={idea ? `We’ll save “${idea.title}” in Research. You can come back to it any time.`
+        : follow ? undefined : "Save companies and see what changes in their filings. No portfolio needed."}
       context={follow && <FollowPreview follow={follow} />}
       footer={(
         <p className="text-sm text-muted-foreground text-center">
@@ -129,7 +132,7 @@ function RegisterPageInner() {
           )}
 
           <Button type="submit" className="h-12 w-full" loading={loading} disabled={password.length > 0 && !passwordOk}>
-            <span className="text-sm font-medium">{follow?.questions ? `Create account and follow ${follow.ticker}` : "Create account"}</span>
+            <span className="text-sm font-medium">{idea ? "Create account and save idea" : follow?.questions ? `Create account and follow ${follow.ticker}` : "Create account"}</span>
           </Button>
         </form>
       </div>

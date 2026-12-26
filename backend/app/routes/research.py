@@ -16,8 +16,10 @@ from app.services.activation import BrowserStage, after_save, measurement_allowe
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
 from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
+from app.schemas.research_idea import ResearchIdea, ResearchIdeaQuestion
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts, get_company_profile
+from app.services.idea_research import UnsupportedIdea, explore_idea
 from app.services.research_valuation import attach_market_quote, build_valuation_inputs, fetch_research_quote, replay_return
 from app.services.time_machine import archive_for, stage
 from app.config import settings
@@ -34,6 +36,23 @@ logger = logging.getLogger(__name__)
 class BrowserMilestone(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stage: BrowserStage
+
+
+@router.post("/ideas/explore", response_model=ResearchIdea, response_model_exclude_none=True)
+@limiter.limit("6/minute;20/hour")
+async def research_idea(request: Request, body: ResearchIdeaQuestion):
+    try:
+        return await explore_idea(body.question)
+    except UnsupportedIdea:
+        raise HTTPException(
+            422, "We couldn’t match that to a business comparison. Try asking how a product, service or trend affects companies.",
+        ) from None
+    except Exception as exc:
+        # SDK and validation errors can include the question or generated text.
+        logger.warning("Idea research unavailable (%s)", type(exc).__name__)
+        raise HTTPException(
+            503, "We couldn’t research that question right now. Try an example or come back later.",
+        ) from None
 
 
 @router.post("/activation", status_code=204)

@@ -14,7 +14,7 @@ import styles from "./_mkt/home.module.css";
 
 export const metadata = {
   title: "penKeep · Understand the companies you invest in",
-  description: "Look up a company’s sales, profit and cash flow. Read the filings, follow the figures you care about and keep track of why you invest.",
+  description: "Explore a business idea or look up a company. Read the filings, follow the figures you care about and keep track of why you invest.",
 };
 
 const questions = [
@@ -33,7 +33,7 @@ export default function LandingPage() {
       <main>
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
-            <h1 id="home-title">Understand the business<br />behind the stock.</h1>
+            <h1 id="home-title">Find the businesses<br />behind a trend.</h1>
             <HomeResearch><StressTestSearch showExamples={false} /></HomeResearch>
           </div>
         </section>
@@ -82,7 +82,7 @@ export default function LandingPage() {
         </section>
         <section id="signup" className={styles.closing}>
           <h2>Have a company in mind?</h2>
-          <a href="#company-search" className={styles.link}>Look up a stock <ArrowRight size={19} /></a>
+          <Link href="/research#company-search" className={styles.link}>Look up a stock <ArrowRight size={19} /></Link>
         </section>
       </main>
       <MarketingFooter />

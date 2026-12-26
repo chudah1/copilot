@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { FollowingList, useFollowing } from "@/components/research/following";
+import { SavedIdeas, useSavedIdeas } from "@/components/research/saved-ideas";
+import { ResearchStart } from "@/components/research/idea-search";
 import { StoryShelf } from "@/components/stories/story-library";
 import { startResearch } from "@/lib/research-timing";
 import { StressTestSearch } from "../_mkt/stress-test-search";
@@ -30,18 +32,21 @@ function FollowingFromEmail() {
 
 export default function ResearchLandingPage() {
   const { data, isLoading, error } = useFollowing();
-  const returning = Boolean(data?.length || isLoading || error);
+  const ideas = useSavedIdeas();
+  const returning = Boolean(data?.length || ideas.data?.length || isLoading || error);
   useEffect(() => { startResearch(); }, []);
 
   return <div className={styles.page}>
     <header className={returning ? styles.compact : styles.intro}>
       <div>
-        <h1>{returning ? "Company research" : "Understand the business before you invest."}</h1>
-        {!returning && <p>Search by company or ticker to see sales, profit and cash flow from US filings.</p>}
+        <h1>{returning ? "Research" : "Understand the business before you invest."}</h1>
+        {returning ? <Link className={styles.ideaLink} href="/research/ideas">Explore an idea →</Link>
+          : <p>Look up a company’s results or ask which businesses are behind a trend.</p>}
       </div>
-      <StressTestSearch showExamples={!returning} />
+      {returning ? <StressTestSearch showExamples={false} /> : <ResearchStart><StressTestSearch /></ResearchStart>}
     </header>
     <Suspense><FollowingFromEmail /></Suspense>
+    <SavedIdeas />
     <StoryShelf />
   </div>;
 }

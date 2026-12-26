@@ -438,6 +438,33 @@ Compare comprehension, saved questions and cost per completed session with
 the text version. Only extend to Time Machine if the model can be restricted
 to the reports available at the current step without revealing the outcome.
 
+## Idea-first research
+
+Someone who notices a trend may not know which company to look up. Let them start with
+“Who supplies the electricity and equipment AI data centres need?” and leave knowing
+which businesses to investigate, how they earn money and what evidence to check.
+
+1. **Start without a ticker.** Offer a question alongside company search on the homepage
+   and in Research. Open a complete example without registration or a model call. For
+   other questions, use one bounded generation step and verify company identities against
+   the SEC directory. Reject unsupported questions rather than substituting a popular idea.
+2. **Make the answer testable.** Show two or three distinct roles, a counterargument and
+   one thing to check per business. Separate interpretation from dated company-wide figures.
+   Link to the original filings for prepared examples and reuse company reports and comparisons.
+   Never infer exposure, rank stocks or manufacture a figure if a report is unavailable.
+3. **Come back to the question.** Save the original wording and outline privately in Research.
+   Refresh company figures on open. Keep this separate from following a figure, recording
+   a holding or opting into notifications. Keep free text out of URLs and usage events.
+4. **Test before automating.** Watch first-time users try their own idea. Can they explain
+   who gets paid, name one reason the idea might fail and check a source without help?
+   Check whether they reopen a saved idea when results come out. Only then consider
+   selecting a figure to monitor per company and summarising actual changes across the idea.
+   A company-wide sales change alone is not evidence that a theme played out.
+
+The first release covers 1–3. Apply the saved-research-ideas migration before enabling
+the UI. Custom questions use the existing OpenAI fast model with Anthropic fallback;
+the examples work without either key. No new scheduler or notification job.
+
 ## Boundaries and validation
 
 Do not imply that historical returns predict future returns or that a company

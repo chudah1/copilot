@@ -1,0 +1,15 @@
+.list { margin: 36px auto; scroll-margin-top: 96px; }
+.list h2 { font-size: 22px; font-weight: 600; letter-spacing: -.025em; margin-bottom: 14px; }
+.list a {
+  display: grid; grid-template-columns: 1fr auto auto; align-items: center;
+  gap: 8px 22px; padding: 16px 0; border-bottom: 1px solid var(--border); color: #174e37;
+}
+.list a:first-of-type { border-top: 1px solid var(--border); }
+.list span { font-weight: 500; overflow-wrap: anywhere; }
+.list small { color: var(--muted-foreground); font-size: 13px; }
+.list button { font-size: 14px; padding-block: 14px; }
+.list a:hover span, .list button:hover { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 640px) {
+  .list a { grid-template-columns: 1fr auto; gap: 5px 12px; }
+  .list svg { grid-area: 1 / 2 / 3 / 3; }
+}

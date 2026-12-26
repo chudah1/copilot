@@ -1,0 +1,51 @@
+.start { width: 100%; }
+.modes { display: flex; justify-content: center; gap: 25px; margin: 0 auto 16px; }
+.modes button {
+  min-height: 42px; border-bottom: 2px solid transparent;
+  font-size: 15px; font-weight: 500; color: #5f6359;
+}
+.modes button[aria-pressed=true] { border-color: #174e37; color: #174e37; }
+.search { max-width: 680px; margin: auto; text-align: left; }
+.search form {
+  background: #fffefa; border: 1px solid #b8beae; padding: 18px; border-radius: 14px;
+  box-shadow: 0 5px 18px #43341809; color: #1c3027;
+}
+.search form:focus-within { border-color: #174e37; box-shadow: 0 0 0 3px #1e5c3a18; }
+.search textarea {
+  display: block; width: 100%; resize: vertical; font: inherit; font-size: 18px;
+  min-height: 62px; line-height: 1.5; outline: none; background: transparent;
+}
+.search textarea::placeholder { color: #646b60; }
+.search form > div, .search button { display: flex; align-items: center; gap: 12px; }
+.search form > div { justify-content: space-between; margin-top: 10px; }
+.search form span, .search p, .examples strong { font-size: 13px; color: #5a6259; }
+.search p { margin-top: 14px; }
+.search p[role=alert] { color: #913d25; }
+.search form button {
+  flex: none; background: #174e37; color: white; border-radius: 8px;
+  min-height: 46px; padding: 0 18px; font-size: 15px; font-weight: 500;
+}
+.search form button:hover { background: #0d3827; }
+.search button:disabled { opacity: .65; cursor: wait; }
+.examples { margin-top: 36px; }
+.examples strong { display: block; margin-bottom: 10px; font-weight: 500; }
+.examples button {
+  width: 100%; justify-content: space-between; text-align: left; padding: 14px 0;
+  color: #174e37; font-size: 15px; border-top: 1px solid var(--border);
+}
+.examples button:hover, .modes button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.examples svg { flex-shrink: 0; }
+.start .search { max-width: 620px; }
+.examples:has(a) { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 0 20px; margin-top: 4px; }
+.examples:has(a) button { width: fit-content; justify-content: center; border: none; font-size: 14px; text-align: center; }
+.examples a { color: #174e37; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; padding-block: 10px; }
+@media (max-width: 600px) {
+  .search form { padding: 14px; }
+  .search textarea { font-size: 16px; }
+  .search form button { padding: 0 12px; gap: 6px; font-size: 14px; }
+  .search form span { font-size: 12px; }
+  .modes { margin-bottom: 12px; }
+  .examples:has(a) { gap: 0 12px; }
+  .examples:has(a) button, .examples a { font-size: 13px; }
+  .examples:has(a) button svg { display: none; }
+}

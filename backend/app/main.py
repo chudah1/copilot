@@ -130,6 +130,9 @@ app.include_router(quarterly_review_router)
 from app.routes.research import router as research_router
 app.include_router(research_router)
 
+from app.routes.research_ideas import router as research_ideas_router
+app.include_router(research_ideas_router)
+
 from app.routes.waitlist import router as waitlist_router
 app.include_router(waitlist_router)
 

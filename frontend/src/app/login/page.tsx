@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { FollowPreview } from "@/components/auth/follow-preview";
 import { followPreview } from "@/lib/following";
+import { ideaSavePreview } from "@/lib/research-ideas";
 import { Button } from "@/components/ui/button";
 import { GoogleSignIn } from "@/components/auth/google-sign-in";
 import { getErrorMessage } from "@/lib/errors";
@@ -26,6 +27,7 @@ function LoginPageInner() {
   const next = searchParams.get("next");
   const redirectTo = next ? safeAuthRedirect(next, "/dashboard") : null;
   const follow = isLoading ? null : followPreview(redirectTo);
+  const idea = isLoading ? null : ideaSavePreview(redirectTo);
   const destination = redirectTo?.startsWith("/research") ? "Opening research" :
     !redirectTo || redirectTo === "/dashboard" ? "Opening your portfolio" : "Opening your page";
 
@@ -48,6 +50,7 @@ function LoginPageInner() {
     <AuthShell
 
       title={follow?.questions ? `Follow ${follow.ticker}` : "Welcome back"}
+      description={idea ? `Sign in to save “${idea.title}” in Research.` : undefined}
       context={follow && <FollowPreview follow={follow} />}
       footer={(
         <p className="text-sm font-medium text-center">
