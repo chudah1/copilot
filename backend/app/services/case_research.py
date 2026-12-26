@@ -7,19 +7,21 @@ from fastapi import HTTPException
 from app.schemas.research import CaseResearch, CompanyResearchResponse
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts
+from app.services.trading212 import canonical_ticker
 
 
 async def research_metadata(ticker: str, research: CaseResearch | None, *, company: tuple | None = None) -> dict:
     if research is None:
         return {}
-    if research.ticker != ticker.upper():
+    listing = canonical_ticker(ticker)
+    if canonical_ticker(research.ticker) != listing:
         raise HTTPException(422, "These questions belong to a different stock.")
     today = datetime.now(timezone.utc).date()
     if any(q.as_of > today for q in research.questions):
         raise HTTPException(422, "Choose today's date or an earlier date.")
 
     try:
-        company = company or await get_company_facts(research.ticker)
+        company = company or await get_company_facts(listing)
     except Exception:
         raise HTTPException(503, "We couldn't verify the filings. Please try again.") from None
     if not company:

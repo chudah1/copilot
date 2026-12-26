@@ -52,12 +52,12 @@ const supported = ["revenue_growth", "revenue", "net_income", "operating_margin"
 // A different period is a different baseline, even for the same metric.
 export function trackOptions(ticker: string, report?: ResearchSnapshot, track?: IdeaTrack) {
   const options: ResearchQuestion[] = [];
-  if (report?.ticker === ticker && report.status === "available" && report.period_end && report.period !== "quarterly") {
+  if (report?.ticker === ticker && report.status === "available" && Array.isArray(report.metrics) && report.period_end && report.period !== "quarterly") {
     for (const key of supported) {
-      const metric = report.metrics.find(item => item.key === key);
+      const metric = report.metrics.find(item => item?.key === key);
       if (!metric || metric.value === null || !Number.isFinite(metric.value)
-        || !metric.sources.some(source => source.period_end === report.period_end)
-        || !metric.sources.every(source => source.url.startsWith("https://www.sec.gov/Archives/"))) continue;
+        || !Array.isArray(metric.sources) || !metric.sources.some(source => source?.period_end === report.period_end)
+        || !metric.sources.every(source => source?.url?.startsWith("https://www.sec.gov/Archives/"))) continue;
       options.push({ ...metric, value: metric.value, period: report.period, period_end: report.period_end, as_of: report.as_of });
     }
   }
@@ -81,9 +81,10 @@ export function comparisonPath(companies: IdeaCompany[]) {
 // Only display a company-wide figure with a matching filing, never a model estimate.
 export function ideaFigure(report: ResearchSnapshot, ticker: string) {
   if (report.status !== "available" || report.ticker !== ticker || !report.period_end || report.period === "quarterly") return null;
-  const metric = report.metrics.find(m => m.key === "revenue" && Number.isFinite(m.value) && m.unit === "USD");
-  if (!metric?.sources.length || !metric.sources.some(s => s.period_end === report.period_end)
-      || !metric.sources.every(s => s.url.startsWith("https://www.sec.gov/Archives/"))) return null;
+  if (!Array.isArray(report.metrics)) return null;
+  const metric = report.metrics.find(m => m?.key === "revenue" && Number.isFinite(m.value) && m.unit === "USD");
+  if (!Array.isArray(metric?.sources) || !metric.sources.some(s => s?.period_end === report.period_end)
+      || !metric.sources.every(s => s?.url?.startsWith("https://www.sec.gov/Archives/"))) return null;
   return { metric, end: report.period_end, sources: [...new Map(metric.sources.map(s => [s.url, s])).values()] };
 }
 

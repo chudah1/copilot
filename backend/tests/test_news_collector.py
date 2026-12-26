@@ -79,6 +79,7 @@ async def test_quota_failure_preserves_only_the_safe_code(news_client):
     with pytest.raises(RuntimeError, match="RESOURCE_EXHAUSTED") as exc:
         await collect_news_evidence("AAPL", "Apple", ["sales"], diagnostics=diagnostics)
     assert "private-project" not in f"{exc.value}{diagnostics}"
+    assert news_client.call_count == 1  # no more prompts against an exhausted quota
 
 
 @pytest.mark.parametrize("bad_search", [TimeoutError("fake-key"), SimpleNamespace(text="")])

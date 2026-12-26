@@ -19,7 +19,7 @@ from app.database import async_session
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
-from app.models.user import User
+from app.services.monitoring_guard import MONITORABLE_THESIS_STATUSES, ThesisSnapshot
 from app.services.market_data import CompanyData
 from app.services.valuation import apply_market_price, compute_pnl, previous_market_price, to_account_value
 from app.services.monitoring import check_metric_watch_hints
@@ -112,18 +112,6 @@ class HoldingSnapshot:
     currency: str | None
 
 
-@dataclass(frozen=True)
-class ThesisSnapshot:
-    id: uuid.UUID
-    user_id: uuid.UUID
-    created_at: datetime
-    interpretation: dict | None
-    why_own_it: str | None
-    must_remain_true: str | None
-    what_would_change_my_mind: str | None
-    ai_summary: str | None
-
-
 async def _build_snapshot(
     company_data: "CompanyData | None",
     holding: HoldingSnapshot,
@@ -191,21 +179,27 @@ async def _persist_historical_audit_state(
     thesis_id: uuid.UUID,
     status: str,
     results: list[dict] | None | object = ...,
-) -> None:
+    snapshot: ThesisSnapshot | None = None,
+    coverage: CoveragePassBuilder | None = None,
+) -> bool:
     for attempt in range(_SQLITE_LOCK_RETRY_ATTEMPTS):
-        thesis = (
-            await db.execute(select(Thesis).where(Thesis.id == thesis_id))
-        ).scalar_one_or_none()
-        if thesis is None:
-            return
+        query = select(Thesis).where(Thesis.id == thesis_id)
+        if snapshot is not None:
+            query = query.where(*snapshot.current_conditions()).execution_options(populate_existing=True).with_for_update()
+        thesis = (await db.execute(query)).scalar_one_or_none()
+        if thesis is None or (snapshot is not None and snapshot != ThesisSnapshot.capture(thesis)):
+            await db.rollback()
+            return False
 
         thesis.historical_audit_status = status
         if results is not ...:
             thesis.historical_audit_results = results
 
         try:
+            if coverage is not None:
+                await coverage.persist(db, error="No evidence sources were available." if status == "failed" else None)
             await db.commit()
-            return
+            return True
         except OperationalError as exc:
             await db.rollback()
             if not _is_sqlite_locked_error(exc) or attempt == _SQLITE_LOCK_RETRY_ATTEMPTS - 1:
@@ -232,16 +226,7 @@ async def run_check_now(
         current_value=float(holding.current_value) if holding.current_value is not None else None,
         currency=holding.currency,
     )
-    thesis_snapshot = ThesisSnapshot(
-        id=thesis.id,
-        user_id=thesis.user_id,
-        created_at=thesis.created_at,
-        interpretation=thesis.interpretation,
-        why_own_it=thesis.why_own_it,
-        must_remain_true=thesis.must_remain_true,
-        what_would_change_my_mind=thesis.what_would_change_my_mind,
-        ai_summary=thesis.ai_summary,
-    )
+    thesis_snapshot = ThesisSnapshot.capture(thesis)
     session_factory = _session_factory_for(db)
     try:
         # Release any caller-owned transaction before the slow external work.
@@ -289,11 +274,6 @@ async def run_check_now(
             for signal_id, signal in signals_by_id.items()
         }
         investor_profile = await load_investor_profile(prep_db, thesis_snapshot.user_id)
-        alert_user = (
-            await prep_db.execute(select(User).where(User.id == thesis_snapshot.user_id))
-        ).scalar_one_or_none()
-        alert_email = alert_user.email if alert_user else None
-        alert_preferences = dict(alert_user.preferences or {}) if alert_user else {}
 
     check_run_id = f"check_now:{uuid.uuid4()}"
     coverage = CoveragePassBuilder(
@@ -313,7 +293,7 @@ async def run_check_now(
             coverage=coverage, session_factory=session_factory, now=now,
         )
         if coverage.status == "unavailable":
-            await persist_failed_pass(session_factory, coverage, "No evidence sources were available.")
+            await persist_failed_pass(session_factory, coverage, "No evidence sources were available.", snapshot=thesis_snapshot)
             return CheckNowResult(status="no_data")
         coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
         candidates = match_candidates_to_signals(candidates, claims)
@@ -426,6 +406,7 @@ async def run_check_now(
             ticker=holding_snapshot.ticker,
             company_name=holding_snapshot.name,
             nw_matched=nw_matched,
+            diagnostics=coverage.classification,
         )
 
         # Rule 3: Priority suppression (post-classification)
@@ -439,26 +420,11 @@ async def run_check_now(
         classified = [(c, s, a) for c, s, a in classified if id(c) in surviving_set]
 
         async with session_factory() as write_db:
-            live_holding = (
-                await write_db.execute(
-                    select(Holding).where(
-                        Holding.id == holding_snapshot.id,
-                        Holding.user_id == holding_snapshot.user_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            live_thesis = (
-                await write_db.execute(
-                    select(Thesis).where(
-                        Thesis.id == thesis_snapshot.id,
-                        Thesis.user_id == thesis_snapshot.user_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if live_holding is None or live_thesis is None:
-                raise RuntimeError(
-                    f"holding/thesis disappeared during check-now ({holding_snapshot.id}, {thesis_snapshot.id})"
-                )
+            current = await thesis_snapshot.lock_current(write_db, holding_snapshot.id)
+            if current is None:
+                logger.info("Discarding superseded manual check for thesis %s", thesis_snapshot.id)
+                return CheckNowResult(status="no_data")
+            live_thesis, live_holding = current
 
             if company_data and company_data.current_price is not None:
                 await apply_market_price(
@@ -486,7 +452,7 @@ async def run_check_now(
                 persisted_events_out=persisted_events,
             )
             coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
-            coverage.record_events_persisted(len(created_event_ids))
+            coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
             try:
                 await coverage.persist(write_db)
             except Exception:
@@ -500,8 +466,8 @@ async def run_check_now(
             pending_alert = None
             if send_alerts:
                 pending_alert = prepare_monitoring_alert(
-                    email=alert_email,
-                    preferences=alert_preferences,
+                    email=live_thesis.user.email if live_thesis.user else None,
+                    preferences=live_thesis.user.preferences if live_thesis.user else None,
                     ticker=holding_snapshot.ticker,
                     status_before=status_before,
                     persisted_events=persisted_events,
@@ -524,11 +490,10 @@ async def run_check_now(
     except Exception as exc:
         logger.exception("check-now pipeline failed for %s", holding_snapshot.ticker)
         if not coverage_committed:
-            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).")
+            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).", snapshot=thesis_snapshot)
         raise
 
 
-MONITORABLE_THESIS_STATUSES = ("active", "draft", "needs_review")
 FIRST_PULSE_MAX_HOLDINGS = 5
 
 
@@ -968,7 +933,9 @@ async def _run_historical_audit_with_session(
         if (datetime.now(timezone.utc) - updated) < timedelta(minutes=_AUDIT_STALE_MINUTES):
             return
 
-    await _persist_historical_audit_state(db, thesis_id=thesis_id, status="pending")
+    snapshot = ThesisSnapshot.capture(thesis)
+    if not await _persist_historical_audit_state(db, thesis_id=thesis_id, status="pending", snapshot=snapshot):
+        return
 
     now = datetime.now(timezone.utc)
     # apply_thesis_floor uses floor = anchor - timedelta(days=1) internally.
@@ -995,8 +962,9 @@ async def _run_historical_audit_with_session(
             lookback_days=HISTORICAL_AUDIT_LOOKBACK_DAYS,
         )
         if coverage.status == "unavailable":
-            await coverage.persist(db, error="No evidence sources were available.")
-            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed", results=[])
+            await _persist_historical_audit_state(
+                db, thesis_id=thesis_id, status="failed", results=[], snapshot=snapshot, coverage=coverage,
+            )
             return
 
         coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
@@ -1046,6 +1014,7 @@ async def _run_historical_audit_with_session(
             ticker=holding.ticker,
             company_name=holding.name,
             nw_matched=nw_matched,
+            diagnostics=coverage.classification,
         )
 
         coverage.record_stage(STAGE_AFTER_CLASSIFICATION, len(classified))
@@ -1060,8 +1029,6 @@ async def _run_historical_audit_with_session(
         classified = [(c, s, a) for c, s, a in classified if id(c) in surviving_set]
         coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
         coverage.record_events_persisted(0)
-        await coverage.persist(db)
-
         results = _serialise_audit_results(
             classified,
             thesis=thesis,
@@ -1082,12 +1049,15 @@ async def _run_historical_audit_with_session(
             thesis_id=thesis_id,
             status="partial" if coverage.status == "partial" else ("ready" if results else "empty"),
             results=results,
+            snapshot=snapshot,
+            coverage=coverage,
         )
 
     except Exception:
         logger.exception("Historical audit pipeline failed for thesis %s", thesis_id)
         try:
-            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
+            await db.rollback()
+            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed", snapshot=snapshot)
         except Exception:
             pass
 

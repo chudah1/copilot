@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 VALID_SOURCES = frozenset({
     "market_data",
+    "macro_data",
     "gemini_news",
     "edgar",
     "news_search",

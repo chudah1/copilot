@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 
 import { api } from "@/lib/api";
 import { DecisionPatterns } from "./decision-patterns";
+import { DecisionPrompt } from "@/components/dashboard/decision-prompt";
 import { getErrorMessage } from "@/lib/errors";
 import { formatCurrency } from "@/lib/utils";
 import type { QuarterlyReviewCurrent, QuarterlyReviewHolding, QuarterlyReviewSubmission } from "@/types";
@@ -256,8 +257,8 @@ export default function QuarterlyReviewPage() {
       setNotes("");
       toast.success(`${cleanTicker(currentHolding.ticker)} logged.`);
       await refreshReview({ preserveLoading: true });
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Failed to save"));
+    } catch {
+      toast.error("Couldn’t save your answer. Please try again.");
     } finally {
       setSubmitting(null);
     }
@@ -387,6 +388,7 @@ export default function QuarterlyReviewPage() {
                         <p className="ui-label text-foreground/40">
                           Your answer
                         </p>
+                        <DecisionPrompt moment="close" />
                         {RESPONSE_OPTIONS.map((option) => {
                           const isLoading = submitting === option.value;
                           return (

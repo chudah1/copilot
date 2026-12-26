@@ -460,16 +460,16 @@ export function GuidedThesisSetup({
             {complete ? (
               <div className="mx-auto max-w-2xl py-10 text-center">
                 <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-700 text-white"><Check className="h-5 w-5" /></span>
-                <p className="mt-6 ui-label text-emerald-800">Monitoring is live</p>
-                <h3 className="mt-3 type-title text-4xl text-foreground">The loop is ready.</h3>
-                <p className="mx-auto mt-3 max-w-lg font-sans text-sm leading-relaxed text-foreground/65">PenKeep is watching {selectedSignalIds.size} check{selectedSignalIds.size === 1 ? "" : "s"}. You will only be asked to decide when evidence meaningfully tests this {reasonWord}.</p>
-                <button type="button" onClick={onComplete} className="mt-8 bg-primary px-5 py-3 ui-label text-primary-foreground">Open monitored position →</button>
+                <p className="mt-6 ui-label text-emerald-800">Setup saved</p>
+                <h3 className="mt-3 type-title text-4xl text-foreground">{selectedSignalIds.size} check{selectedSignalIds.size === 1 ? "" : "s"} selected for {ticker}.</h3>
+                <p className="mx-auto mt-3 max-w-lg font-sans text-sm leading-relaxed text-foreground/65">Open Checks to see the latest readings and any gaps in coverage.</p>
+                <button type="button" onClick={onComplete} className="mt-8 bg-primary px-5 py-3 ui-label text-primary-foreground">Open position →</button>
               </div>
             ) : (
               <>
-                <p className="ui-label text-primary">Confirm the monitoring contract</p>
-                <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">This is what PenKeep will watch, and why.</h3>
-                <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">You will not be asked to react to every headline. PenKeep brings you back only when evidence materially tests one of these checks.</p>
+                <p className="ui-label text-primary">Review setup</p>
+                <h3 className="mt-3 type-title text-3xl leading-tight text-foreground sm:text-4xl">Your checks for {ticker}</h3>
+                <p className="mt-3 max-w-2xl font-sans text-sm leading-relaxed text-foreground/65">PenKeep looks for evidence about these conditions. Some indicators may not have a direct data source.</p>
                 <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
                   <div className="divide-y divide-border/60 border-y border-border/60">
                     {selectedSignals.map((signal, index) => (
@@ -483,7 +483,7 @@ export function GuidedThesisSetup({
                 </div>
                 <div className="mt-8 flex flex-col gap-3 border-t border-border/60 pt-6 sm:flex-row sm:items-center sm:justify-between">
                   <button type="button" onClick={() => setStep(3)} className="ui-label text-muted-foreground hover:text-foreground">← Change checks</button>
-                  <button type="button" disabled={confirming} onClick={() => void confirmSetup()} className="bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40">{confirming ? "Activating…" : "Looks right · activate"}</button>
+                  <button type="button" disabled={confirming} onClick={() => void confirmSetup()} className="bg-primary px-5 py-3 ui-label text-primary-foreground disabled:opacity-40">{confirming ? "Saving…" : "Save checks"}</button>
                 </div>
               </>
             )}

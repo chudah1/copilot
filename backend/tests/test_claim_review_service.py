@@ -4,9 +4,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
 from app.models.claim_review import ClaimReview
 from app.models.conviction_log_entry import ConvictionLogEntry
+from app.models.decision_snapshot import DecisionSnapshot
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
@@ -88,6 +90,75 @@ def _event(thesis, holding, *, severity="warning", verdict="threatens", claim_id
         signal_id=signal_id,
         created_at=created_at or datetime.now(timezone.utc),
     )
+
+
+@pytest.mark.asyncio
+async def test_check_in_follow_up_is_scoped_to_the_original_assumption(client, auth_headers, db, test_user):
+    holding, thesis, claim, signal = await _make_thesis(db, test_user)
+    second = ThesisClaim(decomposition_id=claim.decomposition_id, position=1, claim_text="AI sales grow")
+    db.add(second)
+    await db.flush()
+    first = _event(thesis, holding, signal_id=signal.id, severity="thesis_breaking")
+    db.add(first)
+    rule = {"kind": "metric_threshold", "metric": "pe_ratio", "operator": "<=", "threshold": 30}
+    thesis.interpretation = {"watch_hints": [
+        {**rule, "claim_id": str(claim.id)},
+        {**rule, "claim_id": str(second.id)},
+    ]}
+    await db.flush()
+    await submit_claim_reviews(
+        db, thesis=thesis, holding=holding, user_id=test_user.id,
+        decisions=[{"claim_id": claim.id, "status": "holds", "evidence_ids": [first.id]}], notes="Demand still looks solid.",
+    )
+    snap = await db.scalar(select(DecisionSnapshot).where(DecisionSnapshot.thesis_id == thesis.id))
+    assert snap.condition_snapshot["watch_hints"] == [{**rule, "claim_id": str(claim.id)}]
+    # Older reads omitted claim IDs. A known different answer must never be
+    # pulled in, even when the metric names are identical.
+    snap.resolved_at = datetime.now(timezone.utc)
+    snap.resolution_json = {"conditions": [
+        {**rule, "held": True, "value_now": 22},
+        {**rule, "held": False, "value_now": 34, "claim_id": str(second.id)},
+    ], "read": "Growth was within the limit."}
+    entry = await db.scalar(select(ConvictionLogEntry).where(ConvictionLogEntry.thesis_id == thesis.id))
+    # Exercise the pre-snapshot-id check-in log format.
+    entry.metadata_json = {"session_id": entry.metadata_json["session_id"], "decisions": entry.metadata_json["decisions"]}
+    thesis.what_would_change_my_mind = "Different condition after an edit"
+    for claim_id in (claim.id, second.id, None):
+        db.add(_event(thesis, holding, claim_id=claim_id, severity="thesis_breaking"))
+    await db.commit()
+    response = await client.get(f"/api/theses/{thesis.id}/check-in", headers=auth_headers)
+    assert response.status_code == 200
+    results = {item["claim_id"]: item["prior_decision"] for item in response.json()["claims"]}
+    prior = results[str(claim.id)]
+    assert prior["verdict"] == "holds" and prior["resolved_at"]
+    assert [c["value_now"] for c in prior["conditions"]] == [22]
+    assert results[str(second.id)] is None and results[None] is None
+    history = (await client.get(f"/api/portfolio/holdings/{holding.id}/conviction-log", headers=auth_headers)).json()
+    assert history["review_count"] == 1
+    item, = history["entries"]
+    assert item["metadata_json"]["notes"] == "Demand still looks solid."
+    assert item["what_would_change_my_mind"] == "Customers stop expanding their spending."
+    assert item["resolution_read"] == "Growth was within the limit."
+    assert item["follow_up_at"] is None and item["bet_text"] == claim.claim_text
+
+
+@pytest.mark.asyncio
+async def test_check_in_shows_prior_dismissal_via_parent_signal(db, test_user):
+    from app.services.decision_mirror import get_prior_claim_decisions
+    from app.services.decision_snapshots import capture_event_decision
+
+    holding, thesis, claim, signal = await _make_thesis(db, test_user)
+    event = _event(thesis, holding, signal_id=signal.id)
+    db.add(event)
+    await db.flush()
+    snap = await capture_event_decision(db, thesis=thesis, event=event, action="not_relevant")
+    assert snap.claim_id == claim.id
+    snap.resolved_at = datetime.now(timezone.utc)
+    snap.resolution_json = {"claim_followthrough": {"claim_id": str(claim.id), "broke_after": True}}
+    prior = await get_prior_claim_decisions(db, thesis, {claim.id})
+    assert prior[claim.id].later_warning and prior[claim.id].verdict == "not_relevant"
+    other_holding, other_thesis, _, _ = await _make_thesis(db, test_user)
+    assert not await get_prior_claim_decisions(db, other_thesis, {claim.id})
 
 
 @pytest.mark.asyncio
@@ -194,6 +265,21 @@ async def test_flagged_events_are_excluded(db, test_user):
     claim_state = next(s for s in states if s.claim_id == claim.id)
     assert len(claim_state.threatens_events) == 1
     assert claim_state.needs_review is False
+
+
+@pytest.mark.asyncio
+async def test_new_aware_event_after_a_reloaded_review_is_visible(db, test_user):
+    holding, thesis, claim, _ = await _make_thesis(db, test_user)
+    now = datetime.now(timezone.utc)
+    db.add(ClaimReview(
+        thesis_id=thesis.id, claim_id=claim.id, session_id=uuid.uuid4(),
+        status="holds", created_at=now - timedelta(days=1),
+    ))
+    await db.commit()
+    event = _event(thesis, holding, severity="thesis_breaking", claim_id=claim.id, created_at=now)
+    db.add(event)
+    states = await compute_check_in(db, thesis)
+    assert next(state for state in states if state.claim_id == claim.id).threatens_events == [event]
 
 
 @pytest.mark.asyncio

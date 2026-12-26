@@ -9,12 +9,16 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.claim_review import ClaimReview
 from app.models.decision_snapshot import DecisionSnapshot
 from app.models.holding import Holding
 from app.models.thesis import Thesis
+from app.models.thesis_entity import ThesisEntity
+from app.models.thesis_signal import ThesisSignal
+from app.schemas.claim_review import PriorClaimDecision
 
 
 def _norm(dt: datetime | None) -> datetime | None:
@@ -25,6 +29,73 @@ def _norm(dt: datetime | None) -> datetime | None:
 
 def _clean(ticker: str) -> str:
     return ticker.replace("_US_EQ", "").replace("_EQ", "")
+
+
+def _claim_conditions(snap: DecisionSnapshot, claim_id: uuid.UUID) -> list[dict]:
+    """Never attribute a portfolio move or another assumption's test to this one."""
+    hints = (snap.condition_snapshot or {}).get("watch_hints") or []
+    matched = []
+    for condition in (snap.resolution_json or {}).get("conditions") or []:
+        if not isinstance(condition, dict) or not all(condition.get(key) is not None for key in ("metric", "operator", "threshold", "value_now", "held")):
+            continue
+        linked = condition.get("claim_id")
+        if not linked:
+            # Older reads omitted claim_id; only use an unambiguous mapping
+            # from the saved rules, never today's edited version of the case.
+            ids = {
+                hint.get("claim_id") for hint in hints
+                if isinstance(hint, dict) and hint.get("kind") == "metric_threshold"
+                and hint.get("metric") == condition["metric"] and hint.get("operator") == condition["operator"]
+            }
+            linked = next(iter(ids)) if len(ids) == 1 else None
+        if linked == str(claim_id):
+            matched.append(condition)
+    return matched
+
+
+async def get_prior_claim_decisions(
+    db: AsyncSession, thesis: Thesis, claim_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, PriorClaimDecision]:
+    """One previous decision per challenged assumption, preferring a finished check."""
+    if not claim_ids:
+        return {}
+    snap = DecisionSnapshot
+    # A check-in is one snapshot plus one answer per assumption at the same
+    # instant. An event can link directly or via its signal's parent.
+    claim = func.coalesce(snap.claim_id, ThesisEntity.claim_id, ClaimReview.claim_id)
+    ranked = (
+        select(
+            snap.id.label("snapshot_id"), claim.label("claim_id"), ClaimReview.status,
+            func.row_number().over(
+                partition_by=claim, order_by=(snap.resolved_at.is_(None), snap.decided_at.desc(), snap.id.desc()),
+            ).label("rank"),
+        )
+        .select_from(snap)
+        .outerjoin(ClaimReview, and_(
+            snap.decision_source == "thesis_check_in",
+            ClaimReview.thesis_id == snap.thesis_id, ClaimReview.created_at == snap.decided_at,
+        ))
+        .outerjoin(ThesisSignal, ThesisSignal.id == snap.signal_id)
+        .outerjoin(ThesisEntity, ThesisEntity.id == ThesisSignal.entity_id)
+        .where(
+            snap.user_id == thesis.user_id, snap.thesis_id == thesis.id, snap.holding_id == thesis.holding_id,
+            snap.decision_source.in_(["thesis_check_in", "event_review"]), claim.in_(claim_ids),
+        ).subquery()
+    )
+    rows = await db.execute(
+        select(snap, ranked.c.claim_id, ranked.c.status)
+        .join(ranked, ranked.c.snapshot_id == snap.id).where(ranked.c.rank == 1)
+    )
+    prior = {}
+    for snapshot, claim_id, answer in rows:
+        follow = (snapshot.resolution_json or {}).get("claim_followthrough") or {}
+        prior[claim_id] = PriorClaimDecision(
+            decided_at=_norm(snapshot.decided_at), resolved_at=_norm(snapshot.resolved_at),
+            verdict=answer or snapshot.verdict, action=(snapshot.condition_snapshot or {}).get("thesis_action"),
+            conditions=_claim_conditions(snapshot, claim_id) if snapshot.resolved_at else [],
+            later_warning=follow.get("broke_after") if follow.get("claim_id") == str(claim_id) else None,
+        )
+    return prior
 
 
 async def get_mirror_for_digest(
@@ -216,22 +287,25 @@ async def get_decision_patterns(
     patterns: list[dict] = []
 
     # Attention (claim-linked dismissals) — lead with this when it fires.
-    dismissed = [s for s in snaps if s.bucket == "dismissed" and (s.resolution_json or {}).get("claim_followthrough")]
+    dismissed = [
+        s for s in snaps if s.bucket == "dismissed"
+        and isinstance(((s.resolution_json or {}).get("claim_followthrough") or {}).get("broke_after"), bool)
+    ]
     hits = [s for s in dismissed if (s.resolution_json["claim_followthrough"] or {}).get("broke_after")]
     if len(dismissed) >= min_instances:
         if hits:
             patterns.append({
                 "kind": "attention", "tone": "warning",
-                "headline": f"Of {len(dismissed)} early warnings you dismissed, {len(hits)} were tied to a reason that later broke.",
-                "detail": "You may be under-reacting to fundamental signals — worth a second look before you wave off the next one.",
+                "headline": f"After {len(hits)} of {len(dismissed)} dismissals, another serious warning appeared for the same assumption.",
+                "detail": "A later warning doesn’t tell us whether the first update was relevant.",
                 "instances": len(dismissed), "hits": len(hits),
                 "examples": _pattern_examples(hits or dismissed, holdings_by_id),
             })
         else:
             patterns.append({
                 "kind": "attention", "tone": "calm",
-                "headline": f"Your {len(dismissed)} dismissed warnings have held up — none of those reasons later broke.",
-                "detail": "Your read on what's noise has been sound so far.",
+                "headline": f"No further serious warning appeared after {len(dismissed)} dismissals.",
+                "detail": "This counts only updates linked to a specific assumption, up to each follow-up date.",
                 "instances": len(dismissed), "hits": 0,
                 "examples": _pattern_examples(dismissed, holdings_by_id),
             })
@@ -240,13 +314,17 @@ async def get_decision_patterns(
     outcomes = [(s, s.bucket, _conditions_outcome(s.resolution_json)) for s in snaps]
 
     # Conviction (held through a warning).
-    held = [(s, o) for s, b, o in outcomes if b == "held" and o is not None]
+    held = [
+        (s, o) for s, b, o in outcomes if b == "held" and o is not None
+        and (s.condition_snapshot or {}).get("thesis_action") in (None, "reaffirm")
+        and s.verdict not in ("not_sure", "lowered_confidence")
+    ]
     if len(held) >= min_instances:
         ok = sum(1 for _, o in held if o == "held")
         patterns.append({
             "kind": "conviction", "tone": "neutral",
-            "headline": f"When you held through a warning, the condition you were watching still held {ok} of {len(held)} times.",
-            "detail": "How your hold calls have tracked against the reasons you wrote.",
+            "headline": f"After you stood by your reason, the figures met your limits in {ok} of {len(held)} follow-ups.",
+            "detail": "This compares your original thresholds with the figures available at each follow-up.",
             "instances": len(held), "hits": ok,
             "examples": _pattern_examples([snap for snap, _ in held], holdings_by_id),
         })
@@ -257,8 +335,8 @@ async def get_decision_patterns(
         broke = sum(1 for _, o in exited if o == "broke")
         patterns.append({
             "kind": "exit", "tone": "neutral",
-            "headline": f"When you exited, the break you flagged held up {broke} of {len(exited)} times.",
-            "detail": "Whether the reasons you exited on kept playing out.",
+            "headline": f"After you questioned a case, at least one figure missed your limit in {broke} of {len(exited)} follow-ups.",
+            "detail": "This counts decisions to close a case or say you wouldn’t buy again. It doesn’t track sales.",
             "instances": len(exited), "hits": broke,
             "examples": _pattern_examples([snap for snap, _ in exited], holdings_by_id),
         })

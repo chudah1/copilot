@@ -16,6 +16,9 @@ from app.services.edgar import (
     get_recent_form4_transactions,
 )
 from app.services.edgar_extractor import enrich_earnings_candidates
+from app.services import news_collector
+from app.services.macro_monitoring import collect_macro_evidence
+from app.services.macro_series import is_macro_signal
 from app.services.market_data import (
     MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
     CompanyData,
@@ -69,10 +72,11 @@ async def _record_gaps(coverage: CoveragePassBuilder, session_factory: async_ses
     providers = {
         "qualitative_market_data": "market_data", "earnings_call_transcripts": "market_data",
         "edgar_8k": "edgar", "edgar_form4": "edgar", "gemini_news": "gemini_news",
+        "fallback_news": "news_search", "macro_data": "macro_data",
     }
     gaps: dict[str, list[str]] = {}
     for name, row in coverage.sources.items():
-        if row.get("error") and name in providers:
+        if row.get("error") and row.get("queried") and name in providers:
             gaps.setdefault(providers[name], []).append(f"{name}: {row['error']}")
     if not gaps:
         return
@@ -97,6 +101,17 @@ async def collect_monitoring_sources(
     the public provider response is shared; classification stays per thesis.
     """
     ticker = holding.ticker
+    # Older interpretation caches may contain a commodity price watch. The
+    # ETF's own quote cannot satisfy that watch, even when oil is unavailable.
+    # Record scope at collection time; selections can change before the next run.
+    coverage.selected_signal_ids = [s["signal_id"] for s in signal_descriptors if s.get("signal_id")]
+    macro_ids = {s["signal_id"] for s in signal_descriptors if is_macro_signal(s)}
+    interpretation = thesis.interpretation
+    if macro_ids and interpretation:
+        interpretation = {**interpretation, "watch_hints": [
+            hint for hint in interpretation.get("watch_hints") or []
+            if isinstance(hint, dict) and hint.get("signal_id") not in macro_ids
+        ]}
 
     async def market():
         company = await fetch_monitoring_company(ticker, ticker_data)
@@ -107,7 +122,7 @@ async def collect_monitoring_sources(
                 # Keep that I/O off the event loop serving SEC and news requests.
                 async with asyncio.timeout(_COMPANY_TIMEOUT):
                     rows = await asyncio.to_thread(
-                        generate_monitoring_candidates, thesis.interpretation, company, previous_price,
+                        generate_monitoring_candidates, interpretation, company, previous_price,
                         now=now, transcript_max_age_days=MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
                         signal_labels_by_id=signal_labels_by_id,
                     )
@@ -179,13 +194,33 @@ async def collect_monitoring_sources(
             report.setdefault("details", {})["status"] = "unavailable"
             rows = []
         coverage.record_source("gemini_news", candidates_returned=len(rows), **report)
-        return rows
+        # The primary search is company-specific. Explicit external drivers
+        # need a separate query whether or not the primary search succeeded.
+        backup_company = bool(report.get("error")) or report.get("queried") is False
+        if not signal_descriptors or not (backup_company or macro_ids):
+            return rows
+        backup = {}
+        try:
+            extra = await news_collector.collect_fallback_news(
+                ticker, holding.name or ticker, signal_descriptors,
+                include_company=backup_company, days_back=lookback_days or 7, diagnostics=backup,
+            )
+        except Exception as exc:
+            logger.warning("Fallback news failed for %s (%s)", ticker, type(exc).__name__)
+            backup = {"queried": True, "error": "Backup news search unavailable."}
+            extra = []
+        coverage.record_source("fallback_news", candidates_returned=len(extra), **backup)
+        return rows + extra
 
     # Form 4 and earnings extraction are live-only; the lookback can span
     # many filings. Keep candidate order deterministic regardless of latency.
     sources = [filings("edgar_8k")]
     if not lookback_days:
         sources.append(filings("edgar_form4"))
+        if macro_ids:
+            sources.append(collect_macro_evidence(
+                signal_descriptors, coverage=coverage, now=now, session_factory=session_factory,
+            ))
     (company, candidates), *other_sources = await asyncio.gather(market(), *sources, news())
     for rows in other_sources:
         candidates.extend(rows)

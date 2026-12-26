@@ -150,6 +150,27 @@ async def test_check_in_endpoint_writes_a_snapshot(client, auth_headers, db, tes
     assert entry["follow_up_at"] and not entry["checked_at"]
 
 
+async def test_manual_review_records_the_case_not_a_trade(client, auth_headers, db, test_user):
+    holding, thesis = await _setup(db, test_user.id)
+    await db.commit()
+    path = f"/api/theses/{thesis.id}"
+    response = await client.post(f"{path}/reaffirm", headers=auth_headers)
+    assert response.status_code == 200
+    for _ in range(2):  # retrying close must not add a second decision
+        response = await client.post(f"{path}/invalidate", headers=auth_headers, json={"reason": "Demand slowed."})
+        assert response.status_code == 200
+    entries = (await client.get("/api/monitoring/decisions", headers=auth_headers)).json()["entries"]
+    assert [entry["action"] for entry in entries] == ["invalidate", "reaffirm"]
+    assert entries[0]["note"] == "Demand slowed."
+    assert entries[0]["reason"] == entries[1]["reason"] == thesis.why_own_it
+    history = (await client.get(f"/api/portfolio/holdings/{holding.id}/conviction-log", headers=auth_headers)).json()
+    assert history["review_count"] == 2
+    assert all(item["follow_up_at"] and item["bet_text"] == thesis.why_own_it for item in history["entries"])
+    assert {item["metadata_json"]["action"] for item in history["entries"]} == {"reaffirmed", "invalidated"}
+    await db.refresh(holding)
+    assert holding.quantity == 5
+
+
 # ── Quarterly re-underwrite capture ──────────────────────────────────────────
 
 async def test_quarterly_capture_held_and_exited_buckets(db, test_user):

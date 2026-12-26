@@ -6,6 +6,34 @@ export interface Condition {
   held: boolean;
 }
 
+export interface PriorClaimDecision {
+  decided_at: string;
+  verdict: string;
+  action: string | null;
+  resolved_at: string | null;
+  conditions: Condition[];
+  later_warning: boolean | null;
+}
+
+export function priorClaimTitle(prior: PriorClaimDecision) {
+  if (prior.verdict === "holds") return "You stood by this assumption.";
+  if (prior.verdict === "weakened") return "You were less sure about this assumption.";
+  if (prior.verdict === "broken") {
+    if (prior.action === "rewrite") return "You chose to rewrite your reason.";
+    if (prior.action === "keep_lowered") return "You lowered your confidence in the case.";
+    return "You said this assumption no longer held.";
+  }
+  if (["ignored", "not_relevant"].includes(prior.verdict)) return "You dismissed an update about this assumption.";
+  return (decisions[prior.verdict] ?? "You reviewed this assumption") + ".";
+}
+
+export function priorClaimOutcome(prior: PriorClaimDecision) {
+  if (!prior.resolved_at) return "The follow-up is still pending.";
+  if (prior.later_warning === true) return "Another serious warning appeared for this assumption.";
+  if (prior.later_warning === false) return "No further serious warning was recorded by this check.";
+  return prior.conditions.map(conditionText).filter(Boolean).join(" ") || "No comparable figure was available for this assumption.";
+}
+
 export interface JournalEntry {
   id: string;
   ticker: string;
@@ -46,6 +74,7 @@ const decisions: Record<string, string> = {
 export function decisionTitle(entry: Pick<JournalEntry, "source" | "verdict" | "action" | "answers">) {
   if (entry.source !== "thesis_check_in") return decisions[entry.verdict] ?? "You reviewed your reason";
   if (entry.action === "invalidate" || entry.verdict === "exited") return "You ruled out your reason";
+  if (entry.action === "reaffirm") return "You stood by your reason";
   if (entry.action === "rewrite") return "You chose to rewrite your reason";
   if (entry.action === "keep_lowered") return "You lowered your confidence";
   if (entry.answers.some(a => a.status === "broken")) return "Part of your reason no longer held";

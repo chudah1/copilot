@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.limiter import limiter
 from app.dependencies import get_current_user
-from app.services.activation import after_save
+from app.services.activation import after_save, decision_milestone
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.onboarding_draft import OnboardingDraft
+from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.schemas.onboarding import (
@@ -35,7 +36,9 @@ from app.services.case_research import research_metadata
 from app.services.decomposition import apply_candidate_signals_to_thesis
 from app.services.stress_test import CandidateSignal
 from app.services.thesis_grounding import build_grounding_payload
-from app.services.onboarding import get_or_create_state, mark_onboarding_completed, set_investor_profile
+from app.services.onboarding import (
+    get_or_create_state, lock_for_reason_creation, mark_onboarding_completed, set_investor_profile,
+)
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
@@ -255,12 +258,16 @@ async def onboarding_banner(
 
 @router.get("/state", response_model=OnboardingStateResponse)
 async def wizard_state(
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     state = await get_or_create_state(db, current_user.id)
     if db.new:
         await db.commit()
+    if state.investor_profile:
+        decision_milestone(request, background_tasks, db, "profile", profile=state.investor_profile)
     return OnboardingStateResponse(
         portfolio_connected=state.portfolio_connected_at is not None,
         drafts_generated_at=state.drafts_generated_at,
@@ -274,6 +281,8 @@ async def wizard_state(
 
 @router.post("/profile", response_model=OnboardingStateResponse)
 async def wizard_profile(
+    request: Request,
+    background_tasks: BackgroundTasks,
     body: SetInvestorProfileRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -282,6 +291,7 @@ async def wizard_profile(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid investor profile")
     state = await set_investor_profile(db, current_user.id, body.investor_profile)
     await db.commit()
+    decision_milestone(request, background_tasks, db, "profile", profile=state.investor_profile)
     return OnboardingStateResponse(
         portfolio_connected=state.portfolio_connected_at is not None,
         drafts_generated_at=state.drafts_generated_at,
@@ -406,24 +416,31 @@ async def synthesize_thesis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    holding_result = await db.execute(
-        select(Holding).where(Holding.id == body.holding_id, Holding.user_id == current_user.id)
-    )
-    holding = holding_result.scalar_one_or_none()
+    owner = (Holding.id == body.holding_id, Holding.user_id == current_user.id)
+    holding = await db.scalar(select(Holding).where(*owner))
     if holding is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found")
 
-    if body.research:
-        if not body.answer1.strip() or not body.answer2.strip():
-            raise HTTPException(422, "Write your reason and what would change your mind.")
+    if not body.answer1.strip() or not body.answer2.strip():
+        raise HTTPException(422, "Write your reason and what would change your mind.")
+
+    async def check_available() -> None:
+        statuses = CURRENT_THESIS_STATUSES if body.research or body.complete_wizard else ("active", "needs_review")
         existing = await db.scalar(select(Thesis.id).where(
-            Thesis.holding_id == holding.id, Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.holding_id == holding.id, Thesis.status.in_(statuses),
         ).limit(1))
         if existing:
+            if not body.research:
+                raise HTTPException(409, "This position already has a reason. Open it in your portfolio to edit it.")
             raise HTTPException(409, "This position already has a reason. Return to the report to add your questions.")
+
+    await check_available()
     research = await research_metadata(holding.ticker, body.research)
-    state = await get_or_create_state(db, current_user.id)
-    investor_profile = body.investor_profile or state.investor_profile
+    # Don't create state or hold a write lock while calling external services.
+    saved_profile = await db.scalar(select(OnboardingState.investor_profile).where(
+        OnboardingState.user_id == current_user.id,
+    ))
+    investor_profile = saved_profile or body.profile_choice or body.investor_profile
 
     output = await synthesize_thesis_from_qa(
         ticker=holding.ticker,
@@ -434,6 +451,18 @@ async def synthesize_thesis(
         answer2=body.answer2,
         investor_profile=investor_profile,
     )
+
+    # Another tab may have finished while we were synthesizing. Lock the parent
+    # (there may not be any thesis row yet), then re-read in a separate query.
+    ticker = await lock_for_reason_creation(db, current_user.id, holding.id)
+    if ticker is None:
+        raise HTTPException(404, "Holding not found")
+    if ticker != holding.ticker:
+        raise HTTPException(409, "This position changed. Reopen it before saving your reason.")
+    await check_available()
+    state = await get_or_create_state(db, current_user.id)
+    if body.profile_choice and not state.investor_profile:
+        state.investor_profile = body.profile_choice
 
     # If the AI synthesis returned an empty exit condition, fall back to the
     # user's raw answer — it's better than storing a null that silently
@@ -489,6 +518,8 @@ async def synthesize_thesis(
     await db.commit()
     if thesis.why_own_it.strip():
         after_save(request, background_tasks, db, "reason_saved")
+        if body.profile_choice:
+            decision_milestone(request, background_tasks, db, "profile", profile=state.investor_profile)
 
     # The two-question onboarding path now creates the complete three-part case.
     # Run the same truthful first check as the regular thesis creation endpoint

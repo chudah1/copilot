@@ -73,9 +73,9 @@ function Toggle({
   );
 }
 
-function Section({ label, children, disabled }: { label: string; children: React.ReactNode; disabled?: boolean }) {
+function Section({ label, children, disabled, id }: { label: string; children: React.ReactNode; disabled?: boolean; id?: string }) {
   return (
-    <section inert={disabled} className={`grid gap-4 border-t border-border py-8 sm:grid-cols-[30%_1fr] sm:gap-8 ${disabled ? "opacity-60" : ""}`}>
+    <section id={id} inert={disabled} className={`grid scroll-mt-28 gap-4 border-t border-border py-8 sm:grid-cols-[30%_1fr] sm:gap-8 ${disabled ? "opacity-60" : ""}`}>
       <h2 className="text-lg font-semibold tracking-tight">{label}</h2>
       <div className="min-w-0">{children}</div>
     </section>
@@ -185,8 +185,7 @@ export default function SettingsPage() {
           </div>
         </Section>
 
-        {/* Email master switch */}
-        <Section label="Email">
+        <Section id="digest-schedule" label="Email">
           <Toggle
             checked={prefs.email_enabled}
             onChange={(v) => set("email_enabled", v)}

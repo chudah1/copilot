@@ -1,12 +1,22 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from app.schemas.research import CaseResearch
+from app.services.trading212 import canonical_ticker as listing_key
 
 
-class HoldingResponse(BaseModel):
-    id: uuid.UUID
+class HoldingListing(BaseModel):
     ticker: str
+
+    @computed_field
+    @property
+    def canonical_ticker(self) -> str:
+        """Match legacy imports without renaming a saved position or its URL."""
+        return listing_key(self.ticker)
+
+
+class HoldingResponse(HoldingListing):
+    id: uuid.UUID
     name: str
     exchange: str | None
     quantity: float

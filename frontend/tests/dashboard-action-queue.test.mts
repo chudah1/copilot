@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { buildDashboardActionQueue } from "../src/lib/dashboard-action-queue.ts";
-import type { DashboardCommandCenter, Digest } from "../src/types/index.ts";
+import type { DashboardCommandCenter, DashboardOpenLoop, Digest } from "../src/types/index.ts";
 
 const sameHolding = {
   id: "hims-id",
@@ -103,7 +103,7 @@ test("puts an unread weekly review before position work", () => {
     content: {
       headline: "One reason needs review this week.",
       next_action: {
-        action_key: "follow-up:hims",
+        action_key: "follow_up:hims",
         kind: "follow_up",
         ticker: "HIMS",
         title: "Close the open review.",
@@ -119,6 +119,13 @@ test("puts an unread weekly review before position work", () => {
   const queue = buildDashboardActionQueue({
     commandCenter: commandCenter(),
     latestDigest: digest,
+    reviewState: {
+      openLoops: [{
+        ...digest.content.next_action,
+        loop_key: "hims", holding_id: sameHolding.id,
+        cta_href: "/dashboard/positions/HIMS?tab=monitoring&event=review",
+      } as DashboardOpenLoop],
+    },
     weeklyDigestReady: true,
     quarterlyReview: null,
     investorProfile: "thesis_driven",
@@ -127,10 +134,18 @@ test("puts an unread weekly review before position work", () => {
   assert.equal(queue[0].kind, "weekly_review");
   assert.equal(queue[0].carriedForward, true);
   assert.equal(queue[0].title, "Close the open review.");
-  assert.equal(queue[0].href, "/dashboard/positions/HIMS");
+  assert.equal(queue[0].href, "/dashboard/positions/HIMS?tab=monitoring&event=review");
   assert.equal(queue[0].secondaryHref, "/digests/digest-id");
   assert.equal(queue[0].secondaryLabel, "Read weekly context");
-  assert.equal(queue[1].ticker, "HIMS");
+  assert.equal(queue.length, 1);
+
+  const resolved = buildDashboardActionQueue({
+    commandCenter: null, latestDigest: digest, weeklyDigestReady: true,
+    reviewState: { openLoops: [] }, quarterlyReview: null, investorProfile: null,
+  });
+  assert.equal(resolved[0].href, "/digests/digest-id");
+  assert.equal(resolved[0].title, "See what changed this week.");
+  assert.equal(resolved[0].ticker, null);
 });
 
 test("keeps a quiet weekly digest readable when there is no next action", () => {

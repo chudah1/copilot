@@ -5,6 +5,8 @@ import useSWR from "swr";
 import { toast } from "sonner";
 
 import { api, fetcher } from "@/lib/api";
+import { DecisionPrompt, useDecisionPrompt } from "@/components/dashboard/decision-prompt";
+import { priorClaimTitle, priorClaimOutcome } from "@/lib/decision-journal";
 import { Textarea } from "@/components/ui/textarea";
 import { InfoTip } from "@/components/ui/info-tip";
 import { formatDate } from "@/lib/utils";
@@ -49,7 +51,8 @@ const CASE_SECTION_LABEL: Record<NonNullable<ClaimCheckInState["case_section"]>,
 };
 
 function claimKey(claim: ClaimCheckInState): string {
-  return claim.claim_id ?? "general";
+  // Revalidate the answer when new evidence arrives or a warning is removed.
+  return [claim.claim_id ?? "general", ...claim.threatens.map(item => item.id).sort()].join(":");
 }
 
 const VERDICTS: Record<ClaimStatus, string> = {
@@ -82,6 +85,7 @@ function EvidenceRow({
   onFlag,
   flagging,
   removalLabel,
+  prompt,
   focused = false,
   originalClaim = null,
 }: {
@@ -89,9 +93,11 @@ function EvidenceRow({
   onFlag: (eventId: string) => Promise<void>;
   flagging: boolean;
   removalLabel: string;
+  prompt?: string | null;
   focused?: boolean;
   originalClaim?: string | null;
 }) {
+  const [confirming, setConfirming] = useState(false);
   return (
     <div className={`border-t py-3 ${focused ? "border-primary/60" : "border-border/70"}`}>
       {focused && <p className="mb-2 ui-label text-primary">Evidence from your alert</p>}
@@ -119,11 +125,22 @@ function EvidenceRow({
             Read source ↗
           </a>
         )}
-        <button type="button" disabled={flagging} onClick={() => void onFlag(item.id)}
+        {(!confirming || !prompt) && <button type="button" disabled={flagging} onClick={() => prompt ? setConfirming(true) : void onFlag(item.id)}
           className="min-h-10 text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-40">
           {flagging ? "Removing…" : removalLabel}
-        </button>
+        </button>}
       </div>
+      {confirming && prompt && <div className="mt-1 border-l-2 border-primary/35 pl-3 text-sm">
+        <p role="status" className="max-w-xl leading-relaxed">{prompt}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-x-4">
+          <button type="button" disabled={flagging} onClick={() => setConfirming(false)}
+            className="min-h-11 font-medium text-primary">Keep for review</button>
+          <button type="button" disabled={flagging} onClick={() => void onFlag(item.id)}
+            className="min-h-11 text-muted-foreground underline underline-offset-4 disabled:opacity-40">
+            {flagging ? "Removing…" : removalLabel}
+          </button>
+        </div>
+      </div>}
     </div>
   );
 }
@@ -140,16 +157,17 @@ export function ThesisCheckIn({
   focusOriginalClaim = null,
 }: Props) {
   const { data, mutate, isLoading, error } = useSWR<ThesisCheckInData>(`/api/theses/${thesisId}/check-in`, fetcher);
+  const dismissPrompt = useDecisionPrompt("dismiss", Boolean(data?.claims.some(claim => claim.claim_id && claim.needs_review)));
   const [decisions, setDecisions] = useState<Record<string, ClaimStatus>>({});
   const [notes, setNotes] = useState("");
   const [thesisAction, setThesisAction] = useState<ThesisAction | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [flaggingId, setFlaggingId] = useState<string | null>(null);
-  const [guidedStep, setGuidedStep] = useState<"brief" | "evidence" | "decision">(focusEventId ? "evidence" : "brief");
+  const [requestedStep, setGuidedStep] = useState<"brief" | "evidence" | "decision">(focusEventId ? "evidence" : "brief");
 
   const stepsRef = useRef<HTMLDivElement>(null);
-  const moveTo = (step: typeof guidedStep) => {
+  const moveTo = (step: typeof requestedStep) => {
     setGuidedStep(step);
     requestAnimationFrame(() => {
       stepsRef.current?.querySelector<HTMLButtonElement>('[aria-current="step"]')?.focus({ preventScroll: true });
@@ -192,6 +210,8 @@ export function ThesisCheckIn({
   const undecided = pendingClaims.filter((claim) => !decisions[claimKey(claim)]);
   const answers = pendingClaims.filter(claim => decisions[claimKey(claim)]);
   const anyBroken = answers.some(claim => decisions[claimKey(claim)] === "broken");
+  const lowersConfidence = anyBroken ? thesisAction === "keep_lowered" : answers.some(claim => decisions[claimKey(claim)] === "weakened");
+  const guidedStep = requestedStep === "decision" && undecided.length ? "evidence" : requestedStep;
   const writtenCaseCopy = writtenCaseLabel(investorProfile);
   const subjectWord = investorProfile === "thesis_driven" ? "thesis" : "reason";
   const possessiveSubject = `your ${subjectWord}`;
@@ -203,9 +223,11 @@ export function ThesisCheckIn({
     !submitting && flaggingId == null;
 
   const handleFlag = async (eventId: string) => {
+    if (flaggingId || submittingRef.current) return;
     try {
       setFlaggingId(eventId);
       await onFlagEvent(eventId);
+      setThesisAction(null);
       await mutate();
     } finally {
       setFlaggingId(null);
@@ -220,6 +242,7 @@ export function ThesisCheckIn({
       const result = await api.post<SubmitClaimReviewsResponse>(`/api/theses/${thesisId}/claim-reviews`, {
         decisions: answers.map(claim => ({
           claim_id: claim.claim_id,
+          evidence_ids: claim.threatens.map(item => item.id),
           status: decisions[claimKey(claim)],
         })),
         thesis_action: anyBroken ? thesisAction : null,
@@ -229,9 +252,9 @@ export function ThesisCheckIn({
       setDecisions({});
       setNotes("");
       setThesisAction(null);
-      await mutate();
       setGuidedStep("brief");
       try {
+        await mutate();
         await onAfterSubmit(result, anyBroken ? thesisAction : null);
       } catch (refreshError) {
         console.error("Decision saved but follow-up refresh failed", refreshError);
@@ -239,7 +262,10 @@ export function ThesisCheckIn({
       }
     } catch (error) {
       console.error(error);
-      toast.error("Failed to save the decision");
+      toast.error(error instanceof Error && error.message.startsWith("The evidence changed or was already reviewed.")
+        ? "The evidence changed or was already reviewed. Check the latest updates."
+        : "Couldn’t save your decision. Please try again.");
+      void mutate();
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -356,7 +382,7 @@ export function ThesisCheckIn({
 
       {(!guidedReviewActive || guidedStep === "evidence") && (
         <div className="space-y-3">
-        {claims.map((claim) => {
+        {(pendingClaims.length ? pendingClaims : claims).map((claim) => {
           const key = claimKey(claim);
           const decision = decisions[key];
           const evidenceCount = claim.threatens.length + claim.supports.length + claim.neutral.length;
@@ -383,6 +409,15 @@ export function ThesisCheckIn({
               <p className="mt-2 font-sans text-sm leading-relaxed text-foreground">
                 {claim.claim_id ? `“${claim.label}”` : writtenCaseCopy.fallback}
               </p>
+              {claim.needs_review && claim.prior_decision && (
+                <div className="mt-3 max-w-2xl space-y-1 border-l-2 border-primary/35 pl-3 text-sm leading-relaxed">
+                  <p>{formatDate(claim.prior_decision.decided_at)} · {priorClaimTitle(claim.prior_decision)}</p>
+                  <p className="text-muted-foreground">
+                    {claim.prior_decision.resolved_at && <>Checked {formatDate(claim.prior_decision.resolved_at)} · </>}
+                    {priorClaimOutcome(claim.prior_decision)}
+                  </p>
+                </div>
+              )}
 
               {evidenceCount > 0 && (
                 <div className="mt-3 space-y-2">
@@ -397,7 +432,7 @@ export function ThesisCheckIn({
                         </InfoTip>
                       </div>
                       {claim.threatens.slice(0, 2).map((item) => (
-                        <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} focused={item.id === focusEventId} originalClaim={focusOriginalClaim} />
+                        <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} focused={item.id === focusEventId} originalClaim={focusOriginalClaim} prompt={claim.claim_id && claim.needs_review ? dismissPrompt : null} />
                       ))}
                       {claim.threatens.length > 2 && (
                         <details className="group border border-border/60 bg-background/45 px-3 py-2">
@@ -410,7 +445,7 @@ export function ThesisCheckIn({
                           </summary>
                           <div className="mt-2 space-y-2">
                             {claim.threatens.slice(2).map((item) => (
-                              <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} />
+                              <EvidenceRow key={item.id} item={item} onFlag={handleFlag} flagging={flaggingId === item.id} removalLabel={removalLabel} prompt={claim.claim_id && claim.needs_review ? dismissPrompt : null} />
                             ))}
                           </div>
                         </details>
@@ -469,14 +504,15 @@ export function ThesisCheckIn({
                     {(
                       [
                         { status: "holds", label: "Yes, it still holds" },
-                        { status: "weakened", label: "It makes me less sure" },
+                        { status: "weakened", label: data.thesis_confidence === "low" ? "It looks weaker" : "Lower my confidence" },
                         { status: "broken", label: "No, this breaks it" },
                       ] as const
                     ).map((option) => (
                       <button
                         key={option.status}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setThesisAction(null);
                           setDecisions((current) => {
                             if (current[key] === option.status) {
                               const next = { ...current };
@@ -484,8 +520,8 @@ export function ThesisCheckIn({
                               return next;
                             }
                             return { ...current, [key]: option.status };
-                          })
-                        }
+                          });
+                        }}
                         aria-pressed={decision === option.status}
                         className={`min-h-11 rounded-md border px-3 py-2.5 text-left font-sans text-sm transition-colors ${
                           decision === option.status
@@ -557,7 +593,7 @@ export function ThesisCheckIn({
             <div className="grid gap-2 sm:grid-cols-3">
               {(
                 [
-                  { value: "keep_lowered", label: "Keep, less sure", detail: "Lower your confidence and keep monitoring." },
+                  { value: "keep_lowered", label: "Keep monitoring", detail: data.thesis_confidence === "low" ? "Keep confidence at low." : "Lower your confidence in the case." },
                   { value: "rewrite", label: `Rewrite the ${subjectWord}`, detail: "Update what must be true before monitoring continues." },
                   { value: "invalidate", label: `Mark the ${subjectWord} broken`, detail: "Close it and save why." },
                 ] as const
@@ -578,7 +614,16 @@ export function ThesisCheckIn({
                 </button>
               ))}
             </div>
+            {thesisAction === "invalidate" && <DecisionPrompt moment="close" />}
           </div>
+        )}
+
+        {lowersConfidence && (
+          <p className="text-sm text-muted-foreground" role="status">
+            {data.thesis_confidence === "low"
+              ? "Your confidence is already low. We’ll record your answer without changing it."
+              : `Saving will lower your confidence in ${ticker} by one level${data.thesis_confidence ? `, from ${data.thesis_confidence} to ${data.thesis_confidence === "high" ? "medium" : "low"}` : ""}.`}
+          </p>
         )}
 
         <div className="space-y-2">

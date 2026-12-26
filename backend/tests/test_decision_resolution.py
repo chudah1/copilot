@@ -118,7 +118,8 @@ async def test_held_with_condition_that_held(db, test_user):
     rj = snap.resolution_json
     assert snap.resolved_at == _NOW
     assert rj["conditions"][0]["held"] is True
-    assert "still hold" in rj["read"]
+    assert "within your limits" in rj["read"]
+    assert "You held" not in rj["read"]
 
 
 async def test_held_with_condition_that_broke(db, test_user):
@@ -127,7 +128,7 @@ async def test_held_with_condition_that_broke(db, test_user):
     await resolve_snapshot(db, snap, _company(rev=18.0), now=_NOW)
     rj = snap.resolution_json
     assert rj["conditions"][0]["held"] is False
-    assert "broken" in rj["read"]
+    assert "outside your limits" in rj["read"]
 
 
 async def test_exited_reasoning_not_regret(db, test_user):
@@ -135,13 +136,13 @@ async def test_exited_reasoning_not_regret(db, test_user):
                                watch_hints=_HINT, next_test_at=_NOW - timedelta(days=1))
     await resolve_snapshot(db, snap, _company(rev=18.0), now=_NOW)
     read = snap.resolution_json["read"]
-    assert "exited" in read.lower()
-    assert "break held up" in read  # frames the reasoning, not price regret
+    assert "exited" not in read.lower()
+    assert "outside your limits" in read
 
 
 # ── resolve_snapshot: dismissed (attention mirror, claim-linkage) ────────────
 
-async def test_dismissed_claim_broke_after_is_bulletproof_callout(db, test_user):
+async def test_dismissed_claim_later_warning_is_not_proof_of_a_break(db, test_user):
     import uuid
     claim_id = uuid.uuid4()
     snap, thesis, holding = await _snapshot(
@@ -158,7 +159,8 @@ async def test_dismissed_claim_broke_after_is_bulletproof_callout(db, test_user)
     await resolve_snapshot(db, snap, _company(), now=_NOW)
     rj = snap.resolution_json
     assert rj["claim_followthrough"]["broke_after"] is True
-    assert "later broke" in rj["read"]
+    assert "another serious warning" in rj["read"]
+    assert "later broke" not in rj["read"]
 
 
 async def test_dismissed_no_followthrough_is_neutral(db, test_user):
@@ -168,7 +170,30 @@ async def test_dismissed_no_followthrough_is_neutral(db, test_user):
     await resolve_snapshot(db, snap, _company(), now=_NOW)
     rj = snap.resolution_json
     assert rj["claim_followthrough"]["broke_after"] is False
-    assert "Nothing has followed through" in rj["read"]
+    assert "no further serious warning" in rj["read"]
+
+
+async def test_dismissal_follow_up_ignores_old_future_supporting_and_dismissed_updates(db, test_user):
+    import uuid
+    from app.models.thesis_review import ThesisReview
+
+    snap, thesis, holding = await _snapshot(
+        db, test_user.id, bucket="dismissed", verdict="ignored",
+        claim_id=uuid.uuid4(), decided_at=_NOW - timedelta(days=10),
+    )
+    for kind in ("old", "future", "supports", "dismissed"):
+        event = MonitoringEvent(
+            holding_id=holding.id, thesis_id=thesis.id, event_type="edgar_8k", severity="thesis_breaking",
+            title=kind, summary="s", claim_id=snap.claim_id, verdict="supports" if kind == "supports" else "threatens",
+            created_at=_NOW + timedelta(days=1 if kind == "future" else -2),
+            raw_data={"evidence": {"event_date": "2026-01-01"}} if kind == "old" else {},
+        )
+        db.add(event)
+        await db.flush()
+        if kind == "dismissed":
+            db.add(ThesisReview(thesis_id=thesis.id, monitoring_event_id=event.id, action="not_relevant"))
+    await resolve_snapshot(db, snap, _company(), now=_NOW)
+    assert snap.resolution_json["claim_followthrough"]["broke_after"] is False
 
 
 async def test_relative_vs_market_read(db, test_user):
@@ -191,8 +216,8 @@ async def test_vague_thesis_gets_weak_mirror_with_nudge(db, test_user):
                                next_test_at=_NOW - timedelta(days=1))
     await resolve_snapshot(db, snap, _company(), now=_NOW)
     read = snap.resolution_json["read"]
-    assert "wasn't specific enough to test" in read
-    assert "pin a measurable condition" in read.lower()
+    assert "no measurable threshold linked" in read
+    assert "You held" not in read
 
 
 async def test_measurable_thesis_unresolved_this_time_is_not_weak_mirror(db, test_user):
@@ -203,7 +228,7 @@ async def test_measurable_thesis_unresolved_this_time_is_not_weak_mirror(db, tes
                                next_test_at=_NOW - timedelta(days=1))
     await resolve_snapshot(db, snap, _company(), now=_NOW)  # pe_ratio is None
     read = snap.resolution_json["read"]
-    assert "No measurable condition has updated yet" in read
+    assert "No comparable figure" in read
     assert "wasn't specific enough" not in read
 
 

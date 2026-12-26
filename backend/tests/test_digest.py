@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -5,15 +6,19 @@ import pytest
 from sqlalchemy import select
 
 from app.jobs.digest_builder import _build_action_queue, build_and_persist_user_digest, run_digest_builder
+from app.models.claim_review import ClaimReview
 from app.models.coverage_pass import CoveragePass
 from app.models.digest import Digest
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
+from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
+from app.models.thesis_review import ThesisReview
 from app.models.user import User
 from app.services.auth import hash_password
+from app.services.open_loops import dismiss_open_loop
 
 
 def _coverage_pass(thesis, finished_at, status, trigger="monitoring_run"):
@@ -25,9 +30,9 @@ def _coverage_pass(thesis, finished_at, status, trigger="monitoring_run"):
 
 
 @pytest.mark.parametrize(("status", "receipt", "support"), [
-    ("partial", "Some sources were unavailable for AAPL", False),
+    ("partial", "We couldn’t finish checking AAPL", False),
     ("unavailable", "We couldn’t check AAPL", False),
-    ("partial", "Some sources were unavailable for AAPL", True),
+    ("partial", "We couldn’t finish checking AAPL", True),
 ])
 async def test_incomplete_live_check_is_not_a_quiet_week(db, test_user, status, receipt, support):
     now = datetime.now(timezone.utc)
@@ -44,7 +49,10 @@ async def test_incomplete_live_check_is_not_a_quiet_week(db, test_user, status, 
         await db.flush()
         if ticker == "AAPL":
             db.add(_coverage_pass(thesis, now - timedelta(days=2), "complete"))
-            db.add(_coverage_pass(thesis, now - timedelta(days=1), status, "check_now"))
+            manual = _coverage_pass(thesis, now - timedelta(days=1), status, "check_now")
+            if status == "partial":
+                manual.payload.update(sources={"news": {"queried": True}}, classification={"unavailable": 1})
+            db.add(manual)
             db.add(_coverage_pass(thesis, now - timedelta(minutes=2), "complete", "historical_audit"))
             db.add(_coverage_pass(thesis, now - timedelta(minutes=1), "complete", "edgar_watch"))
             if support:
@@ -74,6 +82,74 @@ async def test_incomplete_live_check_is_not_a_quiet_week(db, test_user, status, 
         assert "Nothing challenged" not in content["html"] and "Held up this week" not in content["html"]
 
 
+@pytest.mark.parametrize(("age_hours", "period_hours", "payload"), [
+    pytest.param(None, 168, {}, id="no-live-receipt"),
+    pytest.param(48.01, 168, {"status": "complete"}, id="stale"),
+    pytest.param(25, 24, {"status": "complete"}, id="before-window"),
+    pytest.param(-1, 168, {"status": "complete"}, id="after-window"),
+    pytest.param(1, 168, {"sources": {}}, id="no-sources-checked"),
+    pytest.param(1, 168, {"error": "private failure detail"}, id="failed"),
+])
+async def test_digest_requires_current_completed_checks(db, test_user, age_hours, period_hours, payload):
+    now = datetime.now(timezone.utc)
+    holding = Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=50)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        holding_id=holding.id, user_id=test_user.id, status="active", thesis_kind="company",
+        why_own_it="Renewals are steady.", confidence="medium", source="user",
+    )
+    db.add(thesis)
+    await db.flush()
+    # A lookback and SEC-only poll cannot fill the gap in daily checks.
+    for trigger in ("historical_audit", "edgar_watch"):
+        db.add(_coverage_pass(thesis, now, "complete", trigger))
+    if age_hours is not None:
+        live = _coverage_pass(thesis, now - timedelta(hours=age_hours), "complete")
+        live.payload = payload
+        db.add(live)
+    await db.commit()
+    digest = await build_and_persist_user_digest(
+        db, test_user, now=now, period_start=now - timedelta(hours=period_hours), period_end=now, send_email=False,
+    )
+    content = digest.content
+    assert content["digest_mode"] == "incomplete_check"
+    assert content["stable_holdings_count"] == content["consecutive_quiet_weeks"] == 0
+    assert content["quiet_nudge"] is None
+    assert "NOW" in content["monitoring_receipt"]
+    assert content["monitoring_receipt"] == content["headline"]
+    assert content["monitoring_receipt"] in content["summary_points"]
+    assert "quiet" not in content["html"] and "private failure detail" not in content["html"]
+    assert "held up" not in content["subject_line"]
+
+
+@pytest.mark.parametrize("blank", [False, True])
+async def test_missing_reasons_do_not_count_as_checked(db, test_user, blank):
+    now = datetime.now(timezone.utc)
+    holding = Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=50)
+    db.add(holding)
+    if blank:
+        await db.flush()
+        thesis = Thesis(
+            holding_id=holding.id, user_id=test_user.id, status="active", thesis_kind="company",
+            why_own_it="   ", confidence="medium", source="user",
+        )
+        db.add(thesis)
+        await db.flush()
+        db.add(_coverage_pass(thesis, now - timedelta(hours=1), "complete"))
+    await db.commit()
+    digest = await build_and_persist_user_digest(
+        db, test_user, now=now, period_start=now - timedelta(days=7), period_end=now, send_email=False,
+    )
+    content = digest.content
+    assert content["headline"] == "1 holding has no written reason."
+    assert content["monitoring_receipt"] == "No written reasons to check."
+    assert content["next_action"]["kind"] == "write"
+    assert content["digest_mode"] != "quiet_week"
+    assert content["consecutive_quiet_weeks"] == content["stable_holdings_count"] == 0
+    assert "quiet" not in content["html"] and "Checked" not in content["html"]
+
+
 async def test_list_digests_empty(client, auth_headers):
     response = await client.get("/api/digests", headers=auth_headers)
     assert response.status_code == 200
@@ -86,39 +162,34 @@ async def test_list_digests_requires_auth(client):
 
 
 def test_digest_action_queue_prioritizes_carried_forward_follow_up():
+    def loop(ticker, priority, age):
+        return {
+            "loop_key": f"{ticker}:{priority}",
+            "ticker": ticker,
+            "title": "Check demand",
+            "detail": "Orders slowed",
+            "cta_label": "Review evidence",
+            "cta_href": f"/dashboard/positions/{ticker}",
+            "priority": priority,
+            "age_days": age,
+        }
+
     queue = _build_action_queue(
         open_loops=[
-            {
-                "loop_key": "open:NVDA",
-                "ticker": "NVDA_US_EQ",
-                "title": "Revisit the NVDA thesis",
-                "detail": "A prior review is still waiting for a decision.",
-                "cta_label": "Review thesis ->",
-                "cta_href": "/dashboard/positions/NVDA",
-                "priority": 1,
-                "age_days": 8,
-            }
+            loop("TSLA", 0, 1), loop("NVDA_US_EQ", 0, 8),
+            loop("NVDA_US_EQ", 2, 12), loop("COST", 2, 4), loop("AAPL", 3, 20),
         ],
-        events_data=[
-            {
-                "ticker": "TSLA_US_EQ",
-                "title": "Tesla evidence changed",
-                "verdict": "threatens",
-                "severity": "warning",
-                "created_at": datetime.now(timezone.utc),
-                "evidence_summary": "Demand evidence needs a closer read.",
-            }
-        ],
-        holdings_with_theses=[],
-        missing_theses=[],
-        stale_theses=[],
+        missing_holdings=[{"ticker": "SHOP", "holding_id": "holding"}],
     )
-
+    assert [action["ticker"] for action in queue] == ["NVDA", "TSLA", "COST"]
     assert queue[0]["kind"] == "follow_up"
-    assert queue[0]["ticker"] == "NVDA"
     assert queue[0]["carried_forward"] is True
-    assert queue[1]["kind"] == "evidence"
-    assert queue[1]["ticker"] == "TSLA"
+    assert queue[1]["carried_forward"] is False
+    write = _build_action_queue(
+        open_loops=[], missing_holdings=[{"ticker": "NVDA_US_EQ", "holding_id": "holding"}],
+    )[0]
+    assert write["cta_href"] == "/dashboard/positions/NVDA_US_EQ?setup=1"
+    assert write["action_key"] == "write:holding"
 
 
 async def test_review_digest_marks_only_owned_digest_reviewed(client, auth_headers, db, test_user):
@@ -207,6 +278,9 @@ async def test_digest_builder_records_missing_and_stale_theses(db, job_session_f
             source="test",
         )
     )
+    await db.flush()
+    for thesis in await db.scalars(select(Thesis).where(Thesis.user_id == user.id)):
+        db.add(_coverage_pass(thesis, datetime.now(timezone.utc) - timedelta(hours=1), "complete"))
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
@@ -217,11 +291,11 @@ async def test_digest_builder_records_missing_and_stale_theses(db, job_session_f
     html = digest.content["html"]
     assert digest.status == "sent"
     assert "Apple remains a quality compounder." in html
-    assert "Your holdings were quiet this week." in html
+    assert "Your holdings were quiet this week." not in html
     assert "Monitoring receipt" in html
     assert "Missing reasons" in html
     assert digest.content["stable_holdings_count"] == 2
-    assert digest.content["headline"] == "1 thesis went stale this week."
+    assert digest.content["headline"] == "1 reason is over 90 days old."
     assert digest.content["digest_mode"] == "quiet_week"
     # Quiet week leads the subject with the most open-worthy hook — here the upcoming AAPL earnings.
     # (Exact day count depends on when the builder runs relative to row creation, so match loosely.)
@@ -239,12 +313,16 @@ async def test_digest_builder_records_missing_and_stale_theses(db, job_session_f
     assert "AAPL still needs a clearer written case." in html
     assert "MSFT still needs a clearer written case." in html
     # No onboarding profile recorded for this user, so the receipt uses the neutral quiet-week copy.
-    assert "Checked 3 holdings — all quiet." in digest.content["monitoring_receipt"]
+    assert "Checked 2 holdings — all quiet." in digest.content["monitoring_receipt"]
     send_mock.assert_awaited_once()
     assert send_mock.await_args.kwargs["subject"] == digest.content["subject_line"]
 
 
 async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db, test_user, job_session_factory, monkeypatch):
+    # This scenario measures the scheduled run below. Don't let a separate live
+    # first pulse use today's market price before the fixed 150 → 170 move.
+    first_pulse = AsyncMock()
+    monkeypatch.setattr("app.services.check_now.run_first_pulse", first_pulse)
     # Match the currency in StubCompanyData below so this really is a price move.
     monkeypatch.setattr("app.routes.portfolio.fetch_company_overview", AsyncMock(return_value={
         "name": "Apple", "sector": "Technology", "country": "US", "currency": "USD",
@@ -283,6 +361,7 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
         headers=auth_headers,
     )
     thesis_id = create_response.json()["id"]
+    first_pulse.assert_awaited_once_with(test_user.id, db_holding.id)
 
     from app.jobs.monitoring_run import run_monitoring
 
@@ -328,7 +407,7 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
 
     digest = (await db.execute(select(Digest).where(Digest.user_id == test_user.id))).scalar_one()
     assert digest.status == "sent"
-    assert "Your reason" in digest.content["html"]  # mono section label on the event card
+    assert "Your reason" in digest.content["html"]
     assert "I own it for resilient ecosystem demand." in digest.content["html"]
     assert digest.content["events_count"] == 1
     assert digest.content["stable_holdings_count"] == 0
@@ -337,6 +416,9 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
     # without claiming a review the app wouldn't ask for.
     assert digest.content["headline"] == "Evidence came in on 1 of your reasons — nothing needs a decision."
     assert digest.content["digest_mode"] == "events"
+    assert not any(action["kind"] == "evidence" or action["cta_label"] == "Review evidence"
+                   for action in digest.content["action_queue"])
+    assert "Review this reason" not in digest.content["html"]
     assert digest.content["subject_line"] == "Evidence noted on 1 reason — no decisions needed"
     assert digest.content["summary_points"][0].startswith("AAPL:")
     assert "Monitoring receipt" in digest.content["html"]
@@ -435,6 +517,9 @@ async def test_digest_builder_uses_hearsay_profile_copy(db, job_session_factory)
             updated_at=datetime.now(timezone.utc) - timedelta(days=120),
         )
     )
+    await db.flush()
+    thesis = await db.scalar(select(Thesis).where(Thesis.holding_id == holding.id))
+    db.add(_coverage_pass(thesis, datetime.now(timezone.utc) - timedelta(hours=1), "complete"))
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
@@ -497,23 +582,129 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     )
     await db.commit()
 
-    digest = await build_and_persist_user_digest(
-        db,
-        test_user,
-        now=now,
-        period_start=now - timedelta(days=7),
-        period_end=now,
-        send_email=False,
-        update_streak=False,
-    )
+    test_user.preferences = {"following_digest": True}
+    with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as send:
+        digest = await build_and_persist_user_digest(
+            db,
+            test_user,
+            now=now,
+            period_start=now - timedelta(days=7),
+            period_end=now,
+            send_email=True,
+            update_streak=False,
+        )
     await db.commit()
 
+    email = send.await_args.kwargs["html_content"]
+    assert f"/digests/{digest.id}" in email
+    assert "1 filing update" in email and "/stories/" not in email
+    assert "We couldn’t finish checking NOW" in email
+    assert email.count("Review evidence") == 1
     assert digest.content["headline"] == "1 of your reasons needs review this week."
-    assert "Some sources were unavailable for NOW" in digest.content["monitoring_receipt"]
+    assert "We couldn’t finish checking NOW" in digest.content["monitoring_receipt"]
     assert "all quiet" not in digest.content["html"]
     html = digest.content["html"]
     assert html.index("needs review") < html.index("company=COST") < html.index("/stories/")
     assert digest.content["following_updated_count"] == 1
+
+
+async def test_digest_carries_unfinished_review_across_weeks_and_stops_after_closure(db, test_user):
+    now = datetime.now(timezone.utc)
+    holding = Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=100)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        user_id=test_user.id, holding_id=holding.id, status="active", thesis_kind="company",
+        why_own_it="Customers keep renewing.", must_remain_true="Renewals stay above 95%.",
+        what_would_change_my_mind="Renewals fall below 95%.", confidence="medium",
+        review_cadence_days=30, source="user",
+    )
+    db.add(thesis)
+    await db.flush()
+    event = MonitoringEvent(
+        holding_id=holding.id, thesis_id=thesis.id, event_type="news", severity="thesis_breaking",
+        title="Results", summary="Renewals fell to 90%.", verdict="threatens", created_at=now - timedelta(days=2),
+    )
+    db.add(event)
+    await db.commit()
+
+    async def build(days):
+        end = now + timedelta(days=days)
+        return (await build_and_persist_user_digest(
+            db, test_user, period_start=end - timedelta(days=7), period_end=end,
+            now=end, send_email=False, update_streak=False,
+        )).content
+
+    first = await build(0)
+    action = first["next_action"]
+    assert action["title"] == event.summary
+    assert thesis.why_own_it in action["detail"]
+    assert action["cta_href"].endswith(f"?tab=monitoring&event={event.id}")
+    assert first["html"].count(str(event.id)) == 1
+    assert not action["carried_forward"]
+    await dismiss_open_loop(db, user=test_user, loop_key=first["open_loops"][0]["loop_key"], now=now)
+    hidden = await build(1)
+    assert hidden["action_queue"] == []
+    assert "needs review" not in hidden["headline"]
+    assert "Review evidence" not in hidden["html"]
+
+    carried = await build(8)
+    assert carried["events_count"] == carried["stable_holdings_count"] == 0
+    assert carried["next_action"] == {**action, "carried_forward": True}
+    assert carried["digest_mode"] == "events"
+    assert "all quiet" not in carried["html"]
+    assert "Carried forward" in carried["html"]
+    db.add(ClaimReview(thesis_id=thesis.id, session_id=uuid.uuid4(), status="holds", created_at=now + timedelta(days=9)))
+    await db.commit()
+    closed = await build(15)
+    assert closed["next_action"] is None
+    assert closed["open_loops_count"] == 0
+
+    # Dismissing an individual event also removes it from the evidence feed.
+    dismissed = MonitoringEvent(
+        holding_id=holding.id, thesis_id=thesis.id, event_type="news", severity="thesis_breaking",
+        title="Other stock", summary="Unrelated news.", verdict="threatens", created_at=now + timedelta(days=16),
+    )
+    db.add(dismissed)
+    await db.flush()
+    db.add(ThesisReview(thesis_id=thesis.id, monitoring_event_id=dismissed.id, action="not_relevant"))
+    await db.commit()
+    latest = await build(17)
+    assert latest["events_count"] == 0
+    assert latest["next_action"] is None
+    assert "Unrelated news" not in latest["html"]
+
+
+async def test_hidden_draft_is_not_replaced_with_a_write_or_edit_prompt(db, test_user):
+    now = datetime.now(timezone.utc)
+    for ticker in ("NOW", "MSFT"):
+        holding = Holding(user_id=test_user.id, ticker=ticker, name=ticker, quantity=1, average_cost_basis=100)
+        db.add(holding)
+        await db.flush()
+        thesis = None
+        if ticker == "NOW":
+            thesis = Thesis(
+                user_id=test_user.id, holding_id=holding.id, status="draft", thesis_kind="company",
+                why_own_it="Draft", confidence="medium", review_cadence_days=30, source="ai_assisted",
+            )
+            db.add(thesis)
+            await db.flush()
+        db.add(OnboardingDraft(user_id=test_user.id, holding_id=holding.id, status="ready",
+                               thesis_id=thesis.id if thesis else None))
+    await db.commit()
+
+    async def build():
+        return (await build_and_persist_user_digest(
+            db, test_user, period_start=now - timedelta(days=7), period_end=now,
+            now=now, send_email=False, update_streak=False,
+        )).content
+
+    initial = await build()
+    assert len(initial["action_queue"]) == 2
+    assert {loop["loop_type"] for loop in initial["open_loops"]} == {"draft_unreviewed"}
+    for loop in initial["open_loops"]:
+        await dismiss_open_loop(db, user=test_user, loop_key=loop["loop_key"], now=now)
+    assert (await build())["action_queue"] == []
 
 
 async def test_digest_summary_points_include_open_loop_when_room(db, test_user):
@@ -542,6 +733,9 @@ async def test_digest_summary_points_include_open_loop_when_room(db, test_user):
             updated_at=now - timedelta(days=140),
         )
     )
+    await db.flush()
+    thesis = await db.scalar(select(Thesis).where(Thesis.holding_id == holding.id))
+    db.add(_coverage_pass(thesis, now - timedelta(hours=48), "complete", "check_now"))
     await db.commit()
 
     digest = await build_and_persist_user_digest(
@@ -556,4 +750,6 @@ async def test_digest_summary_points_include_open_loop_when_room(db, test_user):
     await db.commit()
 
     assert digest.content["open_loops_count"] == 1
-    assert "Still open: ADBE needs a decision on your reason." in digest.content["summary_points"]
+    assert digest.content["digest_mode"] == "quiet_week"
+    assert digest.content["stable_holdings_count"] == 1
+    assert "Still open: ADBE still needs a clearer written case." in digest.content["summary_points"]

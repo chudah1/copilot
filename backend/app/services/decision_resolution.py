@@ -13,17 +13,20 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models.decision_snapshot import DecisionSnapshot
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
-from app.models.thesis_claim import ThesisClaim
+from app.models.thesis_entity import ThesisEntity
+from app.models.thesis_review import ThesisReview
+from app.models.thesis_signal import ThesisSignal
 from app.services.dashboard_coach import sync_dashboard_coach_outcome_for_snapshot
 from app.services.market_data import fetch_company_data, fetch_live_price, fetch_price_on
 from app.services.monitoring import check_metric_watch_hints
+from app.services.noise_filter import candidate_event_date
 from app.services.quote_units import normalize_currency
 from app.services.valuation import needs_price_baseline
 
@@ -68,6 +71,7 @@ def _condition_reads(snapshot: DecisionSnapshot, company_data) -> list[dict]:
             "threshold": r.threshold,
             "value_now": r.actual_value,
             "held": not r.breached,
+            **({"claim_id": str(r.claim_id)} if r.claim_id else {}),
         }
         for r in results
     ]
@@ -102,36 +106,36 @@ def _price_phrase(price: dict) -> str | None:
     bpct = price.get("benchmark_pct")
     if bpct is not None:
         return f"{pct:+.0f}% vs market {bpct:+.0f}%"
-    return f"{pct:+.0f}% since"
+    return f"{pct:+.0f}% since your decision"
 
 
-async def _claim_broke_after(db: AsyncSession, snapshot: DecisionSnapshot) -> bool | None:
-    """For a dismissed signal: did the *same claim* it was tied to subsequently
-    break (a thesis-breaking event on that claim after the dismissal)? This is the
-    only thing that earns the rare-but-bulletproof 'you under-reacted' read."""
-    if snapshot.claim_id is None:
+async def _later_warning(db: AsyncSession, snapshot: DecisionSnapshot, now: datetime) -> bool | None:
+    """A later alert on this assumption is not proof the investor was wrong."""
+    if not snapshot.claim_id or (snapshot.condition_snapshot or {}).get("event_verdict") in ("supports", "neutral"):
         return None
-    found = (
-        await db.execute(
-            select(MonitoringEvent.id)
-            .where(
-                MonitoringEvent.claim_id == snapshot.claim_id,
-                MonitoringEvent.severity == "thesis_breaking",
-                MonitoringEvent.created_at > snapshot.decided_at,
-                MonitoringEvent.id != snapshot.monitoring_event_id,
-            )
-            .limit(1)
+    rows = await db.scalars(
+        select(MonitoringEvent.raw_data)
+        .outerjoin(ThesisSignal, ThesisSignal.id == MonitoringEvent.signal_id)
+        .outerjoin(ThesisEntity, ThesisEntity.id == ThesisSignal.entity_id)
+        .where(
+            MonitoringEvent.thesis_id == snapshot.thesis_id,
+            MonitoringEvent.holding_id == snapshot.holding_id,
+            func.coalesce(MonitoringEvent.claim_id, ThesisEntity.claim_id) == snapshot.claim_id,
+            MonitoringEvent.severity == "thesis_breaking",
+            or_(MonitoringEvent.verdict.is_(None), MonitoringEvent.verdict.in_(["threatens", "review"])),
+            ~MonitoringEvent.reviews.any(ThesisReview.action.in_(["ignored", "not_relevant"])),
+            MonitoringEvent.created_at > snapshot.decided_at,
+            MonitoringEvent.created_at <= now,
+            MonitoringEvent.id != snapshot.monitoring_event_id,
         )
-    ).scalar_one_or_none()
-    return found is not None
-
-
-async def _claim_text(db: AsyncSession, claim_id) -> str | None:
-    if claim_id is None:
-        return None
-    return (
-        await db.execute(select(ThesisClaim.claim_text).where(ThesisClaim.id == claim_id))
-    ).scalar_one_or_none()
+    )
+    for data in rows:
+        # A lookback may have ingested an older filing after this decision.
+        raw = (data or {}).get("evidence") or {}
+        published = candidate_event_date({"evidence": {**raw, "date": raw.get("date") or raw.get("event_date")}})
+        if not published or _norm(snapshot.decided_at) < published <= _norm(now):
+            return True
+    return False
 
 
 def _clean(ticker: str) -> str:
@@ -151,41 +155,29 @@ def _is_vague(snapshot: DecisionSnapshot) -> bool:
 
 
 def _read_text(
-    *, bucket: str, ticker: str, bet: str | None, conditions: list[dict],
-    price: dict, claim_broke: bool | None, claim_text: str | None, vague: bool = False,
+    *, bucket: str, ticker: str, conditions: list[dict],
+    price: dict, claim_broke: bool | None, vague: bool = False,
 ) -> str:
     t = _clean(ticker)
-    bet = (bet or "this position").strip()
     phrase = _price_phrase(price)
     breached = [c for c in conditions if c["held"] is False]
     held_all = bool(conditions) and not breached
-    # The weak mirror's honest framing of the price gap when there's nothing to test.
-    weak_tail = (phrase or "no measurable change") + ". This reason wasn't specific enough to test — pin a measurable condition and the next read can actually grade your call."
-
     if bucket == "dismissed":
-        if claim_broke:
-            return f"You dismissed an early warning tied to your “{claim_text or 'reason'}.” That reason later broke."
-        return f"You dismissed “{bet}.” Nothing has followed through on it so far."
+        if claim_broke is True:
+            return f"After you dismissed an update on {t}, another serious warning appeared for the same assumption."
+        if claim_broke is False:
+            return f"After you dismissed an update on {t}, penKeep recorded no further serious warning for that assumption by this check."
+        return f"You dismissed an update on {t}. There was no linked warning to follow up."
 
-    if bucket == "exited":
-        if breached:
-            c = breached[0]
-            return f"You exited {t} — “{bet}.” The break held up: {c['metric']} is {c['value_now']} vs your {c['operator']} {c['threshold']}."
-        if held_all:
-            return f"You exited {t} — “{bet}.” The condition you flagged has since recovered."
-        if vague:
-            return f"You exited {t} — “{bet}.” {weak_tail}"
-        return f"You exited {t} — “{bet}.”" + (f" {phrase}." if phrase else "")
-
-    # held
+    # Reviewing a reason does not tell us whether a trade took place.
+    intro = f"You questioned the case for {t}." if bucket == "exited" else f"You reviewed the case for {t}."
     if breached:
-        c = breached[0]
-        return f"You held {t} through “{bet}.” A condition you were watching has broken: {c['metric']} is {c['value_now']} vs your {c['operator']} {c['threshold']}."
+        return f"{intro} At the follow-up, {len(breached)} of {len(conditions)} measured conditions fell outside your limits."
     if held_all:
-        return f"You held {t} through “{bet}.” The conditions you were watching still hold."
+        return f"{intro} All measured conditions were within your limits at the follow-up."
     if vague:
-        return f"You held {t} through “{bet}.” {weak_tail}"
-    return f"You held {t} through “{bet}.” No measurable condition has updated yet" + (f"; {phrase}." if phrase else ".")
+        return f"{intro} There was no measurable threshold linked to this decision." + (f" Price: {phrase}." if phrase else "")
+    return f"{intro} No comparable figure was available at the follow-up." + (f" Price: {phrase}." if phrase else "")
 
 
 async def resolve_snapshot(
@@ -202,7 +194,7 @@ async def resolve_snapshot(
 
     if ticker is None:
         holding = (
-            await db.execute(select(Holding).where(Holding.id == snapshot.holding_id))
+            await db.execute(select(Holding).where(Holding.id == snapshot.holding_id, Holding.user_id == snapshot.user_id))
         ).scalar_one_or_none()
         ticker = holding.ticker if holding else "?"
 
@@ -214,8 +206,7 @@ async def resolve_snapshot(
             price["benchmark_ticker"] = snapshot.benchmark_ticker
             price["benchmark_pct"] = bench_pct
             price["relative_pct"] = round(price["pct"] - bench_pct, 1)
-    claim_broke = await _claim_broke_after(db, snapshot) if snapshot.bucket == "dismissed" else None
-    claim_text = await _claim_text(db, snapshot.claim_id) if claim_broke else None
+    claim_broke = await _later_warning(db, snapshot, now) if snapshot.bucket == "dismissed" else None
 
     snapshot.resolved_at = now
     snapshot.resolution_json = {
@@ -227,8 +218,8 @@ async def resolve_snapshot(
             if claim_broke is not None else None
         ),
         "read": _read_text(
-            bucket=snapshot.bucket, ticker=ticker, bet=snapshot.bet_text,
-            conditions=conditions, price=price, claim_broke=claim_broke, claim_text=claim_text,
+            bucket=snapshot.bucket, ticker=ticker,
+            conditions=conditions, price=price, claim_broke=claim_broke,
             vague=_is_vague(snapshot),
         ),
     }

@@ -63,6 +63,94 @@ async def test_check_in_returns_general_bucket_needing_review(client, db, test_u
 
 
 @pytest.mark.asyncio
+async def test_weakened_lowers_once_and_rejects_stale_or_replayed_evidence(client, db, test_user, auth_headers):
+    holding, thesis, event = await _seed(db, test_user)
+    path = f"/api/theses/{thesis.id}/claim-reviews"
+    decision = {"status": "weakened", "claim_id": None, "evidence_ids": []}
+    assert (await client.post(path, headers=auth_headers, json={"decisions": [decision]})).status_code == 400
+    decision["evidence_ids"] = [str(event.id)]
+    response = await client.post(path, headers=auth_headers, json={"decisions": [decision]})
+    assert response.status_code == 200
+    assert response.json()["thesis_confidence"] == "medium"
+    replay = await client.post(path, headers=auth_headers, json={"decisions": [decision]})
+    assert replay.status_code == 400 and "already reviewed" in replay.json()["detail"]
+    await db.refresh(thesis)
+    assert thesis.confidence == "medium"
+    events = await client.get(f"/api/monitoring/holdings/{holding.id}/events", headers=auth_headers)
+    assert events.json()[0]["review_action"] == "lowered_confidence"
+
+
+@pytest.mark.asyncio
+async def test_rewrite_is_not_a_confidence_change_and_dismissal_does_not_reactivate(client, db, test_user, auth_headers):
+    holding, thesis, event = await _seed(db, test_user)
+    response = await client.post(
+        f"/api/theses/{thesis.id}/claim-reviews", headers=auth_headers,
+        json={"decisions": [{"status": "broken", "evidence_ids": [str(event.id)]}], "thesis_action": "rewrite"},
+    )
+    assert response.json()["thesis_status"] == "needs_review"
+    assert response.json()["thesis_confidence"] == "high"
+    events = await client.get(f"/api/monitoring/holdings/{holding.id}/events", headers=auth_headers)
+    assert events.json()[0]["review_action"] == "rewrite"
+    item = MonitoringEvent(
+        holding_id=holding.id, thesis_id=thesis.id, event_type="gemini_news",
+        title="Different story", summary="Another article", severity="thesis_breaking", verdict="review",
+    )
+    db.add(item)
+    await db.commit()
+    flagged = await client.post(
+        f"/api/monitoring/events/{item.id}/review", headers=auth_headers, json={"action": "not_relevant"},
+    )
+    assert flagged.status_code == 200
+    await db.refresh(thesis)
+    assert thesis.status == "needs_review"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_status", ["active", "draft"])
+async def test_dismissal_restores_only_after_the_last_challenge_and_never_counts_twice(
+    client, db, test_user, auth_headers, prior_status,
+):
+    holding, thesis, first = await _seed(db, test_user)
+    thesis.status = "needs_review"
+    first.raw_data = {"opened_evidence_review": prior_status}
+    second = MonitoringEvent(
+        holding_id=holding.id, thesis_id=thesis.id, event_type="gemini_news",
+        title="Second material warning", summary="Another article", severity="thesis_breaking", verdict="threatens",
+    )
+    db.add(second)
+    await db.commit()
+
+    async def dismiss(event):
+        return await client.post(f"/api/monitoring/events/{event.id}/review", headers=auth_headers, json={"action": "not_relevant"})
+
+    assert (await dismiss(first)).status_code == 200
+    await db.refresh(thesis)
+    assert thesis.status == "needs_review"
+    assert (await dismiss(first)).status_code == 409
+    assert (await dismiss(second)).status_code == 200
+    await db.refresh(thesis)
+    assert thesis.status == prior_status
+    entries = (await client.get("/api/monitoring/decisions", headers=auth_headers)).json()["entries"]
+    assert len(entries) == 2
+    history = await client.get(f"/api/portfolio/holdings/{holding.id}/conviction-log", headers=auth_headers)
+    assert history.json()["review_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_dismissing_legacy_breaking_alert_clears_only_automatic_pressure(client, db, test_user, auth_headers):
+    _, thesis, event = await _seed(db, test_user)
+    thesis.status = "needs_review"
+    await db.commit()
+    response = await client.post(
+        f"/api/monitoring/events/{event.id}/review", headers=auth_headers, json={"action": "not_relevant"},
+    )
+    assert response.status_code == 200
+    assert response.json()["thesis"]["status"] == "active"
+    pulse = (await client.get("/api/portfolio/pulse", headers=auth_headers)).json()["pulses"][0]
+    assert pulse["pulse_status"] == "intact" and pulse["unresolved_event_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_submit_claim_reviews_roundtrip(client, db, test_user, auth_headers):
     holding, thesis, _event = await _seed(db, test_user)
 

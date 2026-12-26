@@ -38,34 +38,11 @@ function toneClasses(tone: string | null | undefined) {
   };
 }
 
-function memoryIntro(investorProfile: DashboardWorkspace["investor_profile"]) {
-  if (investorProfile === "hearsay_driven") {
-    return "It is learning how you respond when the original reason starts to change.";
-  }
-  if (investorProfile === "thesis_driven") {
-    return "It is learning how you respond when an assumption gets tested.";
-  }
-  return "It is learning how you respond when a position gets tested.";
-}
-
-function learningCopy(args: {
-  investorProfile: DashboardWorkspace["investor_profile"];
-  currentPressure: DashboardWorkspaceItem | null;
-}) {
-  const { currentPressure } = args;
-  if (currentPressure) {
-    const ticker = cleanTicker(currentPressure.holding.ticker);
-    return `${ticker} is the clearest place to build that memory. A few closed decisions will make the pattern clearer.`;
-  }
-  return "A few more closed decisions will make this feel more like a pattern you can trust.";
-}
-
 function livePressureCopy(args: {
   currentPressure: DashboardWorkspaceItem | null;
   investorProfile: DashboardWorkspace["investor_profile"];
-  patternKind: string | null | undefined;
 }) {
-  const { currentPressure, investorProfile, patternKind } = args;
+  const { currentPressure, investorProfile } = args;
   if (!currentPressure || currentPressure.decision_state === "calm") return null;
 
   const ticker = cleanTicker(currentPressure.holding.ticker);
@@ -74,20 +51,11 @@ function livePressureCopy(args: {
     sentenceCaseFallback: true,
   });
 
-  if (patternKind === "attention") {
-    return `${ticker} is getting tested. ${assumption} is the place to look first, and this matches the kind of early warning you often come back to late.`;
-  }
-  if (patternKind === "conviction") {
-    return `${ticker} is getting tested. ${assumption} is the question on the table, and this matches the kind of signal you often sit with before making a clean call.`;
-  }
-  if (patternKind === "exit") {
-    return `${ticker} is getting tested. ${assumption} is the place to revisit, and this matches the kind of shift that often later turns into an exit decision.`;
-  }
-  return `${ticker} is getting tested. ${assumption} is the best place to compare today’s read with your prior decisions.`;
+  return `For ${ticker}, does the new evidence change your view on ${assumption}?`;
 }
 
 function decisionVerb(entry: DashboardRecentDecision) {
-  if (entry.action === "invalidated") return "Marked no longer holding";
+  if (entry.action === "invalidated") return "Closed the case";
   if (entry.action === "lowered_confidence") return "Lowered confidence";
   if (entry.action === "reaffirmed") return "Reaffirmed";
   if (entry.action === "not_relevant") return "Dismissed";
@@ -121,7 +89,6 @@ export function BehavioralMemoryStrip({
   const livePressure = livePressureCopy({
     currentPressure,
     investorProfile,
-    patternKind: memory.primary_pattern?.kind,
   });
   const decisionTrailHref = recentDecisions[0]
     ? positionDecisionTrailHref(recentDecisions[0].ticker)
@@ -137,8 +104,6 @@ export function BehavioralMemoryStrip({
   const summaryChips = [
     memory.resolved_count > 0 ? `Closed ${memory.resolved_count}` : null,
     memory.open_followups_count > 0 ? `Waiting ${memory.open_followups_count}` : null,
-    memory.primary_pattern ? `Pattern ${memory.primary_pattern.instances}x` : null,
-    memory.primary_pattern && memory.primary_pattern.hits > 0 ? `Held up ${memory.primary_pattern.hits}` : null,
   ].filter((value): value is string => Boolean(value));
 
   if (!recentDecisions.length && !memory.primary_pattern && !hasFollowThroughStats && !memory.open_followups_count) return null;
@@ -166,10 +131,7 @@ export function BehavioralMemoryStrip({
             <p className="max-w-2xl font-sans text-sm leading-relaxed text-foreground/82">
               {memory.has_pattern && memory.primary_pattern
                 ? memory.primary_pattern.detail
-                : learningCopy({ investorProfile, currentPressure })}
-            </p>
-            <p className="max-w-2xl font-sans text-xs leading-relaxed text-foreground/65">
-              {memoryIntro(investorProfile)}
+                : "Patterns appear after at least three similar decisions have follow-up results."}
             </p>
           </div>
 
@@ -214,10 +176,10 @@ export function BehavioralMemoryStrip({
               Outcomes
             </p>
             <h3 className="type-title text-[1.4rem] leading-tight text-foreground">
-              What happens after you act
+              After a review prompt
             </h3>
             <p className="font-sans text-sm leading-relaxed text-foreground/82">
-              {coachOutcome?.body ?? "As prompted decisions resolve, this starts to show whether acting early helped or whether a situation kept becoming harder to ignore."}
+              {coachOutcome?.body ?? "After you respond to a prompt, we compare the decision with the next check."}
             </p>
           </div>
 
@@ -241,7 +203,7 @@ export function BehavioralMemoryStrip({
               </div>
               <div className="border border-emerald-700/15 bg-emerald-500/8 px-3 py-3">
                 <p className="ui-label text-emerald-800">
-                  Held up
+                  Matched
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-emerald-900">
                   {coachOutcome?.summary.helpful ?? 0}
@@ -249,19 +211,21 @@ export function BehavioralMemoryStrip({
               </div>
               <div className="border border-amber-700/15 bg-amber-500/8 px-3 py-3">
                 <p className="ui-label text-amber-800">
-                  Kept worsening
+                  Went against
                 </p>
                 <p className="mt-2 type-figure text-2xl leading-none text-amber-900">
                   {coachOutcome?.summary.hurt ?? 0}
                 </p>
               </div>
             </div>
-          ) : (
-            <div className="border border-dashed border-border/70 bg-background/55 px-3 py-4">
-              <p className="font-sans text-sm leading-relaxed text-foreground/78">
-                Once a few prompted decisions play out, this will show whether early action usually helped or whether pressure kept building.
-              </p>
-            </div>
+          ) : null}
+          {coachOutcome && coachOutcome.summary.resolved > 0 && (
+            <details className="text-sm leading-relaxed text-muted-foreground">
+              <summary className="py-2 font-medium text-primary">How we compare</summary>
+              We check whether the figures met your limits after you stood by a case, or missed one after you ruled it out.
+              For dismissed updates, we check for another serious warning about the same assumption.
+              These are follow-ups, not investment returns.
+            </details>
           )}
         </div>
       </div>

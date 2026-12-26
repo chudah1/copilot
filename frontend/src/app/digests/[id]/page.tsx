@@ -3,55 +3,13 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import useSWR, { useSWRConfig } from "swr";
+import { toast } from "sonner";
+import { api, fetcher } from "@/lib/api";
 import { AppShell } from "@/components/layout/app-shell";
-import { digestStatusLabel, digestStatusTone } from "@/lib/digest-status";
+import { currentDigestActions, digestStatusLabel, savedDigestActions } from "@/lib/digest-status";
 import { formatDate } from "@/lib/utils";
-import type { Digest } from "@/types";
-
-function digestDetailCopy(investorProfile: "thesis_driven" | "hearsay_driven" | null) {
-  if (investorProfile === "thesis_driven") {
-    return {
-      keyTakeaways: "Thesis takeaways",
-      stats: "Thesis stats",
-      stable: "Assumptions intact",
-      missing: "Missing thesis",
-      stale: "Refresh due",
-      openLoops: "Open follow-ups",
-      nextEarnings: "Next earnings",
-      unavailable: "Digest content unavailable.",
-      fallbackHeadlinePrefix: "Thesis digest",
-    };
-  }
-
-  if (investorProfile === "hearsay_driven") {
-    return {
-      keyTakeaways: "Reason takeaways",
-      stats: "Reason stats",
-      stable: "Reasons intact",
-      missing: "Missing reason",
-      stale: "Refresh due",
-      openLoops: "Open follow-ups",
-      nextEarnings: "Next earnings",
-      unavailable: "Digest content unavailable.",
-      fallbackHeadlinePrefix: "Reason digest",
-    };
-  }
-
-  return {
-    keyTakeaways: "Key takeaways",
-    stats: "Review stats",
-    stable: "Holding steady",
-    missing: "Missing reason",
-    stale: "Refresh due",
-    openLoops: "Open follow-ups",
-    nextEarnings: "Next earnings",
-    unavailable: "Digest content unavailable.",
-    fallbackHeadlinePrefix: "Digest",
-  };
-}
-
-const POINTS_INITIAL = 5;
+import type { DashboardOpenLoop, Digest, Holding, Thesis } from "@/types";
 
 function normalizeDigestTerminology(
   value: string,
@@ -93,57 +51,41 @@ function normalizeDigestHtml(
 
 export default function DigestDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [digest, setDigest] = useState<Digest | null>(null);
-  const [showAllPoints, setShowAllPoints] = useState(false);
+  const { data: digest, error } = useSWR<Digest>(`/api/digests/${id}`, fetcher);
+  const { mutate } = useSWRConfig();
+  const [hiding, setHiding] = useState<string | null>(null);
+  const saved = digest ? savedDigestActions(digest) : [];
+  const hasWrite = saved.some(action => action.kind === "write");
+  const loops = useSWR<DashboardOpenLoop[]>(saved.length ? "/api/dashboard/open-loops" : null, fetcher);
+  const holdings = useSWR<Holding[]>(hasWrite ? "/api/portfolio/holdings" : null, fetcher);
+  const theses = useSWR<Thesis[]>(hasWrite ? "/api/theses/current" : null, fetcher);
 
   useEffect(() => {
-    api.get<Digest>(`/api/digests/${id}`).then((nextDigest) => {
-      setDigest(nextDigest);
-      void api.post(`/api/digests/${id}/review`).catch(() => undefined);
-    });
-  }, [id]);
+    if (!digest || digest.reviewed_at) return;
+    void api.post(`/api/digests/${digest.id}/review`)
+      .then(() => mutate("/api/digests"))
+      .catch(() => undefined);
+  }, [digest, mutate]);
+
+  async function hideForWeek(key: string) {
+    setHiding(key);
+    try {
+      await api.post("/api/dashboard/open-loops/dismiss", { loop_key: key, dismiss_for_days: 7 });
+      await loops.mutate(current => current?.filter(loop => loop.loop_key !== key), { revalidate: false });
+      toast.success("Follow-up hidden for a week.");
+    } catch {
+      toast.error("Couldn’t hide this follow-up. Please try again.");
+    } finally {
+      setHiding(null);
+    }
+  }
 
   if (!digest) {
     return (
       <AppShell>
-        <div className="mx-auto max-w-5xl px-4 py-10 sm:px-8 animate-pulse space-y-5">
-          <div className="h-2.5 w-16 bg-muted rounded" />
-          <div className="product-panel border border-border/70 bg-card p-6 sm:p-7 space-y-4">
-            <div className="flex gap-3">
-              <div className="h-2.5 w-10 bg-muted rounded" />
-              <div className="h-2.5 w-20 bg-muted/60 rounded" />
-            </div>
-            <div className="h-10 w-3/4 bg-muted rounded" />
-            <div className="h-2.5 w-48 bg-muted/60 rounded" />
-          </div>
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
-            <div className="space-y-5">
-              <div className="grid gap-5 md:grid-cols-[1.2fr_0.8fr]">
-                <div className="product-panel p-5 space-y-3">
-                  <div className="h-2 w-20 bg-muted rounded" />
-                  {[1, 2, 3].map(i => <div key={i} className="h-3.5 w-full bg-muted/60 rounded" />)}
-                </div>
-                <div className="product-panel p-5 space-y-4">
-                  <div className="h-2 w-16 bg-muted rounded" />
-                  <div className="grid grid-cols-2 gap-4">
-                    {[1, 2, 3].map(i => (
-                      <div key={i}>
-                        <div className="h-2 w-14 bg-muted/60 rounded" />
-                        <div className="h-6 w-8 bg-muted rounded mt-1" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              <div className="product-panel p-6 space-y-3">
-                {[1, 2, 3, 4].map(i => <div key={i} className="h-3 bg-muted/40 rounded" style={{ width: `${85 - i * 5}%` }} />)}
-              </div>
-            </div>
-            <div className="space-y-4">
-              <div className="product-panel h-28" />
-              <div className="product-panel h-36" />
-            </div>
-          </div>
+        <div className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-8">
+          <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
+          <p role="status">{error ? "We couldn’t load this digest." : "Loading your digest…"}</p>
         </div>
       </AppShell>
     );
@@ -151,7 +93,7 @@ export default function DigestDetailPage() {
 
   if (digest.content.digest_mode === "following") {
     return <AppShell>
-      <main className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-8">
+      <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-8">
         <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
         <h1 className="type-title text-4xl">Companies you follow</h1>
         <p className="text-sm text-muted-foreground">
@@ -163,258 +105,90 @@ export default function DigestDetailPage() {
           <Link href="/research">Open Following</Link>
           <Link href="/settings#following-emails">Choose email updates</Link>
         </div>
-      </main>
+      </div>
     </AppShell>;
   }
 
-  const hasStats = digest.content.summary_points?.length ||
-    digest.content.missing_theses_count ||
-    digest.content.stale_theses_count ||
-    digest.content.open_loops_count ||
-    digest.content.concentration_warning;
-  const copy = digestDetailCopy(digest.content.investor_profile ?? null);
-  const actionQueue = digest.content.action_queue ?? (digest.content.next_action ? [digest.content.next_action] : []);
+  const content = digest.content;
+  const profile = content.investor_profile ?? null;
+  const actions = currentDigestActions(digest, {
+    openLoops: loops.data ?? [], holdings: holdings.data, theses: theses.data,
+  });
+  const checking = loops.isLoading || holdings.isLoading || theses.isLoading;
+  const checkFailed = loops.error || holdings.error || theses.error;
+  const archived = saved.filter(item => !actions.some(action => action.action_key === item.action_key));
+  const filingCount = content.following_updated_count ?? 0;
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-5xl px-4 py-10 sm:px-8 space-y-5">
+      <div className="mx-auto max-w-3xl space-y-7 px-4 py-8 sm:px-8 sm:py-12">
+        <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
+        <header className="space-y-2">
+          <p className="ui-label text-muted-foreground">{digestStatusLabel(digest)} · {formatDate(digest.period_start)} – {formatDate(digest.period_end)}</p>
+          <h1 className="type-title text-4xl">Weekly review</h1>
+        </header>
 
-        <Link
-          href="/digests"
-          className="mb-8 inline-block ui-label text-muted-foreground transition-colors hover:text-primary"
-        >
-          Digest archive
-        </Link>
-
-        <div className="product-panel border border-border/70 bg-card p-6 sm:p-7">
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_16rem]">
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className={`ui-label ${digestStatusTone(digest)}`}>
-                  ● {digestStatusLabel(digest)}
-                </span>
-                {digest.content.digest_mode && !digest.content.following_count && (
-                  <span className="ui-label text-muted-foreground">
-                    {digest.content.digest_mode.replace("_", " ")}
-                  </span>
-                )}
-                {!!digest.content.following_count && (
-                  <span className="text-sm text-muted-foreground">{digest.content.following_count} followed</span>
-                )}
-              </div>
-
-              <h1 className="type-title text-[2.25rem] leading-tight text-foreground">
-                {normalizeDigestText(
-                  digest.content.headline || `${copy.fallbackHeadlinePrefix}: ${formatDate(digest.period_start)} — ${formatDate(digest.period_end)}`,
-                  digest.content.investor_profile ?? null,
-                )}
-              </h1>
-
-              {!!digest.content.following_updated_count && digest.content.html && (
-                <a className="inline-block text-sm text-primary underline underline-offset-4" href="#digest-body">
-                  See filing updates ({digest.content.following_updated_count})
-                </a>
-              )}
-              <p className="ui-label text-muted-foreground">
-                {digest.sent_at ? `Emailed ${formatDate(digest.sent_at)}` : "Saved in your archive"}
-                {" · "}Review window {formatDate(digest.period_start)} — {formatDate(digest.period_end)}
+        {saved.length > 0 && (
+          <section className="product-panel divide-y divide-border" aria-label="Open actions from this digest">
+            {checkFailed ? (
+              <p className="p-5" role="alert">
+                We couldn’t check which actions are still open.{" "}
+                <Link href="/dashboard" className="text-primary underline underline-offset-4">Check your portfolio</Link>
               </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                <div className="product-panel border border-border/60 bg-background/72 p-4">
-                  <p className="ui-label text-muted-foreground">
-                    Coverage
-                  </p>
-                  <p className="mt-2 type-figure text-xl leading-tight text-foreground">
-                    {digest.content.holdings_count || 0} {digest.content.holdings_count === 1 ? "holding" : "holdings"} tracked
-                  </p>
-                </div>
-                <div className="product-panel border border-border/60 bg-background/72 p-4">
-                  <p className="ui-label text-muted-foreground">
-                    Activity
-                  </p>
-                  <p className="mt-2 type-figure text-xl leading-tight text-foreground">
-                    {digest.content.events_count || 0} {digest.content.events_count === 1 ? "event" : "events"} covered
-                  </p>
-                </div>
-              </div>
-            </div>
-        </div>
-
-        {actionQueue.length > 0 && (
-          <section className="product-panel border border-primary/30 bg-card p-5 sm:p-6">
-            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
-              <div>
+            ) : checking ? (
+              <p role="status" className="p-5">Checking what’s still open…</p>
+            ) : actions.length === 0 ? (
+              <p className="p-5" role="status">No actions are waiting from this digest.</p>
+            ) : actions.map((action, index) => (
+              <article key={action.action_key} className="space-y-3 break-words p-5 sm:p-7">
                 <p className="ui-label text-primary">
-                  Your next move
+                  {index === 0 ? "Start here" : "Next"} · {action.ticker}
+                  {action.carried_forward && " · Carried forward"}
                 </p>
-                <h2 className="mt-2 type-title text-[1.7rem] leading-tight text-foreground">
-                  Start here, then close the rest if they still need you.
-                </h2>
-              </div>
-              <p className="ui-label text-muted-foreground">
-                {actionQueue.length} {actionQueue.length === 1 ? "action" : "actions"}
-              </p>
-            </div>
-            <div className="mt-5 grid gap-3 lg:grid-cols-3">
-              {actionQueue.map((action, index) => (
-                <div
-                  key={action.action_key}
-                  className={`flex flex-col justify-between gap-4 border p-4 ${index === 0 ? "border-primary/45 bg-background/90" : "border-border/70 bg-background/65"}`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="ui-label text-primary">
-                        {action.ticker}
-                      </span>
-                      {action.carried_forward && (
-                        <span className="border border-amber-600/25 bg-amber-600/10 px-1.5 py-0.5 ui-label text-amber-800">
-                          Carried forward
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="font-sans text-sm font-medium leading-snug text-foreground">
-                      {action.title}
-                    </h3>
-                    <p className="font-sans text-xs leading-relaxed text-foreground/70">
-                      {action.detail}
-                    </p>
-                  </div>
-                  <Link
-                    href={action.cta_href}
-                    className="inline-flex w-fit items-center border border-primary/30 px-3 py-2 ui-label rounded-md text-primary transition-colors hover:border-primary/60"
-                  >
+                <h2 className={index === 0 ? "type-title text-2xl" : "text-lg font-medium"}>{action.title}</h2>
+                <p className="text-sm leading-relaxed text-muted-foreground">{action.detail}</p>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                  <Link href={action.cta_href} aria-label={`${action.cta_label} for ${action.ticker}`}
+                    className={index === 0
+                      ? "inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground"
+                      : "inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4"}>
                     {action.cta_label}
                   </Link>
+                  {action.kind === "follow_up" && (
+                    <button type="button" disabled={hiding !== null}
+                      aria-label={`Hide ${action.ticker} follow-up for a week`}
+                      className="min-h-11 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-50"
+                      onClick={() => hideForWeek(action.action_key.slice("follow_up:".length))}>
+                      {hiding === action.action_key.slice("follow_up:".length) ? "Hiding…" : "Hide for a week"}
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
+              </article>
+            ))}
           </section>
         )}
 
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="space-y-5">
-            {hasStats && (
-              <div className="grid gap-5 md:grid-cols-[1.2fr_0.8fr]">
-                <div className="product-panel p-5 space-y-3">
-                  <p className="ui-label text-muted-foreground">
-                    {copy.keyTakeaways}
-                  </p>
-                  <div className="space-y-2">
-                    {(showAllPoints
-                      ? (digest.content.summary_points || [])
-                      : (digest.content.summary_points || []).slice(0, POINTS_INITIAL)
-                    ).map((point) => (
-                      <p key={point} className="whitespace-pre-line font-sans text-sm text-foreground/80 leading-relaxed">
-                        {normalizeDigestText(point, digest.content.investor_profile ?? null)}
-                      </p>
-                    ))}
-                    {(digest.content.summary_points?.length ?? 0) > POINTS_INITIAL && !showAllPoints && (
-                      <button
-                        onClick={() => setShowAllPoints(true)}
-                        className="inline-flex items-center border border-border/60 bg-background/72 px-3 py-2 ui-label text-muted-foreground transition-colors hover:border-border hover:text-foreground"
-                      >
-                        Show {(digest.content.summary_points?.length ?? 0) - POINTS_INITIAL} more
-                      </button>
-                    )}
-                    {digest.content.next_earnings && (
-                      <p className="font-sans text-sm text-foreground/80 leading-relaxed">
-                        {copy.nextEarnings}: {digest.content.next_earnings.ticker} reports {formatDate(digest.content.next_earnings.report_date)}.
-                      </p>
-                    )}
-                    {digest.content.quiet_nudge && (
-                      <p className="whitespace-pre-line font-sans text-sm text-muted-foreground leading-relaxed">
-                        {normalizeDigestText(digest.content.quiet_nudge, digest.content.investor_profile ?? null)}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="product-panel border border-border/60 bg-background/82 p-5 space-y-4">
-                  <p className="ui-label text-muted-foreground">
-                    {copy.stats}
-                  </p>
-                  <div className="grid grid-cols-2 gap-4">
-                    {[
-                      { label: copy.stable, value: String(digest.content.stable_holdings_count || 0) },
-                      { label: copy.missing, value: String(digest.content.missing_theses_count || 0), warn: (digest.content.missing_theses_count ?? 0) > 0 },
-                      { label: copy.stale, value: String(digest.content.stale_theses_count || 0), warn: (digest.content.stale_theses_count ?? 0) > 0 },
-                      { label: copy.openLoops, value: String(digest.content.open_loops_count || 0), warn: (digest.content.open_loops_count ?? 0) > 0 },
-                    ].map(({ label, value, warn }) => (
-                      <div key={label}>
-                        <p className="ui-label text-muted-foreground/55">{label}</p>
-                        <p className={`font-mono text-xl tabular-nums mt-1 ${warn ? "text-amber-700" : "text-foreground/80"}`}>{value}</p>
-                      </div>
-                    ))}
-                  </div>
-                  {(digest.content.open_loops?.length ?? 0) > 0 && (
-                    <div className="border-t border-border/60 pt-3 space-y-2">
-                      {digest.content.open_loops?.slice(0, 2).map((loop) => (
-                        <div key={loop.loop_key} className="product-panel border border-border/60 bg-background/72 px-3 py-3 space-y-1">
-                          <p className="ui-label text-muted-foreground">
-                            {loop.ticker} · {loop.loop_type.replaceAll("_", " ")}
-                          </p>
-                          <p className="font-sans text-xs leading-relaxed text-foreground/80">
-                            {loop.title}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {digest.content.concentration_warning && (
-                    <div className="border-t border-border/60 pt-3">
-                      <p className="ui-label text-amber-800">
-                        Concentration note
-                      </p>
-                      <p className="mt-1 whitespace-pre-line font-sans text-xs leading-relaxed text-foreground/78">
-                        {normalizeDigestText(digest.content.concentration_warning, digest.content.investor_profile ?? null)}
-                      </p>
-                    </div>
-                  )}
-                  {digest.content.monitoring_receipt && (
-                    <div className="border-t border-border/60 pt-3">
-                      <p className="ui-label text-muted-foreground">
-                        Monitoring receipt
-                      </p>
-                      <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-muted-foreground/55">
-                        {normalizeDigestText(digest.content.monitoring_receipt, digest.content.investor_profile ?? null)}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div id="digest-body" className="product-panel scroll-mt-28 break-words p-6 sm:p-7">
-              {digest.content.html ? (
-                <div
-                  className="prose prose-sm max-w-none prose-headings:font-display digest-body prose-headings:font-medium prose-a:text-primary prose-p:text-foreground/80 prose-li:text-foreground/80 prose-strong:text-foreground/90"
-                  dangerouslySetInnerHTML={{ __html: normalizeDigestHtml(digest.content.html, digest.content.investor_profile ?? null) }}
-                />
-              ) : (
-                <p className="font-sans text-muted-foreground">{copy.unavailable}</p>
-              )}
+        <details className="product-panel p-5 sm:p-7" open={saved.length === 0 || filingCount > 0}>
+          <summary className="cursor-pointer text-base font-medium">
+            Original report · {formatDate(digest.period_end)}
+            {filingCount > 0 && ` · ${filingCount} filing update${filingCount === 1 ? "" : "s"}`}
+          </summary>
+          {content.html?.includes("digest-email-actions") && archived.map(item => (
+            <p className="mt-4 text-sm leading-relaxed" key={item.action_key}>
+              <strong>{item.ticker}</strong> · {item.title}
+            </p>
+          ))}
+          {content.html ? (
+            <div className="digest-body mt-4 break-words leading-relaxed [&_.digest-email-actions]:hidden [&_a]:underline [&_a]:underline-offset-4"
+              dangerouslySetInnerHTML={{ __html: normalizeDigestHtml(content.html, profile) }} />
+          ) : (
+            <div className="mt-4 space-y-3">
+              <h2 className="text-lg font-medium">{normalizeDigestText(content.headline || "Report unavailable.", profile)}</h2>
+              {content.summary_points?.map((point, i) => <p key={i}>{normalizeDigestText(point, profile)}</p>)}
             </div>
-          </div>
-
-          <aside className="space-y-4">
-            <div className="product-panel p-5">
-              <p className="ui-label text-muted-foreground">
-                Review window
-              </p>
-              <p className="mt-2 type-figure text-xl leading-tight text-foreground">
-                {formatDate(digest.period_start)} to {formatDate(digest.period_end)}
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-muted-foreground">
-                This digest reflects the evidence and decision state captured across that period.
-              </p>
-            </div>
-            <Link href="/settings#following-emails" className="inline-block text-sm text-primary underline underline-offset-4">
-              Choose email updates
-            </Link>
-          </aside>
-        </div>
+          )}
+        </details>
+        <Link href="/dashboard" className="inline-block text-sm text-primary underline underline-offset-4">Back to portfolio</Link>
       </div>
     </AppShell>
   );

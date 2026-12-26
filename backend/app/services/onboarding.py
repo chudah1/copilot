@@ -1,11 +1,23 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.holding import Holding
 from app.models.onboarding_state import OnboardingState
 from app.models.user import User
+
+
+async def lock_for_reason_creation(db: AsyncSession, user_id: uuid.UUID, holding_id: uuid.UUID) -> str | None:
+    """Lock the owned position before checking for a case that may not exist yet."""
+    owner = (Holding.id == holding_id, Holding.user_id == user_id)
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. A no-op write takes its writer lock.
+        lock = update(Holding).where(*owner).values(ticker=Holding.ticker).returning(Holding.ticker)
+    else:
+        lock = select(Holding.ticker).where(*owner).with_for_update()
+    return await db.scalar(lock.execution_options(synchronize_session=False))
 
 
 async def get_or_create_state(db: AsyncSession, user_id: uuid.UUID) -> OnboardingState:

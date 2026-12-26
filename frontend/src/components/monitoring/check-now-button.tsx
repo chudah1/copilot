@@ -8,6 +8,7 @@ import type { CheckNowResponse, MarketSnapshot, PortfolioPulse } from "@/types";
 
 interface CheckNowButtonProps {
   holdingId: string;
+  savedAt?: string;
   ticker: string;
   currency?: string;
   portfolioCurrency?: string;
@@ -157,6 +158,7 @@ const POLL_MAX_MS = 5 * 60 * 1000;
 
 export function CheckNowButton({
   holdingId,
+  savedAt,
   ticker,
   currency = "GBP",
   portfolioCurrency = "GBP",
@@ -167,9 +169,13 @@ export function CheckNowButton({
   const [result, setResult] = useState<CheckNowResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pendingRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      // Saving a different case remounts this button. A late POST must not
+      // start another timer for the check the server will discard.
+      pendingRequest.current?.abort();
       if (pollTimer.current) clearInterval(pollTimer.current);
       pollTimer.current = null;
     };
@@ -195,12 +201,17 @@ export function CheckNowButton({
   };
 
   const handleCheckNow = async () => {
+    const request = new AbortController();
+    pendingRequest.current = request;
     try {
       setLoading(true);
       setResult(null);
       setError(null);
       const requestedAt = Date.now();
-      const res = await api.post<CheckNowResponse>(`/api/monitoring/holdings/${holdingId}/check-now`);
+      const res = await api.post<CheckNowResponse>(`/api/monitoring/holdings/${holdingId}/check-now`, undefined, {
+        signal: request.signal,
+      });
+      if (request.signal.aborted) return;
       setResult(res);
 
       // Rate-limited: the server told us to back off, nothing to poll for.
@@ -217,6 +228,12 @@ export function CheckNowButton({
       // Use server time for both ends of the comparison. A failed attempt
       // also has a receipt, but doesn't advance the last successful check.
       const baselineMs = res.started_at ? Date.parse(res.started_at) : requestedAt;
+      // An immediate retry can join a check already running for the old case.
+      if (savedAt && res.started_at && baselineMs < Date.parse(savedAt)) {
+        stopPolling();
+        setError("An earlier check is still running. Try again shortly to check your updated reason.");
+        return;
+      }
       setPolling(true);
       const startedAt = Date.now();
       const timer = setInterval(async () => {
@@ -239,6 +256,7 @@ export function CheckNowButton({
       }, POLL_INTERVAL_MS);
       pollTimer.current = timer;
     } catch (err) {
+      if (request.signal.aborted) return;
       console.error("Check now failed:", err);
       stopPolling();
       setError("We couldn’t start the check. Please try again.");

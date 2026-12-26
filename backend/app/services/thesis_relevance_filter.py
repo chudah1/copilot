@@ -99,6 +99,7 @@ A news item arrived:
 Decide: does this news touch any of the stated watch signals, even peripherally?
 
 - YES if the news is about the holding company AND mentions something that touches a signal — a product, segment, regulator, competitor, metric, or theme the signals reference.
+- YES also if it reports directly on an external indicator named in the watch signals, even if the article never names the holding. For example, a WTI crude price report matches a WTI price watch on a gold fund. General energy commentary or another benchmark alone does not.
 - NO if the news is about institutional fund holdings (13F filings, fund rebalancing, ETF flow updates), generic market commentary, or unrelated corporate activity that doesn't touch any signal.
 
 When relevant is false, also return `reason`: one plain sentence that names what the article is about AND the exact monitored condition it does not address. Example: "The downgrade concerns near-term China revenue, not CUDA adoption or software revenue." Do not mention filter mechanics, models, or scores. Keep it under 30 words.
@@ -160,9 +161,11 @@ async def _judge_one(
     except json.JSONDecodeError:
         # Default to keep on parse failure — safer than silently dropping
         # potentially-relevant news because the model produced bad JSON.
-        logger.warning("Relevance filter parse error for '%s': %r", headline[:80], raw[:120])
+        logger.warning("Relevance filter returned invalid JSON")
         return True, [], ""
-    relevant = bool(parsed.get("relevant"))
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("relevant"), bool):
+        return True, [], ""
+    relevant = parsed["relevant"]
     matched_signals = parsed.get("matched_signals")
     if not isinstance(matched_signals, list):
         matched_signals = []
@@ -253,7 +256,7 @@ async def filter_candidates_by_thesis_relevance_with_drops(
     dropped_items: list[DroppedCandidate] = []
     for idx, judgment in zip(targets_idx, judgments):
         if isinstance(judgment, BaseException):
-            logger.warning("Relevance filter errored on candidate %d: %s", idx, judgment)
+            logger.warning("Relevance filter errored on candidate %d: %s", idx, type(judgment).__name__)
             # Default to keep on error — same safer-than-silent-drop policy.
             continue
         relevant, matched_signals, drop_reason = judgment

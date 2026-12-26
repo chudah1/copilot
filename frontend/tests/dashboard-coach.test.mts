@@ -128,7 +128,8 @@ test("prefers pattern-under-pressure coaching when live pressure and a learned p
   assert.equal(plan.mode, "pattern_under_pressure");
   assert.equal(plan.primaryCta.href, "/dashboard/positions/NVDA?tab=monitoring");
   assert.match(plan.title, /NVDA/);
-  assert.match(plan.body, /Your recent pattern/i);
+  assert.match(plan.body, /You tend to wave off the first warning/);
+  assert.doesNotMatch(plan.body, /leave the review open/);
 });
 
 test("uses resolved coach outcomes when available", () => {
@@ -156,8 +157,8 @@ test("uses resolved coach outcomes when available", () => {
     coachMemory,
   });
 
-  assert.match(plan.context, /later read held up/i);
-  assert.deepEqual(plan.stats[1], { label: "Held up", value: "2" });
+  assert.match(plan.context, /2 of 2 comparable follow-ups matched your decision/i);
+  assert.deepEqual(plan.stats[1], { label: "Matched", value: "2" });
 });
 
 test("falls back to closing the oldest open loop when there is no live pressure", () => {

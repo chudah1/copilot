@@ -1,6 +1,7 @@
 import { getApiBaseUrl } from "./api-base.ts";
 
-const key = "penkeep:usage:v1";
+const legacyKey = "penkeep:usage:v1";
+const key = "penkeep:usage:v2";
 const changed = "penkeep:usage-changed";
 const lifetime = 90 * 24 * 60 * 60 * 1000;
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
@@ -15,7 +16,9 @@ function disabled() {
 function preference() {
   if (disabled()) return "disabled";
   try {
-    const [value, since] = (localStorage.getItem(key) ?? "").split(":");
+    // Respect an existing refusal. Earlier permission did not include decisions.
+    const legacy = localStorage.getItem(legacyKey);
+    const [value, since] = (localStorage.getItem(key) ?? (legacy?.startsWith("decline:") ? legacy : "")).split(":");
     const age = Date.now() - Number(since);
     if (!(age >= 0 && age < lifetime)) return "undecided";
     return value === "decline" || uuid.test(value) ? value : "undecided";
@@ -55,18 +58,29 @@ export function setChoice(allow: boolean) {
     if (getChoice() === next) return true;
     const value = allow ? crypto.randomUUID() : "decline";
     localStorage.setItem(key, value + ":" + Date.now());
+    if (localStorage.getItem(legacyKey)) localStorage.removeItem(legacyKey);
     clearTiming();
     window.dispatchEvent(new Event(changed));
     return getChoice() === next;
   } catch { return false; }
 }
 
-// Only send an opaque ID on writes where the server can confirm a conversion.
-const saves = /^\/api\/(auth\/(register|google)|research\/following|theses|onboarding\/(synthesize|drafts\/[\da-f-]+\/review))$/i;
+const saves = /^\/api\/(auth\/(register|google)|research\/following|theses|onboarding\/(profile|synthesize|drafts\/[\da-f-]+\/review))$/i;
+const reviews = /^\/api\/(theses\/[\da-f-]+\/(claim-reviews|reaffirm|invalidate)|monitoring\/events\/[\da-f-]+\/review|quarterly-review\/current\/respond)$/i;
+const coverage = /^\/api\/monitoring\/theses\/[\da-f-]+\/coverage\/passes\?/i;
+function usageHeaders(visitor: string) {
+  return { "X-Penkeep-Visitor": visitor, "X-Penkeep-Usage": "decisions-v2" };
+}
+
 export function activationHeaders(method: string | undefined, path: string): Record<string, string> {
-  if (!(method === "POST" && saves.test(path)) && !(method === "PUT" && /^\/api\/theses\/[\da-f-]+$/i.test(path))) return {};
+  const write = (method === "POST" && (saves.test(path) || reviews.test(path))) ||
+    (method === "PUT" && /^\/api\/theses\/[\da-f-]+$/i.test(path));
+  // API.get omits the method. Don't tag hidden tabs, historical checks or unrelated reads.
+  const read = (!method || method === "GET") && (path === "/api/onboarding/state" ||
+    (coverage.test(path) && new URLSearchParams(path.split("?")[1]).get("live_only") === "true"));
+  if (!write && !(read && typeof document !== "undefined" && document.visibilityState === "visible")) return {};
   const visitor = preference();
-  return uuid.test(visitor) ? { "X-Penkeep-Visitor": visitor } : {};
+  return uuid.test(visitor) ? usageHeaders(visitor) : {};
 }
 
 type Stage = "visit" | "research_started" | "report" | "follow_auth";
@@ -86,7 +100,7 @@ export function recordVisit(stage: Stage) {
   try {
     void fetch(getApiBaseUrl() + "/api/research/activation", {
       method: "POST", credentials: "omit", keepalive: true, referrerPolicy: "no-referrer",
-      headers: { "Content-Type": "application/json", "X-Penkeep-Visitor": visitor },
+      headers: { "Content-Type": "application/json", ...usageHeaders(visitor) },
       body: JSON.stringify({ stage }),
     }).then(response => { if (!response.ok) retryLater(); }, retryLater);
   } catch { retryLater(); }

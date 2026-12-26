@@ -672,14 +672,14 @@ async def ensure_signal_floor(
         db.add(claim)
         await db.flush()
 
-    # Reuse the claim's first NON-REJECTED entity, or create the held-company
-    # entity. We never attach an active signal under an entity the user
-    # explicitly rejected (user_confirmed is False).
+    # The baseline price watch is always for the holding, not a commodity
+    # or competitor that happens to be the first entity on this claim.
     entity = (
         await db.execute(
             select(ThesisEntity)
             .where(
                 ThesisEntity.claim_id == claim.id,
+                ThesisEntity.entity_type == "held_company",
                 ThesisEntity.user_confirmed.isnot(False),
             )
             .order_by(ThesisEntity.created_at)

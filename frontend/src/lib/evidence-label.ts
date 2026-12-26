@@ -1,5 +1,6 @@
 const EVENT_TYPE_LABELS: Record<string, string> = {
   price_move: "Price move",
+  macro_series_change: "Economic indicator",
   earnings_surprise: "Earnings surprise",
   earnings_call_transcript: "Earnings call",
   upcoming_earnings: "Upcoming earnings",

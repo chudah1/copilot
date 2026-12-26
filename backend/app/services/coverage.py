@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.coverage_pass import CoveragePass
+from app.services.ai_monitor import ClassificationCoverage
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_signal import ThesisSignal
@@ -235,8 +236,10 @@ def _source_outcomes(payload: dict) -> list[str]:
     if not isinstance(sources, dict):
         return []
     outcomes = []
-    for row in sources.values():
-        if not isinstance(row, dict) or row.get("queried") is False:
+    for name, row in sources.items():
+        if not isinstance(row, dict):
+            continue
+        if row.get("queried") is False and not (name == "macro_data" and row.get("error")):
             continue
         details = row["details"] if isinstance(row.get("details"), dict) else {}
         if details.get("status") == "partial":
@@ -286,6 +289,9 @@ class CoveragePassBuilder:
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
     stage_counts: list[tuple[str, int]] = field(default_factory=list)
     events_persisted: int = 0
+    classification: ClassificationCoverage = field(default_factory=ClassificationCoverage)
+    selected_signal_ids: list[str] | None = None
+    event_ids: list[str] | None = None
     # News-style candidates the LLM relevance filter reviewed and ruled out,
     # with the sentence it wrote to explain the drop. The digest and the
     # position page render a curated sample as "we looked at these and
@@ -296,7 +302,10 @@ class CoveragePassBuilder:
     @property
     def status(self) -> str:
         # A new pass with only skipped sources cannot establish an all-clear.
-        return coverage_status({"sources": self.sources}) or "unavailable"
+        status = coverage_status({"sources": self.sources}) or "unavailable"
+        if status == "complete" and self.classification.unavailable:
+            return "partial"
+        return status
 
     def record_source(
         self,
@@ -336,8 +345,10 @@ class CoveragePassBuilder:
     def record_stage(self, stage: str, count: int) -> None:
         self.stage_counts.append((stage, int(count)))
 
-    def record_events_persisted(self, count: int) -> None:
+    def record_events_persisted(self, count: int, *, event_ids: list | None = None) -> None:
         self.events_persisted = int(count)
+        if event_ids is not None:
+            self.event_ids = [str(item) for item in event_ids]
 
     def record_reviewed_but_dropped(self, drops: list[Any]) -> None:
         """Store the DroppedCandidate dataclasses (or dicts) from the
@@ -366,6 +377,12 @@ class CoveragePassBuilder:
             "events_persisted": 0 if error else self.events_persisted,
             "reviewed_but_dropped": self.reviewed_but_dropped,
         }
+        if self.selected_signal_ids is not None:
+            payload["selected_signal_ids"] = self.selected_signal_ids
+        if self.event_ids is not None and not error:
+            payload["event_ids"] = self.event_ids
+        if self.classification.unavailable or self.classification.fallback:
+            payload["classification"] = vars(self.classification).copy()
         if error:
             # Truncated so a runaway traceback can't bloat the coverage row.
             payload["error"] = error[:500]
@@ -384,14 +401,48 @@ class CoveragePassBuilder:
 
 async def persist_failed_pass(
     session_factory: async_sessionmaker[AsyncSession], coverage: CoveragePassBuilder, error: str,
+    *, snapshot=None,
 ) -> None:
     """A rolled-back event transaction must not erase the reason a check failed."""
     try:
         async with session_factory() as fresh:
+            if snapshot is not None and await snapshot.lock_current(fresh, coverage.holding_id) is None:
+                return
             await coverage.persist(fresh, error=error)
             await fresh.commit()
     except Exception:
         logging.getLogger(__name__).exception("Failed to persist failed check for thesis %s", coverage.thesis_id)
+
+
+def public_coverage_payload(payload: dict) -> dict:
+    """Return source outcomes, never raw provider errors from older passes."""
+    result = {key: payload[key] for key in (
+        "stages", "events_persisted", "event_ids", "reviewed_but_dropped", "classification", "selected_signal_ids",
+    ) if key in payload}
+    result["status"] = coverage_status(payload) or "unavailable"
+    if payload.get("error"):
+        result["error"] = "Check unavailable."
+    sources = {}
+    for name, source in (payload.get("sources") or {}).items():
+        if not isinstance(source, dict):
+            continue
+        entry = {key: source[key] for key in ("queried", "candidates_returned") if key in source}
+        details = source.get("details") or {}
+        safe = {key: details[key] for key in (
+            "status", "unsupported", "include_company", "failed_queries", "signals",
+            "attempted", "completed", "failed", "missing", "returned_quarters", "empty_quarters",
+        ) if key in details}
+        for key in ("error_quarters", "unusable_quarters"):
+            if details.get(key):
+                safe[key] = {"count": len(details[key])}
+        if source.get("error"):
+            entry["error"] = "Source unavailable."
+        if details.get("code") == "RESOURCE_EXHAUSTED" or "RESOURCE_EXHAUSTED" in str(source.get("error")):
+            safe["limit_reached"] = True
+        entry["details"] = safe
+        sources[name] = entry
+    result["sources"] = sources
+    return result
 
 
 async def latest_coverage_passes(

@@ -1057,6 +1057,9 @@ async def get_conviction_log(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from datetime import timedelta
+    from sqlalchemy import and_
+    from app.models.claim_review import ClaimReview
     from app.models.conviction_log_entry import ConvictionLogEntry
     from app.models.decision_snapshot import DecisionSnapshot
     from app.models.monitoring_event import MonitoringEvent
@@ -1065,7 +1068,10 @@ async def get_conviction_log(
         EVIDENCE_REVIEWED,
         POST_EARNINGS_REVIEW,
         QUARTERLY_REVIEW,
+        REASON_INVALIDATED,
     )
+    from app.services.decision_resolution import SOFT_READ_DAYS
+    from app.services.monitoring_review import IGNORE_ACTIONS
 
     # Verify holding belongs to user
     holding_result = await db.execute(
@@ -1078,16 +1084,13 @@ async def get_conviction_log(
     # Fetch all entries, newest first
     entries_result = await db.execute(
         select(ConvictionLogEntry)
-        .where(ConvictionLogEntry.holding_id == holding_id)
+        .where(ConvictionLogEntry.holding_id == holding_id, ConvictionLogEntry.user_id == current_user.id)
         .order_by(ConvictionLogEntry.created_at.desc())
     )
     entries = entries_result.scalars().all()
 
-    # Collect event IDs from evidence entries (received and reviewed) and
-    # thesis IDs from reviewed entries. Received entries only started carrying
-    # event_id recently, so older ones simply never merge.
+    # Older evidence entries have no event_id and simply never merge.
     parsed_event_ids: dict[str, uuid.UUID] = {}
-    evidence_thesis_ids: set[uuid.UUID] = set()
     for e in entries:
         if e.entry_type in (EVIDENCE_RECEIVED, EVIDENCE_REVIEWED) and e.metadata_json:
             eid = e.metadata_json.get("event_id")
@@ -1096,47 +1099,42 @@ async def get_conviction_log(
                     parsed_event_ids[eid] = uuid.UUID(eid)
                 except ValueError:
                     pass
-            if e.entry_type == EVIDENCE_REVIEWED and e.thesis_id:
-                evidence_thesis_ids.add(e.thesis_id)
 
     # Load monitoring events in bulk
     events_by_id: dict[uuid.UUID, MonitoringEvent] = {}
     if parsed_event_ids:
         events_result = await db.execute(
-            select(MonitoringEvent).where(MonitoringEvent.id.in_(parsed_event_ids.values()))
+            select(MonitoringEvent).where(
+                MonitoringEvent.holding_id == holding_id, MonitoringEvent.id.in_(parsed_event_ids.values())
+            )
         )
         events_by_id = {ev.id: ev for ev in events_result.scalars().all()}
 
-    # Load only theses needed for evidence_reviewed enrichment
-    theses_by_id: dict[uuid.UUID, Thesis] = {}
-    if evidence_thesis_ids:
-        theses_result = await db.execute(
-            select(Thesis).where(Thesis.id.in_(evidence_thesis_ids))
-        )
-        theses_by_id = {t.id: t for t in theses_result.scalars().all()}
-
-    # Load DecisionSnapshots for these events — resolved ones for read-back
-    # text, unresolved ones for the open bet (bucket / bet_text / follow-up).
-    resolved_reads: dict[uuid.UUID, str] = {}  # monitoring_event_id -> resolution read
+    # Older check-ins only stored a session_id in the log. A session's answers
+    # share the decision timestamp, not the log's database-generated timestamp.
     snapshots_by_event: dict[uuid.UUID, DecisionSnapshot] = {}
-    if parsed_event_ids:
-        snaps_result = await db.execute(
-            select(DecisionSnapshot)
+    snapshots_by_session: dict[str, DecisionSnapshot] = {}
+    snapshots_by_id: dict[str, DecisionSnapshot] = {}
+    if any(e.entry_type in (EVIDENCE_REVIEWED, REASON_INVALIDATED) for e in entries):
+        rows = await db.execute(
+            select(DecisionSnapshot, ClaimReview.session_id)
+            .outerjoin(ClaimReview, and_(
+                DecisionSnapshot.decision_source == "thesis_check_in",
+                DecisionSnapshot.thesis_id == ClaimReview.thesis_id,
+                DecisionSnapshot.decided_at == ClaimReview.created_at,
+            ))
             .where(
-                DecisionSnapshot.holding_id == holding_id,
-                DecisionSnapshot.monitoring_event_id.in_(parsed_event_ids.values()),
+                DecisionSnapshot.holding_id == holding_id, DecisionSnapshot.user_id == current_user.id,
+                DecisionSnapshot.decision_source.in_(["event_review", "thesis_check_in"]),
             )
             .order_by(DecisionSnapshot.decided_at.asc())
         )
-        for snap in snaps_result.scalars().all():
-            if not snap.monitoring_event_id:
-                continue
-            # ascending order means the latest snapshot per event wins
-            snapshots_by_event[snap.monitoring_event_id] = snap
-            if snap.resolved_at is not None and snap.resolution_json:
-                read = snap.resolution_json.get("read")
-                if read:
-                    resolved_reads[snap.monitoring_event_id] = read
+        for snap, session_id in rows:
+            snapshots_by_id[str(snap.id)] = snap
+            if session_id:
+                snapshots_by_session[str(session_id)] = snap
+            if snap.monitoring_event_id:
+                snapshots_by_event[snap.monitoring_event_id] = snap
 
     # Compute reason age: days since first reason_created entry (fall back to earliest thesis)
     reason_age_days = None
@@ -1155,8 +1153,11 @@ async def get_conviction_log(
         if earliest_thesis_date is not None:
             reason_age_days = _age_in_days(earliest_thesis_date)
 
-    review_types = {EVIDENCE_REVIEWED, POST_EARNINGS_REVIEW, QUARTERLY_REVIEW}
-    review_count = sum(1 for e in entries if e.entry_type in review_types)
+    review_types = {EVIDENCE_REVIEWED, POST_EARNINGS_REVIEW, QUARTERLY_REVIEW, REASON_INVALIDATED}
+    review_count = sum(
+        1 for e in entries if e.entry_type in review_types
+        and (e.metadata_json or {}).get("action") not in IGNORE_ACTIONS
+    )
 
     # One evidence item = one card. When an event has both a received entry and
     # a reviewed entry, fold the arrival into the (newest) reviewed entry —
@@ -1201,26 +1202,26 @@ async def get_conviction_log(
         if event:
             extra["event_title"] = event.title
             extra["event_severity"] = event.severity
-        if e.entry_type == EVIDENCE_REVIEWED:
-            if ev_id and ev_id in resolved_reads:
-                extra["resolution_read"] = resolved_reads[ev_id]
-            snap = snapshots_by_event.get(ev_id) if ev_id else None
-            if snap:
+        if e.entry_type in (EVIDENCE_REVIEWED, REASON_INVALIDATED):
+            metadata = e.metadata_json or {}
+            snap = (snapshots_by_id.get(metadata.get("snapshot_id"))
+                    or snapshots_by_session.get(metadata.get("session_id"))
+                    or snapshots_by_event.get(ev_id))
+            if snap and snap.thesis_id == e.thesis_id:
+                saved = snap.condition_snapshot or {}
                 extra["bucket"] = snap.bucket
                 extra["bet_text"] = snap.bet_text
-                extra["follow_up_at"] = snap.next_test_at
+                extra["what_would_change_my_mind"] = saved.get("break_condition")
+                extra["metadata_json"] = {**metadata, "notes": saved.get("verdict_note") or metadata.get("notes")}
+                if snap.resolved_at:
+                    extra["resolution_read"] = (snap.resolution_json or {}).get("read") or "No comparable figures were available."
+                else:
+                    extra["follow_up_at"] = snap.next_test_at or snap.decided_at + timedelta(days=SOFT_READ_DAYS)
             received = merge_source.get(e.id)
             if received is not None:
                 # the evidence description reads better than "action: summary"
                 extra["content"] = received.content
                 extra["received_at"] = received.created_at
-            thesis = theses_by_id.get(e.thesis_id) if e.thesis_id else None
-            if thesis:
-                extra["what_would_change_my_mind"] = thesis.what_would_change_my_mind
-                if thesis.status == "invalidated":
-                    extra["outcome"] = "broke"
-                elif thesis.status in ("active", "needs_review"):
-                    extra["outcome"] = "held"
         base = ConvictionLogEntryResponse.model_validate(e, from_attributes=True)
         enriched.append(base.model_copy(update=extra) if extra else base)
 

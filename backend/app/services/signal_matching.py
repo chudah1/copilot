@@ -13,6 +13,7 @@ from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
 from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
+from app.services.macro_series import mentions_series, watched_series
 from app.services.text_cleaning import clean_text
 
 # Used by upcoming_earnings + earnings_call_transcript events, which reveal
@@ -64,13 +65,23 @@ def match_candidates_to_signals(
     """Enrich candidates with the sharpest available claim/signal attribution."""
     if not claims:
         return candidates
-    active_signals = _collect_active_signals(claims)
+    all_signals = _collect_active_signals(claims)
+    benchmarks = watched_series(claims)
 
     for candidate in candidates:
         evidence = candidate.get("evidence")
         if not isinstance(evidence, dict):
             evidence = {}
             candidate["evidence"] = evidence
+        active_signals = all_signals
+        if benchmarks and candidate.get("event_type") != "macro_series_change":
+            # A signal label supplied by a model, or a common word in the
+            # investor's claim, isn't proof the article covers that benchmark.
+            text = _candidate_match_text(candidate)
+            active_signals = [
+                pair for pair in all_signals
+                if not (series := benchmarks.get(str(pair[1].id))) or mentions_series(series, text)
+            ]
         if evidence.get("signal_id"):
             # Already pre-bound by upstream (e.g. metric_threshold breach).
             # Record the single signal in the multi-binding list too so
@@ -259,10 +270,12 @@ async def enrich_candidates_with_embedding_matches(
     active_signals = _collect_active_signals(claims)
     if not active_signals:
         return candidates
+    benchmarks = watched_series(claims)
 
     targets = [
         c for c in candidates
         if c.get("event_type") in _EMBEDDING_MATCH_EVENT_TYPES
+        and not (c.get("evidence") or {}).get("external_driver")
         and _candidate_embedding_text(c)
     ]
     if not targets:
@@ -290,6 +303,8 @@ async def enrich_candidates_with_embedding_matches(
         added: list[tuple[str, str, float]] = []
         for sig_id, sig_text in signal_texts.items():
             if sig_id in existing_ids or not sig_text:
+                continue
+            if sig_id in benchmarks and not mentions_series(benchmarks[sig_id], _candidate_match_text(candidate)):
                 continue
             score = similarity(cand_text, sig_text)
             if score < similarity_floor:

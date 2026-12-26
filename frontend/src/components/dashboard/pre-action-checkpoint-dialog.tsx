@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { DecisionPrompt } from "./decision-prompt";
 
 interface PreActionCheckpointDialogProps {
   open: boolean;
@@ -38,31 +39,17 @@ export function PreActionCheckpointDialog({
 }: PreActionCheckpointDialogProps) {
   const reasonNoun = investorProfile === "hearsay_driven" ? "reason" : "thesis";
   const title = hasExistingCase
-    ? `Record why you are adding to ${ticker}`
-    : `Write the ${reasonNoun} before ${ticker} becomes a real position`;
+    ? `Why add to ${ticker}?`
+    : `Why add ${ticker}?`;
   const description = hasExistingCase
-    ? "This note is saved to the decision trail so you can trace why this add made sense at the time."
-    : `These answers carry into the ${reasonNoun} editor so this add starts with a real starting point instead of a blank page.`;
+    ? "We’ll save this note in the position’s history. Adding a position here won’t place an order."
+    : `You can edit this ${reasonNoun} after you add the position. This won’t place an order.`;
   const confirmLabel = hasExistingCase ? "Save note and add" : `Add and write ${reasonNoun}`;
   const disabled = saving || whyOwnIt.trim().length < 12 || changeMind.trim().length < 12;
-  const whyThisMatters = investorProfile === "hearsay_driven"
-    ? "This is the moment where a market idea turns into real capital. Write the part that made you add, not just the part that sounds persuasive."
-    : investorProfile === "thesis_driven"
-      ? "This is where a thesis becomes a capital allocation decision. You should be able to tell later whether this add was disciplined sizing or quiet drift."
-      : "This pause matters most right before you add risk. It turns the action into a decision you can review later.";
-  const minimum = investorProfile === "hearsay_driven"
-    ? "One clear reason for the add and one clear sign that the original reason no longer holds."
-    : investorProfile === "thesis_driven"
-      ? "One specific reason for the add and one explicit condition that would make this sizing decision look wrong."
-      : "One clear reason for the add and one clear condition that would make it look wrong.";
-
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !saving && onOpenChange(nextOpen)}>
-      <DialogContent className="product-panel max-w-2xl overflow-hidden border border-border/70 bg-background/96 p-0 shadow-[0_24px_80px_rgba(15,23,42,0.16)]">
+      <DialogContent className="product-panel max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto border border-border/70 bg-background/96 p-0 shadow-[0_24px_80px_rgba(15,23,42,0.16)]">
         <DialogHeader className="px-5 pt-5 pr-14 sm:px-6 sm:pt-6 sm:pr-14">
-          <p className="ui-label text-primary">
-            Pre-action checkpoint
-          </p>
           <DialogTitle className="mt-2 type-title text-[1.85rem] leading-tight">
             {title}
           </DialogTitle>
@@ -71,60 +58,47 @@ export function PreActionCheckpointDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-5 border-t border-border/60 px-5 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_15rem]">
+        <div className="space-y-4 border-t border-border/60 px-5 py-5 sm:px-6">
+          {open && <DecisionPrompt moment="add" />}
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Why does this deserve capital today?</Label>
+              <Label htmlFor="add-reason">What makes you want to add it now?</Label>
               <Textarea
+                id="add-reason" minLength={12} required
                 value={whyOwnIt}
                 onChange={(event) => onWhyOwnItChange(event.target.value)}
                 rows={4}
-                placeholder="Name the specific reason you are increasing the position now."
+                placeholder="At least 12 characters"
                 className="min-h-28 bg-background/85"
               />
             </div>
 
             <div className="space-y-2">
-              <Label>What must remain true after this add?</Label>
+              <Label htmlFor="add-condition">What needs to stay true? (optional)</Label>
               <Textarea
+                id="add-condition"
                 value={mustRemainTrue}
                 onChange={(event) => onMustRemainTrueChange(event.target.value)}
                 rows={4}
-                placeholder="What business condition are you relying on to keep holding after adding?"
+                placeholder="What do you expect to see in the next results?"
                 className="min-h-24 bg-background/85"
               />
             </div>
 
             <div className="space-y-2">
-              <Label>What would make this add feel wrong?</Label>
+              <Label htmlFor="add-reconsider">What would change your mind?</Label>
               <Textarea
+                id="add-reconsider" minLength={12} required
                 value={changeMind}
                 onChange={(event) => onChangeMindChange(event.target.value)}
                 rows={4}
-                placeholder="Name the evidence that would make you regret increasing the position."
+                placeholder="At least 12 characters"
                 className="min-h-24 bg-background/85"
               />
             </div>
           </div>
 
-          <aside className="space-y-3 border-t border-border/50 pt-4 lg:border-t-0 lg:pt-0">
-            <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="ui-label text-muted-foreground">
-                Why this matters
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/80">
-                {whyThisMatters}
-              </p>
-            </div>
-            <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="ui-label text-muted-foreground">
-                Minimum
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/75">
-                {minimum}
-              </p>
-            </div>
-          </aside>
+          {disabled && !saving && <p className="text-sm text-muted-foreground">Write at least 12 characters in the first and last answers.</p>}
         </div>
 
         <DialogFooter className="mx-0 mb-0 rounded-none border-t border-border/60 px-5 py-4 sm:px-6">

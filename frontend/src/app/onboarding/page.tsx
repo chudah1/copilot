@@ -16,6 +16,7 @@ import {
 } from "@/lib/stress-test-intent";
 import {
   EMPTY_WIZARD_STATE,
+  matchesResearchListing,
   recoverWizardStateForMissingHolding,
   resolveInitialWizardState,
   selectLargestUncoveredHolding,
@@ -105,7 +106,7 @@ function WizardInner() {
   const source = searchParams.get("source");
   const stressTestTicker = searchParams.get("ticker")?.trim().toUpperCase() || null;
   const [research] = useState(() => source === "research" && stressTestTicker ? readResearch(stressTestTicker) : null);
-  const researchId = source === "research" ? queryHoldingId : null;
+  const researchId = source === "research" || source === "next" ? queryHoldingId : null;
   const [storedState] = useState(() => loadState(researchId));
   const freshImport = source === "import" || source === "stress-test" ||
     (source === "research" && storedState.holdingId !== queryHoldingId);
@@ -128,15 +129,17 @@ function WizardInner() {
   const [saving, setSaving] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [openingCheck, setOpeningCheck] = useState(false);
+  const [offerProfile, setOfferProfile] = useState(false);
+  const [profileChoice, setProfileChoice] = useState<InvestorProfile>();
 
   const profileContent = research ? {
     q1: "Why do you own it?",
     q2: "What would change your mind?",
     q1Placeholder: "What do you expect the business to keep doing?",
     q2Placeholder: "What would you need to see to know you were wrong?",
-  } : PROFILE_CONTENT[wizardState.investorProfile];
+  } : PROFILE_CONTENT[profileChoice ?? wizardState.investorProfile];
   const currentStepIndex = STEPS.indexOf(step);
-  const matchesResearch = research && holding && holding.ticker.toUpperCase() === research.ticker &&
+  const matchesResearch = research && holding && matchesResearchListing(research.ticker, holding) &&
     holding.holding_id === queryHoldingId && wizardState.holdingId === queryHoldingId && research.ticker === stressTestTicker;
 
   useEffect(() => {
@@ -159,13 +162,13 @@ function WizardInner() {
       .then((state) => {
         if (state.investor_profile) {
           setWizardState((previous) => ({ ...previous, investorProfile: state.investor_profile! }));
-        }
+        } else setOfferProfile(true);
       })
       .catch(() => null);
   }, []);
 
   useEffect(() => {
-    if (wizardState.holdingId || source === "research") return;
+    if (wizardState.holdingId || source === "research" || source === "next") return;
     Promise.all([
       api.get<Holding[]>("/api/portfolio/holdings"),
       api.get<Thesis[]>("/api/theses/current"),
@@ -184,10 +187,16 @@ function WizardInner() {
 
   useEffect(() => {
     if (!wizardState.holdingId) return;
+    let cancelled = false;
     api
-      .get<HoldingContext>(`/api/onboarding/context/${wizardState.holdingId}`)
-      .then(setHolding)
+      .get<HoldingContext>(`/api/onboarding/context/${encodeURIComponent(wizardState.holdingId)}`)
+      .then(item => { if (!cancelled) setHolding(item); })
       .catch((cause) => {
+        if (cancelled) return;
+        if (source === "next") {
+          setError("We couldn’t open this position. Choose another in your portfolio.");
+          return;
+        }
         if (source === "research") {
           setError("We couldn't load this position. Reopen the report and try again.");
           return;
@@ -203,6 +212,7 @@ function WizardInner() {
           }));
         }
       });
+    return () => { cancelled = true; };
   }, [wizardState.holdingId, source]);
 
   const goTo = (nextStep: Step) => {
@@ -212,7 +222,7 @@ function WizardInner() {
 
   const handleSkip = async () => {
     await api.post("/api/onboarding/skip").catch(() => null);
-    clearState();
+    clearState(researchId);
     router.push("/dashboard");
   };
 
@@ -249,7 +259,8 @@ function WizardInner() {
     try {
       const { thesis_id } = await api.post<{ thesis_id: string }>("/api/onboarding/synthesize", {
         holding_id: wizardState.holdingId,
-        investor_profile: wizardState.investorProfile,
+        investor_profile: profileChoice ?? wizardState.investorProfile,
+        profile_choice: profileChoice,
         question1: profileContent.q1,
         answer1: wizardState.answer1.trim(),
         question2: profileContent.q2,
@@ -265,7 +276,7 @@ function WizardInner() {
       router.replace(`/dashboard/positions/${encodeURIComponent(holding.ticker)}?${params}`);
     } catch (cause) {
       setOpeningCheck(false);
-      if (!research && cause instanceof Error && cause.message === "Holding not found") {
+      if (!research && source !== "next" && cause instanceof Error && cause.message === "Holding not found") {
         await recoverFromMissingHolding();
         return;
       }
@@ -295,6 +306,17 @@ function WizardInner() {
       setDrafting(false);
     }
   };
+
+  const profilePicker = offerProfile && <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+    How do you usually find investments? (optional)
+    <select value={profileChoice ?? ""} disabled={saving || openingCheck}
+      className="min-h-10 max-w-full rounded-md border border-input bg-background px-2 text-foreground"
+      onChange={event => setProfileChoice(event.target.value as InvestorProfile || undefined)}>
+      <option value="">Choose if you like</option>
+      <option value="thesis_driven">I start with my own research</option>
+      <option value="hearsay_driven">I start with someone’s suggestion</option>
+    </select>
+  </label>;
 
   const renderQuestion = (
     key: "answer1" | "answer2",
@@ -333,6 +355,7 @@ function WizardInner() {
         {key === "answer2" && saving && <p role="status" className="text-sm text-muted-foreground">Saving your reason…</p>}
       </div>
 
+      {key === "answer1" && profilePicker}
       {error && <p className="font-mono text-sm text-red-600">{error}</p>}
 
       {key === "answer2" && (saving || openingCheck) && !error && (
@@ -386,6 +409,14 @@ function WizardInner() {
     ? formatCurrency(holding.current_value, holding.portfolio_currency ?? "GBP")
     : "Value unavailable";
 
+  if (source === "next" && (!queryHoldingId || !holding || holding.holding_id !== queryHoldingId)) {
+    return <main className="mx-auto my-10 max-w-xl space-y-3 px-6">
+      {queryHoldingId && !error ? <p role="status">Loading your position…</p>
+        : <p role="alert">{error || "Choose a position in your portfolio."}</p>}
+      <Link href="/dashboard" className="text-primary underline">Back to portfolio</Link>
+    </main>;
+  }
+
   if (source === "research") {
     const busy = saving || openingCheck;
     const back = <Link className="text-sm text-primary underline-offset-4 hover:underline"
@@ -413,6 +444,7 @@ function WizardInner() {
             onChange={event => setWizardState(previous => ({ ...previous, [key]: event.target.value }))}
             placeholder={key === "answer1" ? profileContent.q1Placeholder : profileContent.q2Placeholder} />
         </div>)}
+        {profilePicker}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground" role="status">

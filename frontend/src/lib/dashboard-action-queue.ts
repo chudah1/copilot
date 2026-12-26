@@ -5,6 +5,7 @@ import type {
   QuarterlyReviewCurrent,
 } from "@/types";
 import type { DashboardCoachPlan } from "@/lib/dashboard-coach";
+import { currentDigestActions, savedDigestActions, type DigestReviewState } from "./digest-status.ts";
 
 function cleanTicker(ticker: string) {
   return ticker.replace(/_US_EQ$/i, "").replace(/_EQ$/i, "");
@@ -29,6 +30,7 @@ export interface DashboardAction {
 interface ActionQueueInput {
   commandCenter: DashboardCommandCenter | null;
   latestDigest: Digest | null;
+  reviewState?: DigestReviewState;
   weeklyDigestReady: boolean;
   quarterlyReview: QuarterlyReviewCurrent | null;
   investorProfile: DashboardCommandCenter["investor_profile"] | null;
@@ -105,7 +107,7 @@ function positionAction(
       eyebrow: "Checks to confirm",
       ticker,
       title: `Confirm ${ticker}'s checks.`,
-      detail: `The ${noun} is there. Confirm the suggested checks before monitoring goes live.`,
+      detail: `Choose which checks matter to your ${noun}.`,
       ctaLabel: item.primary_cta_label || "Confirm checks",
       href: item.primary_cta_href,
     };
@@ -152,6 +154,7 @@ function positionAction(
 export function buildDashboardActionQueue({
   commandCenter,
   latestDigest,
+  reviewState,
   weeklyDigestReady,
   quarterlyReview,
   investorProfile,
@@ -161,13 +164,14 @@ export function buildDashboardActionQueue({
   const seenKeys = new Set<string>();
 
   if (weeklyDigestReady && latestDigest) {
-    const nextAction = latestDigest.content.next_action ?? latestDigest.content.action_queue?.[0] ?? null;
+    const nextAction = reviewState && currentDigestActions(latestDigest, reviewState)[0];
+    const hasSavedActions = savedDigestActions(latestDigest).length > 0;
     actions.push({
       key: `weekly-review:${latestDigest.id}`,
       kind: "weekly_review",
-      eyebrow: nextAction?.carried_forward ? "Still open from last week" : "This week's decision",
+      eyebrow: nextAction?.carried_forward ? "Still open from last week" : nextAction ? "This week's decision" : "Weekly digest",
       ticker: nextAction?.ticker ?? null,
-      title: nextAction?.title || latestDigest.content.headline || "See what changed this week.",
+      title: nextAction?.title || (!hasSavedActions && latestDigest.content.headline) || "See what changed this week.",
       detail: nextAction?.detail || "See this week’s company updates.",
       ctaLabel: nextAction?.cta_label || "Open weekly read",
       href: nextAction?.cta_href || `/digests/${latestDigest.id}`,
@@ -183,6 +187,7 @@ export function buildDashboardActionQueue({
     for (const section of orderedSections(commandCenter)) {
       for (const item of section.items) {
         if (seenHoldingIds.has(item.holding.id)) continue;
+        if (actions[0]?.kind === "weekly_review" && actions[0].ticker === cleanTicker(item.holding.ticker)) continue;
         seenHoldingIds.add(item.holding.id);
         const action = positionAction(section.kind, item, investorProfile);
         if (seenKeys.has(action.key)) continue;

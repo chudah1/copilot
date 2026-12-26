@@ -4,8 +4,9 @@ import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from 
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import { useSWRConfig } from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
+import { afterFirstReview } from "@/lib/onboarding-wizard";
 import { getErrorMessage } from "@/lib/errors";
 import { latestEvidenceCheck, pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
 import { getCaseReviewPressure } from "@/lib/decision-state";
@@ -156,6 +157,20 @@ function PositionDetailInner() {
     : undefined;
   const firstCheckHoldingId = firstCheckThesisId ? holding?.id : undefined;
   const currentFirstCheck = firstCheck?.thesisId === firstCheckThesisId ? firstCheck : null;
+  // The first-check flow already polls this receipt. Otherwise fetch it only on
+  // tabs that show source details and refresh it when Check now finishes.
+  const showCoverage = activeTab === "monitoring" || thesisSubTab === "signals";
+  const { data: passes, error: coverageError, isLoading: loadingCoverage } = useSWR<EvidenceCheckPass[]>(
+    activeThesis && !editing && showCoverage && !firstCheckThesisId
+      ? [`/api/monitoring/theses/${activeThesis.id}/coverage/passes?live_only=true&limit=1`,
+        pulse?.last_checked_at, pulse?.last_check_now_at]
+      : null,
+    ([path]: [string, ...unknown[]]) => api.get<EvidenceCheckPass[]>(path),
+    { shouldRetryOnError: false },
+  );
+  const latestPass = firstCheckThesisId
+    ? currentFirstCheck?.pass ?? null
+    : coverageError ? null : latestEvidenceCheck(passes ?? []);
   const fromBlindSpot = searchParams.get("source") === "dashboard_blind_spot";
   const fromSimulateCheckpoint = searchParams.get("source") === "simulate_checkpoint";
   const arrivedOnDecisionTrail = requestedTab === "decisions";
@@ -181,7 +196,7 @@ function PositionDetailInner() {
     if (portfolioPulse) {
       await mutateSWR("/api/portfolio/pulse", portfolioPulse, { revalidate: false });
     }
-    return updated;
+    return portfolioPulse;
   };
 
   const syncRouteTab = (nextActiveTab: TabId, nextThesisSubTab: ThesisSubTab) => {
@@ -617,7 +632,7 @@ function PositionDetailInner() {
       return savedThesis;
     } catch (err) {
       console.error(err);
-      toast.error(getErrorMessage(err, "Failed to save reason"));
+      toast.error("Couldn’t save your reason. Please try again.");
       return null;
     }
   };
@@ -703,18 +718,13 @@ function PositionDetailInner() {
       setDecompositionEnvelope(envelope);
       if (navigate) {
         openMainTab("monitoring");
-        setNextStepNotice(
-          buildPostConfirmationNotice({
-            investorProfile: onboardingState?.investor_profile ?? null,
-            activeSignalCount: confirmedSignalCount,
-          }),
-        );
+        setNextStepNotice(buildPostConfirmationNotice(confirmedSignalCount));
       }
       await refreshCurrentThesis();
       await Promise.all([refreshConvictionLog(), refreshOpenLoops()]);
       return envelope;
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Failed to save signal setup"));
+    } catch {
+      toast.error("Couldn’t save your checks. Please try again.");
       return null;
     } finally {
       setDecompositionSaving(false);
@@ -733,8 +743,8 @@ function PositionDetailInner() {
       await api.delete(`/api/portfolio/holdings/${holding.id}`);
       toast.success("Position removed");
       router.push("/dashboard");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Failed to remove position"));
+    } catch {
+      toast.error("Couldn’t remove the position. Please try again.");
       setDeleteConfirming(false);
     } finally {
       setDeleteLoading(false);
@@ -744,30 +754,28 @@ function PositionDetailInner() {
   const handleFlagEvent = async (eventId: string) => {
     try {
       await api.post(`/api/monitoring/events/${eventId}/review`, { action: "not_relevant" });
-      await Promise.all([
-        refreshEvents(),
-        refreshConvictionLog(),
-        refreshOpenLoops(),
-        holding ? refreshPulse(holding.id) : Promise.resolve(),
-      ]);
     } catch (error) {
-      console.error(error);
-      toast.error("Failed to flag the event");
-      throw error;
+      toast.error(error instanceof Error && error.message === "This evidence was already reviewed."
+        ? "This evidence was already reviewed." : "Couldn’t remove this update. Please try again.");
     }
+    await Promise.allSettled([
+      refreshEvents(), refreshConvictionLog(), refreshOpenLoops(), refreshCurrentThesis(),
+      holding ? refreshPulse(holding.id) : Promise.resolve(),
+    ]);
   };
 
   const handleCheckInComplete = async (
     result: SubmitClaimReviewsResponse,
     thesisAction: "keep_lowered" | "rewrite" | "invalidate" | null,
   ) => {
-    const [refreshedPulse] = await Promise.all([
-      holding ? refreshPulse(holding.id) : Promise.resolve(),
+    const [portfolioPulse] = await Promise.all([
+      holding ? refreshPulse(holding.id) : null,
       refreshEvents(),
       refreshConvictionLog(),
       refreshCurrentThesis(),
       refreshOpenLoops(),
     ]);
+    const refreshedPulse = portfolioPulse?.pulses.find(row => row.holding_id === holding?.id);
     const resolved = refreshedPulse ? refreshedPulse.unresolved_event_count === 0 : null;
     if (thesisAction === "invalidate") {
       openThesisSubTab("thesis");
@@ -776,12 +784,15 @@ function PositionDetailInner() {
       openThesisSubTab("thesis");
       beginEditing();
     } else {
-      setNextStepNotice(null);
+      const next = holding && convictionLog?.review_count === 0 && result.thesis_status === "active"
+        ? afterFirstReview(holdings, portfolioPulse, holding.id) : null;
+      setNextStepNotice(next ? { eyebrow: "Next step", ...next } : null);
     }
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(
+    try {
+      window.sessionStorage.setItem(
         "dashboard_recent_review",
         JSON.stringify({
+          holding_id: holding?.id,
           ticker: holding?.ticker,
           action: thesisAction ?? "check_in",
           assumption_label: null,
@@ -790,7 +801,7 @@ function PositionDetailInner() {
           saved_at: new Date().toISOString(),
         }),
       );
-    }
+    } catch { /* A blocked tab store must not turn a saved review into a failed one. */ }
   };
 
   const handleAddManualNote = async (content: string) => {
@@ -1209,6 +1220,8 @@ function PositionDetailInner() {
                 Dismiss
               </button>
             </div>
+            {nextStepNotice.href && <Link className="inline-flex min-h-10 items-center text-sm font-medium text-primary underline underline-offset-4"
+              href={nextStepNotice.href}>{nextStepNotice.ctaLabel}</Link>}
             {nextStepNotice.ctaLabel && nextStepNotice.action && (
               <button
                 onClick={handleNextStepAction}
@@ -1560,11 +1573,11 @@ function PositionDetailInner() {
                                 )}
                                 <div className="py-6 text-center space-y-3">
                                   <p className="type-title text-xl text-foreground/50">
-                                    {monitoringPreviewItems.length > 0 ? "Checks are not live yet." : "No live checks yet."}
+                                    No checks selected yet.
                                   </p>
                                   <p className="font-sans text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
                                     {monitoringPreviewItems.length > 0
-                                      ? "Turn these rules into live checks."
+                                      ? "Choose which rules to check."
                                       : `Set up checks from your ${thesisLabel}.`}
                                   </p>
                                   <button onClick={handleGenerateDecomposition} className="ui-label rounded-md border border-primary/40 text-primary px-5 py-2.5 hover:border-primary transition-colors">
@@ -1577,6 +1590,10 @@ function PositionDetailInner() {
                           <ThesisDecompositionReview
                             key={`${decompositionEnvelope?.decomposition?.id ?? "empty"}:${decompositionEnvelope?.status ?? "none"}`}
                             envelope={decompositionEnvelope}
+                            pass={latestPass}
+                            events={events}
+                            coverageLoading={loadingCoverage || Boolean(firstCheckThesisId && !currentFirstCheck)}
+                            coverageFailed={Boolean(coverageError || currentFirstCheck?.stoppedWaiting)}
                             loading={decompositionLoading}
                             saving={decompositionSaving}
                             onGenerate={handleGenerateDecomposition}
@@ -1597,12 +1614,12 @@ function PositionDetailInner() {
                               </div>
                               <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
                                 <p className="font-sans text-sm leading-relaxed text-foreground/80">
-                                  Broad or speculative signals should earn their place before they go live.
+                                  Selecting a check tells us what matters to you. It doesn’t guarantee a data source.
                                 </p>
                               </div>
                               <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
                                 <p className="font-sans text-sm leading-relaxed text-foreground/80">
-                                  Take your time here. These are the checks the rest of PenKeep will trust.
+                                  For prices and rates, look for the value and date of the last reading.
                                 </p>
                               </div>
                             </div>
@@ -1740,7 +1757,8 @@ function PositionDetailInner() {
                 previewItems={monitoringPreviewItems}
                 pass={currentFirstCheck?.pass ?? null}
                 stoppedWaiting={currentFirstCheck?.stoppedWaiting ?? false}
-                finding={pickFirstEvidence(events, activeThesis.id)}
+                finding={currentFirstCheck?.pass && !currentFirstCheck.pass.payload.error
+                  ? pickFirstEvidence(events, activeThesis.id, currentFirstCheck.pass) : null}
                 audit={currentHistoricalAudit}
                 checksConfirmed={decompositionEnvelope?.status === "confirmed" || decompositionEnvelope?.status === "partially_confirmed"}
                 preparingChecks={decompositionLoading}
@@ -1768,6 +1786,7 @@ function PositionDetailInner() {
                   }}
                   investorProfile={onboardingState?.investor_profile ?? null}
                   pulse={pulse}
+                  pass={latestPass}
                   pendingDecisionCount={pendingDecisionCount}
                   activeSignalCount={activeSignalCount}
                   hasSignals={hasSignals}

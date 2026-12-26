@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { formatDate } from "@/lib/utils";
+import { isDirectSignal } from "@/lib/first-evidence-check";
 import { classifyCaseQuality } from "@/lib/decision-state";
 import { describeWatchHint } from "@/lib/watch-hints";
 import { aiAssistWeakMessaging } from "@/lib/ai-assisted-thesis";
@@ -118,7 +119,9 @@ function getActiveSignals(decomposition: ThesisDecomposition | null | undefined)
           rationale: s.rationale,
           entityName: entity.entity_name,
           entityTicker: entity.entity_ticker,
-          checkLogic: describeSignalCheckLogic(s.signal_type, s.signal_config_json),
+          checkLogic: isDirectSignal(s.signal_type, entity.entity_type)
+            ? "See Checks for the latest reading and its date."
+            : describeSignalCheckLogic(s.signal_type, s.signal_config_json),
         })),
     ),
   );
@@ -203,7 +206,6 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
         invalidate: "Invalidate thesis",
         stillTrue: "Still true if",
         breaks: "Breaks if",
-        activeSignals: "Active signals",
         watching: "Watching for",
         qualityRead: qualityReadLabel,
         qualitySummary:
@@ -223,7 +225,6 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
           invalidate: "Invalidate reason",
           stillTrue: "Still true if",
           breaks: "Breaks if",
-          activeSignals: "Active signals",
           watching: "Watching for",
           qualityRead: qualityReadLabel,
           qualitySummary:
@@ -242,7 +243,6 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
           invalidate: "Invalidate",
           stillTrue: "Still true if",
           breaks: "Breaks if",
-          activeSignals: "Active signals",
           watching: "Watching for",
           qualityRead: qualityReadLabel,
           qualitySummary:
@@ -444,10 +444,10 @@ export function ThesisCard({ thesis, decomposition, investorProfile, monitoringG
               <div className="min-w-0 py-2">
                 <div className="flex min-w-0 items-start gap-1.5">
                   <p className="min-w-0 ui-label text-muted-foreground">
-                    Monitoring checks
+                    Selected checks
                   </p>
-                  <InfoTip label="Monitoring checks">
-                    {`The number of active evidence checks tied to this ${subject}. A check is not a buy or sell instruction.`}
+                  <InfoTip label="Selected checks">
+                    {`The number of checks you chose for this ${subject}. See Checks for the latest results and any missing data.`}
                   </InfoTip>
                 </div>
                 <p className="mt-2 type-figure text-lg text-foreground">

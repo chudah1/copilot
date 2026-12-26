@@ -21,6 +21,7 @@ export interface NextStepNotice {
   body: string;
   ctaLabel?: string;
   action?: NextStepAction;
+  href?: string;
 }
 
 export function cleanTicker(ticker: string) {
@@ -146,7 +147,7 @@ export function positionCopy(investorProfile: "thesis_driven" | "hearsay_driven"
       noReasonTitle: "No thesis yet.",
       noReasonBody: "Write the core thesis, what must stay true, and what would break it.",
       noReasonCta: "Write your thesis",
-      monitoringEmptyTitle: "No live checks yet.",
+      monitoringEmptyTitle: "No checks selected yet.",
       monitoringEmptyBody: "Write the thesis first. Monitoring needs something specific to test.",
       monitoringEmptyCta: "Write thesis →",
       afterEarningsCta: "After earnings?",
@@ -160,7 +161,7 @@ export function positionCopy(investorProfile: "thesis_driven" | "hearsay_driven"
       noReasonTitle: "No reason yet.",
       noReasonBody: "Start with the idea behind the position, then make it concrete: what must stay true and what would break it.",
       noReasonCta: "Write your reason",
-      monitoringEmptyTitle: "No live checks yet.",
+      monitoringEmptyTitle: "No checks selected yet.",
       monitoringEmptyBody: "Write the reason first. Without it, monitoring cannot tell what deserves attention.",
       monitoringEmptyCta: "Write reason →",
       afterEarningsCta: "After earnings?",
@@ -173,7 +174,7 @@ export function positionCopy(investorProfile: "thesis_driven" | "hearsay_driven"
     noReasonTitle: "No reason yet.",
     noReasonBody: "Start with why this position exists, what must stay true, and what would change your mind.",
     noReasonCta: "Write your reason",
-    monitoringEmptyTitle: "No live checks yet.",
+    monitoringEmptyTitle: "No checks selected yet.",
     monitoringEmptyBody: "Write the reason first. Monitoring needs something written to test.",
     monitoringEmptyCta: "Write reason →",
     afterEarningsCta: "After earnings?",
@@ -450,28 +451,13 @@ export function buildPostDecompositionNotice(
   };
 }
 
-export function buildPostConfirmationNotice(args: {
-  investorProfile: "thesis_driven" | "hearsay_driven" | null;
-  activeSignalCount: number;
-}): NextStepNotice {
-  const { investorProfile, activeSignalCount } = args;
-  const signalText =
-    activeSignalCount > 0
-      ? `${activeSignalCount} check${activeSignalCount === 1 ? "" : "s"}`
-      : "a set of checks";
-
+export function buildPostConfirmationNotice(activeSignalCount: number): NextStepNotice {
   return {
-    eyebrow: "Monitoring setup confirmed",
-    title:
-      investorProfile === "hearsay_driven"
-        ? "Alerts now only fire when something tests your reason."
-        : "Alerts now only fire when something tests your thesis.",
-    body:
-      investorProfile === "hearsay_driven"
-        ? `It is now checking ${signalText}, and it will only pull you back when a real change tests the reason you wrote down.`
-        : `It is now checking ${signalText}, and it will only pull you back when a real change tests the thesis you wrote down.`,
-    ctaLabel: "See active checks →",
-    action: "monitoring",
+    eyebrow: "Setup saved",
+    title: `${activeSignalCount} check${activeSignalCount === 1 ? "" : "s"} selected.`,
+    body: "The next evidence check will use your selection. Use Check now under More to run it sooner.",
+    ctaLabel: "View checks →",
+    action: "confirm_signals",
   };
 }
 

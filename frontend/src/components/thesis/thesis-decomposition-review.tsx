@@ -3,9 +3,14 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { InfoTip } from "@/components/ui/info-tip";
+import { directReading, evidenceSourceUrl, firstEvidenceCheckStatus, isDirectSignal, type EvidenceCheckPass } from "@/lib/first-evidence-check";
+import { signalCheck } from "@/lib/check-receipt";
+import { cleanRichText } from "@/lib/text";
+import { CheckReceipt } from "./check-receipt";
 import { formatDate } from "@/lib/utils";
 import type {
   ConfirmDecompositionRequest,
+  MonitoringEvent,
   ThesisDecompositionClaim,
   ThesisDecompositionEntity,
   ThesisDecompositionEnvelope,
@@ -13,6 +18,10 @@ import type {
 
 interface Props {
   envelope: ThesisDecompositionEnvelope | null;
+  pass: EvidenceCheckPass | null;
+  events: MonitoringEvent[];
+  coverageLoading: boolean;
+  coverageFailed: boolean;
   loading: boolean;
   saving: boolean;
   onGenerate: () => Promise<void>;
@@ -24,18 +33,6 @@ const CLAIM_TYPE_LABELS: Record<string, string> = {
   what_would_change_my_mind: "Exit trigger",
   why_own_it: "Bull case",
   thesis: "Core belief",
-};
-
-const MONITORABILITY_DOT: Record<string, string> = {
-  high: "bg-emerald-500",
-  medium: "bg-amber-400",
-  low: "bg-red-500",
-};
-
-const MONITORABILITY_TEXT: Record<string, string> = {
-  high: "text-emerald-700",
-  medium: "text-amber-700",
-  low: "text-red-600",
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -94,7 +91,7 @@ function buildConfirmationPayload(
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function ThesisDecompositionReview({ envelope, loading, saving, onGenerate, onConfirm }: Props) {
+export function ThesisDecompositionReview({ envelope, pass, events, coverageLoading, coverageFailed, loading, saving, onGenerate, onConfirm }: Props) {
   const [selectedSignalIds, setSelectedSignalIds] = useState<Set<string>>(() => collectInitialSelections(envelope));
 
   const decomposition = envelope?.decomposition ?? null;
@@ -193,10 +190,10 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
   const allSignals = decomposition.claims.flatMap((c) => c.entities.flatMap((e) => e.signals));
   const totalSignals = allSignals.length;
   const activeCount = allSignals.filter((s) => selectedSignalIds.has(s.id)).length;
-  const mon = decomposition.monitorability ?? "";
-  const confPct = decomposition.decomposition_confidence != null
-    ? Math.round(decomposition.decomposition_confidence * 100)
-    : null;
+  const sourceStatus = firstEvidenceCheckStatus(pass, coverageFailed);
+  const lastCheck = coverageLoading ? "Loading…" : coverageFailed ? "Couldn’t load results"
+    : !pass?.finished_at ? "No results yet"
+    : `${formatDate(pass.finished_at)} · ${sourceStatus === "complete" ? "Complete" : sourceStatus === "partial" ? "Partial" : "Unavailable"}`;
   const needsExplicitConfirmation =
     envelope.status === "draft" || envelope.status === "partially_confirmed";
   const showPrimaryConfirm = dirty || needsExplicitConfirmation;
@@ -220,11 +217,11 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                 Signal setup
               </p>
               <InfoTip label="Signal setup">
-                PenKeep turns the case into measurable checks. Keep only the signals that genuinely represent what you meant.
+                Select the changes that matter to your reason. A selected check may not have a direct data source.
               </InfoTip>
             </div>
             <p className="font-sans text-sm leading-relaxed text-foreground/80">
-              Keep what matches the case.
+              Choose what would change your mind.
             </p>
           </div>
           <span className={`shrink-0 ui-label ${
@@ -236,54 +233,17 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
           </span>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <div className="border border-border/60 bg-background/70 p-3">
-            <div className="flex items-center gap-1.5">
-              <p className="ui-label text-muted-foreground">
-                Live
-              </p>
-              <InfoTip label="Live signals">
-                The checks currently selected for monitoring out of all the signals PenKeep suggested.
-              </InfoTip>
-            </div>
-            <p className="mt-2 type-figure text-lg leading-none text-foreground">
-              {activeCount}/{totalSignals}
-            </p>
+        <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-3 border-t border-border/60 pt-4">
+          <div>
+            <dt className="ui-label text-muted-foreground">Selected</dt>
+            <dd className="mt-1 text-sm font-medium tabular-nums">{activeCount} of {totalSignals}</dd>
           </div>
-          {mon && (
-            <div className="border border-border/60 bg-background/70 p-3">
-              <div className="flex items-center gap-1.5">
-                <p className="ui-label text-muted-foreground">
-                  Watchability
-                </p>
-                <InfoTip label="Watchability">
-                  How readily the case can be tested with public data. A low read usually means the conditions need to be more specific.
-                </InfoTip>
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                <span className={`h-1.5 w-1.5 rounded-full ${MONITORABILITY_DOT[mon] ?? "bg-border"}`} />
-                <p className={`font-sans font-medium text-base leading-none ${MONITORABILITY_TEXT[mon] ?? "text-muted-foreground"}`}>
-                  {mon}
-                </p>
-              </div>
-            </div>
-          )}
-          {confPct != null && (
-            <div className="border border-border/60 bg-background/70 p-3">
-              <div className="flex items-center gap-1.5">
-                <p className="ui-label text-muted-foreground">
-                  Confidence
-                </p>
-                <InfoTip label="Signal setup confidence">
-                  How confident PenKeep is that it understood and translated the case correctly. It is not confidence in the stock.
-                </InfoTip>
-              </div>
-              <p className="mt-2 type-figure text-lg leading-none text-foreground">
-                {confPct}%
-              </p>
-            </div>
-          )}
-        </div>
+          <div>
+            <dt className="ui-label text-muted-foreground">Last evidence check</dt>
+            <dd className="mt-1 text-sm font-medium">{lastCheck}</dd>
+          </div>
+        </dl>
+        {!coverageFailed && !coverageLoading && <CheckReceipt pass={pass} />}
 
         {!dirty && envelope.status === "draft" && activeCount > 0 && (
           <p className="mt-4 inline-block border border-primary/20 px-2 py-1 ui-label text-primary/80">
@@ -316,7 +276,7 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                     </span>
                   )}
                   <span className="text-xs text-muted-foreground/80 tabular-nums">
-                    {claimActiveSignals} active
+                    {claimActiveSignals} selected
                   </span>
                 </div>
                 <blockquote className="product-panel border border-border/60 bg-background/72 px-4 py-3">
@@ -359,9 +319,15 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                       <div className="space-y-1">
                         {entity.signals.map((signal) => {
                           const selected = selectedSignalIds.has(signal.id);
+                          const direct = isDirectSignal(signal.signal_type, entity.entity_type);
+                          const check = selected && !coverageLoading && !coverageFailed
+                            ? signalCheck(pass, signal.id, events) : null;
+                          const event = check?.event;
+                          const url = evidenceSourceUrl(event?.source_url ?? null);
                           return (
+                            <div key={signal.id}>
                             <button
-                              key={signal.id}
+                              aria-pressed={selected}
                               onClick={() => toggleSignal(signal.id)}
                               className={`product-panel w-full flex items-start gap-3 px-4 py-3 text-left transition-all duration-150 border ${
                                 selected
@@ -392,19 +358,26 @@ export function ThesisDecompositionReview({ envelope, loading, saving, onGenerat
                                       review first
                                     </span>
                                   )}
-                                  {signal.confidence != null && (
-                                    <span className="font-mono text-[7px] text-muted-foreground/80 tabular-nums">
-                                      {Math.round(signal.confidence * 100)}%
-                                    </span>
-                                  )}
                                 </div>
                                 {signal.rationale && (
                                   <p className="font-sans text-xs text-foreground/70 leading-relaxed">
                                     {signal.rationale}
                                   </p>
                                 )}
+                                {check && (
+                                  <p className="font-sans text-xs font-medium leading-relaxed tabular-nums text-foreground/80">
+                                    {direct ? directReading(pass, signal.id) : check.label}
+                                    {!direct && check.date && <> · {formatDate(check.date)}</>}
+                                  </p>
+                                )}
                               </div>
                             </button>
+                            {event && <details className="mx-4 my-2 text-xs leading-relaxed text-muted-foreground">
+                              <summary className="cursor-pointer text-primary">{direct ? check?.label : "Why"} · {event.title}</summary>
+                              <p className="mt-1">{cleanRichText(event.ai_analysis || event.evidence_summary || event.summary)}</p>
+                              {url && <a className="text-primary underline underline-offset-4" href={url} target="_blank" rel="noopener noreferrer">Read source ↗</a>}
+                            </details>}
+                            </div>
                           );
                         })}
                       </div>

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.services.activation import after_save
+from app.services.activation import after_save, decision_saved
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
@@ -41,7 +41,9 @@ from app.schemas.thesis import (
     UpdateThesisRequest,
 )
 from app.services.ai_thesis import assist_thesis, generate_counter_thesis, generate_initial_draft
+from app.services.onboarding import lock_for_reason_creation, mark_reason_written
 from app.services.conviction_log import (
+    EVIDENCE_REVIEWED,
     POST_EARNINGS_REVIEW,
     REASON_CREATED,
     REASON_INVALIDATED,
@@ -105,6 +107,7 @@ async def _load_user_thesis(
     thesis_id: uuid.UUID,
     user_id: uuid.UUID,
     include_holding: bool = False,
+    lock: bool = False,
 ) -> Thesis | None:
     query = select(Thesis).where(
         Thesis.id == thesis_id,
@@ -112,6 +115,8 @@ async def _load_user_thesis(
     )
     if include_holding:
         query = query.options(selectinload(Thesis.holding))
+    if lock:
+        query = query.with_for_update()
     result = await db.execute(query)
     return result.scalar_one_or_none()
 
@@ -124,29 +129,21 @@ async def create_thesis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(Holding).where(
-            Holding.id == body.holding_id,
-            Holding.user_id == current_user.id,
-        )
-    )
-    holding = result.scalar_one_or_none()
-    if holding is None:
+    if await lock_for_reason_creation(db, current_user.id, body.holding_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found")
 
-    existing_result = await db.execute(
-        select(Thesis).where(
-            Thesis.holding_id == holding.id,
+    existing = await db.scalar(
+        select(Thesis.id).where(
+            Thesis.holding_id == body.holding_id,
             Thesis.user_id == current_user.id,
             Thesis.status.in_(["draft", "active", "needs_review"]),
-        )
+        ).limit(1)
     )
-    existing = existing_result.scalar_one_or_none()
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A current thesis already exists for this holding")
 
     thesis = Thesis(
-        holding_id=holding.id,
+        holding_id=body.holding_id,
         user_id=current_user.id,
         status=body.status,
         thesis_kind=body.thesis_kind,
@@ -164,13 +161,12 @@ async def create_thesis(
     append_log_entry(
         db,
         thesis_id=thesis.id,
-        holding_id=holding.id,
+        holding_id=body.holding_id,
         user_id=current_user.id,
         entry_type=REASON_CREATED,
         content=thesis.why_own_it,
         metadata={"confidence": thesis.confidence, "source": thesis.source},
     )
-    from app.services.onboarding import mark_reason_written
     await mark_reason_written(db, current_user.id)
     await db.commit()
     if thesis.status == "active" and thesis.why_own_it.strip():
@@ -181,7 +177,7 @@ async def create_thesis(
     # reason, instead of a dashboard that claims "all calm" before checking.
     if thesis.status in ("active", "draft", "needs_review"):
         from app.services.check_now import run_first_pulse
-        background_tasks.add_task(run_first_pulse, current_user.id, holding.id)
+        background_tasks.add_task(run_first_pulse, current_user.id, body.holding_id)
 
     return thesis
 
@@ -440,6 +436,7 @@ async def update_thesis(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
 
     was_draft = thesis.status == "draft"
+    was_pending = thesis.status == "needs_review"
     changed_fields: dict[str, str] = {}
     reason_text_changed = False
     case_text_changed = False
@@ -516,6 +513,8 @@ async def update_thesis(
     await db.commit()
     if was_draft and thesis.status == "active" and thesis.why_own_it.strip():
         after_save(request, background_tasks, db, "reason_saved")
+    elif was_pending and thesis.status == "active" and thesis.why_own_it.strip():
+        decision_saved(request, background_tasks, db, closed=True)
     await db.refresh(thesis)
     if session_factory is not None:
         background_tasks.add_task(
@@ -528,21 +527,28 @@ async def update_thesis(
 
 @router.post("/{thesis_id}/invalidate", response_model=ThesisResponse)
 async def invalidate_thesis(
+    request: Request,
+    background_tasks: BackgroundTasks,
     thesis_id: uuid.UUID,
     body: InvalidateThesisRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id)
+    from app.services.decision_snapshots import capture_check_in_decision
+
+    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id, include_holding=True, lock=True)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
+    if thesis.status == "invalidated":
+        return thesis
 
+    previous_status = thesis.status
     thesis.status = "invalidated"
     thesis.invalidated_at = datetime.now(timezone.utc)
     thesis.invalidation_reason = body.reason
     thesis.updated_at = thesis.invalidated_at
 
-    append_log_entry(
+    entry = append_log_entry(
         db,
         thesis_id=thesis.id,
         holding_id=thesis.holding_id,
@@ -550,27 +556,52 @@ async def invalidate_thesis(
         entry_type=REASON_INVALIDATED,
         content=body.reason or "Thesis invalidated",
     )
+    if previous_status in {"active", "needs_review"}:
+        snapshot = await capture_check_in_decision(
+            db, thesis=thesis, holding=thesis.holding, now=thesis.updated_at,
+            bet_text=thesis.why_own_it, exited=True, thesis_action="invalidate", notes=body.reason,
+        )
+        entry.metadata_json = {"action": "invalidated", "snapshot_id": str(snapshot.id) if snapshot else None}
 
     await db.commit()
+    if previous_status in {"active", "needs_review"}:
+        decision_saved(request, background_tasks, db, closed=previous_status == "needs_review")
     await db.refresh(thesis)
     return thesis
 
 
 @router.post("/{thesis_id}/reaffirm", response_model=ThesisResponse)
 async def reaffirm_thesis(
+    request: Request,
+    background_tasks: BackgroundTasks,
     thesis_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id)
+    from app.services.decision_snapshots import capture_check_in_decision
+
+    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id, include_holding=True, lock=True)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
     if thesis.status == "invalidated":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalidated theses cannot be reaffirmed")
 
+    previous_status = thesis.status
     thesis.status = "active"
     thesis.updated_at = datetime.now(timezone.utc)
+    if previous_status in {"active", "needs_review"}:
+        snapshot = await capture_check_in_decision(
+            db, thesis=thesis, holding=thesis.holding, now=thesis.updated_at,
+            bet_text=thesis.why_own_it, exited=False, thesis_action="reaffirm",
+        )
+        append_log_entry(
+            db, thesis_id=thesis.id, holding_id=thesis.holding_id, user_id=current_user.id,
+            entry_type=EVIDENCE_REVIEWED, content="Reaffirmed the written case.",
+            metadata={"action": "reaffirmed", "snapshot_id": str(snapshot.id) if snapshot else None},
+        )
     await db.commit()
+    if previous_status in {"active", "needs_review"}:
+        decision_saved(request, background_tasks, db, closed=previous_status == "needs_review")
     await db.refresh(thesis)
     return thesis
 
@@ -789,12 +820,16 @@ async def thesis_check_in(
 ):
     from app.schemas.claim_review import ClaimCheckInStateResponse, ClaimEvidenceItem
     from app.services.claim_review import compute_check_in
+    from app.services.decision_mirror import get_prior_claim_decisions
 
     thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
 
     states = await compute_check_in(db, thesis)
+    prior = await get_prior_claim_decisions(
+        db, thesis, {state.claim_id for state in states if state.needs_review and state.claim_id}
+    )
     claims = [
         ClaimCheckInStateResponse(
             claim_id=state.claim_id,
@@ -802,6 +837,7 @@ async def thesis_check_in(
             case_section=state.case_section,
             status=state.status,
             last_reviewed_at=state.last_reviewed_at,
+            prior_decision=prior.get(state.claim_id),
             needs_review=state.needs_review,
             needs_review_reason=state.needs_review_reason,
             supports=[ClaimEvidenceItem.model_validate(e) for e in state.supports_events],
@@ -812,6 +848,7 @@ async def thesis_check_in(
     ]
     return ThesisCheckInResponse(
         thesis_id=thesis.id,
+        thesis_confidence=thesis.confidence,
         claims=claims,
         needs_review_count=sum(1 for c in claims if c.needs_review),
     )
@@ -819,6 +856,8 @@ async def thesis_check_in(
 
 @router.post("/{thesis_id}/claim-reviews", response_model=SubmitClaimReviewsResponse)
 async def submit_thesis_claim_reviews(
+    request: Request,
+    background_tasks: BackgroundTasks,
     thesis_id: uuid.UUID,
     body: SubmitClaimReviewsRequest,
     current_user: User = Depends(get_current_user),
@@ -826,12 +865,13 @@ async def submit_thesis_claim_reviews(
 ):
     from app.services.claim_review import submit_claim_reviews
 
-    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id)
+    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id, lock=True)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
     holding_result = await db.execute(select(Holding).where(Holding.id == thesis.holding_id))
     holding = holding_result.scalar_one()
 
+    was_pending = thesis.status == "needs_review"
     try:
         session_id = await submit_claim_reviews(
             db,
@@ -846,6 +886,11 @@ async def submit_thesis_claim_reviews(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     await db.commit()
+    # The check-in validates supplied IDs against outstanding evidence. Legacy
+    # decisions with no IDs don't prove the investor reviewed an alert.
+    reviewed = any(item.evidence_ids for item in body.decisions)
+    closed = (was_pending or reviewed) and thesis.status in {"active", "invalidated"}
+    decision_saved(request, background_tasks, db, reviewed=reviewed, closed=closed)
     await db.refresh(thesis)
     return SubmitClaimReviewsResponse(
         session_id=session_id,

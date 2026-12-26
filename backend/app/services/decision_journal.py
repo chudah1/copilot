@@ -43,8 +43,11 @@ def _scope(snap, answers):
     # Some events are attached only to a signal. Follow the same parent
     # relationship as the check-in, preferring an explicit event claim.
     claim = func.coalesce(MonitoringEvent.claim_id, ThesisEntity.claim_id)
-    if snap.decision_source == "quarterly_review":
-        return True  # the quarterly question applies to the entire written case
+    if snap.decision_source == "quarterly_review" or (
+        snap.decision_source == "thesis_check_in" and not answers
+        and (snap.condition_snapshot or {}).get("thesis_action") in ("reaffirm", "invalidate")
+    ):
+        return True  # a quarterly or manual review applies to the entire case
     if snap.decision_source == "thesis_check_in":
         ids = [a["claim_id"] for a in answers if a["claim_id"]]
         general = any(a["claim_id"] is None for a in answers)

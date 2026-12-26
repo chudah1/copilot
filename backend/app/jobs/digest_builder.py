@@ -2,6 +2,8 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from html import escape
+from textwrap import shorten
+from urllib.parse import quote
 
 from sqlalchemy import select
 
@@ -10,6 +12,7 @@ from app.models.digest import Digest
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
+from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
 from app.models.research_follow import ResearchFollow
 from app.services.user_preferences import get_user_prefs
@@ -53,15 +56,6 @@ _DZ = {
 _SERIF = "Georgia, 'Times New Roman', serif"
 _SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 _MONO = "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
-
-# Verdict → (text colour, soft background, label)
-_VERDICT_STYLE = {
-    "threatens": ("#C1492A", "#F0E3DC", "Threatens this reason"),
-    "supports": ("#3D6B41", "#E3EDE4", "Supports this reason"),
-    "review": ("#9C6A1E", "#F0E8D8", "Worth reviewing"),
-    "neutral": ("#6B6258", "#EDE5DB", "Neutral"),
-}
-
 
 def _section_label(text: str) -> str:
     """A small uppercase mono section header — the editorial label used throughout."""
@@ -147,11 +141,11 @@ def _digest_headline(
     if evidence_count > 0:
         return f"Evidence came in on {evidence_count} of your reasons — nothing needs a decision."
     if stale_count > 0:
-        return f"{stale_count} thesis{'es' if stale_count != 1 else ''} went stale this week."
+        return "1 reason is over 90 days old." if stale_count == 1 else f"{stale_count} reasons are over 90 days old."
     if missing_count > 0:
-        return f"{missing_count} holding{'s' if missing_count != 1 else ''} still lack a thesis."
+        return "1 holding has no written reason." if missing_count == 1 else f"{missing_count} holdings have no written reason."
     if stable_count > 0:
-        return f"{stable_count} of your reasons held up this week."
+        return "Your reason held up this week." if stable_count == 1 else f"{stable_count} of your reasons held up this week."
     return "Quiet week — nothing touched what you're watching."
 
 
@@ -184,8 +178,7 @@ def _digest_subject(
     if oldest_stale_name and oldest_stale_days and oldest_stale_days >= 90:
         return f"You haven't revisited your {oldest_stale_name} thesis in {oldest_stale_days} days"
     if missing_count > 0:
-        noun = "holding" if missing_count == 1 else "holdings"
-        return f"{missing_count} of your {noun} still {'has' if missing_count == 1 else 'have'} no reason attached"
+        return "1 holding has no written reason" if missing_count == 1 else f"{missing_count} holdings have no written reason"
     if stable_count > 0:
         return f"Your portfolio held up this week — {stable_count} reason{'s' if stable_count != 1 else ''} checked"
     return "Weekly portfolio check — nothing flagged this week"
@@ -206,6 +199,8 @@ def _digest_summary_points(
         points.append(f"{clean}: {_what_happened(first)}")
     if observations.get("coverage_note"):
         points.append(observations["coverage_note"])
+    if open_loops:
+        points.append(_open_loops_summary_point(open_loops))
     if observations.get("stale_theses"):
         points.append(f"Stale theses: {', '.join(observations['stale_theses'][:3])}")
     if observations.get("missing_theses"):
@@ -216,8 +211,6 @@ def _digest_summary_points(
     if stable and not points:
         prefix = "Stable theses" if investor_profile == "thesis_driven" else "Stable reasons"
         points.append(f"{prefix}: {', '.join(item['ticker'] for item in stable[:3])}")
-    if open_loops and len(points) < 3:
-        points.append(_open_loops_summary_point(open_loops, investor_profile=investor_profile))
     if next_earnings and len(points) < 3:
         days = next_earnings["days_until"]
         if days == 0:
@@ -248,23 +241,10 @@ def _event_rank(event: dict) -> tuple[int, int]:
     )
 
 
-def _open_loops_summary_point(
-    open_loops: list[dict],
-    *,
-    investor_profile: InvestorProfile = None,
-) -> str:
-    if not open_loops:
-        return ""
-
-    action_noun = "thesis" if investor_profile == "thesis_driven" else "reason"
+def _open_loops_summary_point(open_loops: list[dict]) -> str:
     if len(open_loops) == 1:
-        loop = open_loops[0]
-        return f"Still open: {loop['ticker']} needs a decision on your {action_noun}."
-
-    tickers = ", ".join(loop["ticker"] for loop in open_loops[:3])
-    remainder = len(open_loops) - min(len(open_loops), 3)
-    suffix = f", +{remainder} more" if remainder > 0 else ""
-    return f"Still open: {tickers}{suffix} still need written follow-through."
+        return f"Still open: {open_loops[0]['title']}"
+    return "Still open: " + ", ".join(loop["ticker"] for loop in open_loops) + "."
 
 
 def _serialize_digest_open_loop(loop) -> dict:
@@ -288,102 +268,51 @@ def _serialize_digest_open_loop(loop) -> dict:
 def _build_action_queue(
     *,
     open_loops: list[dict],
-    events_data: list[dict],
-    holdings_with_theses: list[dict],
-    missing_theses: list[str],
-    stale_theses: list[str],
+    missing_holdings: list[dict],
     investor_profile: InvestorProfile = None,
 ) -> list[dict]:
-    """Turn the weekly read into a short, stable list of next actions."""
-    action_queue: list[dict] = []
-    covered_tickers: set[str] = set()
-    action_noun = "thesis" if investor_profile == "thesis_driven" else "reason"
-
-    for loop in open_loops[:3]:
-        ticker = loop["ticker"].replace("_US_EQ", "").replace("_EQ", "")
-        covered_tickers.add(ticker)
-        action_queue.append(
-            {
-                "action_key": f"follow_up:{loop['loop_key']}",
-                "kind": "follow_up",
-                "ticker": ticker,
-                "title": loop["title"],
-                "detail": loop["detail"],
-                "cta_label": loop["cta_label"],
-                "cta_href": loop["cta_href"],
-                "priority": loop["priority"],
-                "carried_forward": loop["age_days"] >= 7,
-            }
-        )
-
-    ranked_events = sorted(
-        [event for event in events_data if event.get("verdict") in {"threatens", "review"}],
-        key=_event_rank,
-    )
-    for event in ranked_events:
-        ticker = event["ticker"].replace("_US_EQ", "").replace("_EQ", "")
-        if ticker in covered_tickers or len(action_queue) >= 3:
+    """One next step per position. A raw event or old timestamp isn't a review."""
+    actions: list[dict] = []
+    covered: set[str] = set()
+    for loop in sorted(open_loops, key=lambda item: (item["priority"], -item["age_days"])):
+        ticker = canonical_ticker(loop["ticker"])
+        if ticker in covered:
             continue
-        covered_tickers.add(ticker)
-        created_at = event.get("created_at")
-        action_queue.append(
-            {
-                "action_key": f"evidence:{ticker}:{created_at.isoformat() if created_at else event.get('title', '')}",
-                "kind": "evidence",
-                "ticker": ticker,
-                "title": f"Review {ticker}'s latest evidence",
-                "detail": _what_happened(event),
-                "cta_label": "Review evidence →",
-                "cta_href": evidence_review_path(event["ticker"], event.get("id")),
-                "priority": 10,
-                "carried_forward": False,
-            }
-        )
+        covered.add(ticker)
+        actions.append({
+            "action_key": f"follow_up:{loop['loop_key']}",
+            "kind": "follow_up",
+            "ticker": ticker,
+            "title": loop["title"],
+            "detail": loop["detail"],
+            "cta_label": loop["cta_label"],
+            "cta_href": loop["cta_href"],
+            "priority": loop["priority"],
+            "carried_forward": loop["age_days"] >= 7,
+        })
+        if len(actions) == 3:
+            return actions
 
-    for snapshot in holdings_with_theses:
-        if len(action_queue) >= 3:
+    noun = "thesis" if investor_profile == "thesis_driven" else "reason"
+    for item in missing_holdings:
+        ticker = canonical_ticker(item["ticker"])
+        if ticker in covered:
+            continue
+        covered.add(ticker)
+        actions.append({
+            "action_key": f"write:{item['holding_id']}",
+            "kind": "write",
+            "ticker": ticker,
+            "title": f"Why do you own {ticker}?",
+            "detail": "Write down what you expect so we can check it against new evidence.",
+            "cta_label": f"Write {noun}",
+            "cta_href": f"/dashboard/positions/{quote(item['ticker'], safe='')}?setup=1",
+            "priority": 30,
+            "carried_forward": False,
+        })
+        if len(actions) == 3:
             break
-        ticker = snapshot["ticker"].replace("_US_EQ", "").replace("_EQ", "")
-        if ticker in covered_tickers or snapshot["ticker"] not in stale_theses:
-            continue
-        covered_tickers.add(ticker)
-        action_queue.append(
-            {
-                "action_key": f"refresh:{ticker}",
-                "kind": "refresh",
-                "ticker": ticker,
-                "title": f"Refresh {ticker}'s {action_noun}",
-                "detail": f"This {action_noun} is due for a refresh before you rely on it again.",
-                "cta_label": f"Refresh {action_noun} →",
-                "cta_href": f"/dashboard/positions/{snapshot['ticker']}",
-                "priority": 20,
-                "carried_forward": False,
-            }
-        )
-
-    if len(action_queue) < 3:
-        for ticker_value in missing_theses:
-            ticker = ticker_value.replace("_US_EQ", "").replace("_EQ", "")
-            if ticker in covered_tickers:
-                continue
-            covered_tickers.add(ticker)
-            action_queue.append(
-                {
-                    "action_key": f"write:{ticker}",
-                    "kind": "write",
-                    "ticker": ticker,
-                    "title": f"Write the {action_noun} for {ticker}",
-                    "detail": f"Give this position a clear {action_noun} before the next weekly read.",
-                    "cta_label": f"Write {action_noun} →",
-                    "cta_href": f"/dashboard/positions/{ticker_value}",
-                    "priority": 30,
-                    "carried_forward": False,
-                }
-            )
-            if len(action_queue) >= 3:
-                break
-
-    return action_queue[:3]
+    return actions
 
 
 def _signal_status_text(intact_count: int, weakening_count: int) -> str:
@@ -440,50 +369,6 @@ def _what_happened(event: dict) -> str:
         or evidence.get("_body_0")
         or event.get("summary", "")
     )
-
-
-def _tldr_lines(events_data: list[dict]) -> list[str]:
-    lines = []
-    for event in events_data[:3]:
-        ticker = event["ticker"].replace("_US_EQ", "").replace("_EQ", "")
-        verdict = event.get("verdict")
-        what = _what_happened(event)
-        if verdict == "threatens":
-            lines.append(f"{ticker}: {what} — worth a look against your reason.")
-        elif verdict == "supports":
-            lines.append(f"{ticker}: {what} Aligns with your reason for holding.")
-        else:
-            lines.append(f"{ticker}: {what}")
-    return lines
-
-
-def _render_evidence_html(event: dict) -> str:
-    """Render the structured evidence_summary as clean HTML for the email card."""
-    evidence_summary = event.get("evidence_summary")
-    if not evidence_summary:
-        return f"<p>{escape(event.get('summary', ''))}</p>"
-
-    parts = _parse_evidence_parts(evidence_summary)
-    html_parts = []
-
-    you_said = parts.get("Your thesis") or parts.get("You said") or parts.get("Your reason")
-    we_watched = parts.get("We were watching") or parts.get("What the app was checking") or parts.get("We watched")
-    what_happened = parts.get("What changed") or parts.get("What happened") or parts.get("_body_0")
-
-    if you_said:
-        html_parts.append(f'<div style="border-left:2px solid {_DZ["quote"]};margin:8px 0;padding:1px 0 1px 12px;color:{_DZ["muted"]};font-style:italic;">&ldquo;{escape(you_said)}&rdquo;</div>')
-    if we_watched:
-        html_parts.append(f'<p style="font-size:12px;color:{_DZ["faint"]};margin:4px 0;">Signal: {escape(we_watched)}</p>')
-    if what_happened:
-        html_parts.append(f'<p style="margin:8px 0;">{escape(what_happened)}</p>')
-    elif not html_parts:
-        # No structured parts — fall back to raw summary
-        html_parts.append(f'<p style="margin:8px 0;">{escape(event.get("summary", ""))}</p>')
-
-    if event.get("ai_analysis"):
-        html_parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0;">{escape(event["ai_analysis"])}</p>')
-
-    return "".join(html_parts)
 
 
 def _monitoring_receipt(
@@ -546,32 +431,6 @@ def _oldest_reason_nudge(theses: list[dict], *, investor_profile: InvestorProfil
     )
 
 
-def _digest_intro_line(has_events: bool, *, investor_profile: InvestorProfile = None) -> str | None:
-    if investor_profile == "thesis_driven":
-        return (
-            "This week&apos;s evidence is framed against the assumptions you wrote down."
-            if has_events
-            else "None of your monitored assumptions moved meaningfully this week."
-        )
-    if investor_profile == "hearsay_driven":
-        return (
-            "This week&apos;s evidence tests whether the original story still holds up as a real reason."
-            if has_events
-            else "Nothing this week challenged the reasons you wrote down."
-        )
-    return None
-
-
-def _event_action_label(*, is_negative: bool, investor_profile: InvestorProfile = None) -> str:
-    if not is_negative:
-        return "View position"
-    if investor_profile == "thesis_driven":
-        return "Review this thesis"
-    if investor_profile == "hearsay_driven":
-        return "Revisit this reason"
-    return "Review this reason"
-
-
 def _stable_section_title(*, investor_profile: InvestorProfile = None) -> str:
     if investor_profile == "thesis_driven":
         return "Assumptions still holding"
@@ -605,7 +464,10 @@ async def _should_skip_user_digest(db, user: User, *, now: datetime) -> bool:
 
 
 async def _load_user_holdings(db, user_id: uuid.UUID) -> list[Holding]:
-    holdings_result = await db.execute(select(Holding).where(Holding.user_id == user_id))
+    holdings_result = await db.execute(
+        select(Holding).where(Holding.user_id == user_id)
+        .order_by(Holding.current_value.desc().nulls_last(), Holding.ticker)
+    )
     return list(holdings_result.scalars().all())
 
 
@@ -625,7 +487,8 @@ async def _load_latest_theses_by_holding(db, holding_ids: list[uuid.UUID]) -> di
     thesis_by_holding: dict[str, Thesis] = {}
     for thesis in all_theses_result.scalars().all():
         thesis_by_holding.setdefault(str(thesis.holding_id), thesis)
-    return thesis_by_holding
+    # Never fall back to an older case when the current one has no reason.
+    return {key: thesis for key, thesis in thesis_by_holding.items() if (thesis.why_own_it or "").strip()}
 
 
 def _build_holding_snapshots(
@@ -694,6 +557,7 @@ async def _load_events_data(
             MonitoringEvent.thesis_id.in_(thesis_ids),
             MonitoringEvent.created_at >= period_start,
             MonitoringEvent.created_at <= period_end,
+            ~MonitoringEvent.reviews.any(),
         )
         .order_by(MonitoringEvent.created_at.desc())
     )
@@ -750,25 +614,34 @@ async def _incomplete_checks(
     thesis_by_holding: dict[str, Thesis],
     snapshots: dict[str, dict],
     *,
+    now: datetime,
     period_start: datetime,
     period_end: datetime,
 ) -> tuple[set[str], str]:
-    """A later successful live check clears an earlier gap. A lookback or SEC poll doesn't."""
+    """Only a recent, completed live check can establish a quiet week."""
+    if not thesis_by_holding:
+        return set(), "No written reasons to check."
     passes = await latest_live_passes(db, [thesis.id for thesis in thesis_by_holding.values()])
-    start, end = _normalize_datetime(period_start), _normalize_datetime(period_end)
+    now = _normalize_datetime(now)
+    start = max(_normalize_datetime(period_start), now - timedelta(hours=48))
+    end = min(_normalize_datetime(period_end), now)
     incomplete = set()
-    tickers = {"unavailable": set(), "partial": set()}
+    tickers = {"missing": set(), "unavailable": set(), "partial": set()}
     for holding_id, thesis in thesis_by_holding.items():
         latest = latest_live_pass(passes.get(thesis.id, {}))
-        if not latest or not start <= _normalize_datetime(latest.finished_at) <= end:
-            continue
-        status = coverage_status(latest.payload)
-        if status in tickers:
+        status = "missing"
+        if latest and start <= _normalize_datetime(latest.finished_at) <= end:
+            status = coverage_status(latest.payload) or "unavailable"
+        if status != "complete":
             incomplete.add(holding_id)
             tickers[status].add(canonical_ticker(snapshots[holding_id]["ticker"]))
 
     notes = []
-    for status, message in (("unavailable", "We couldn’t check"), ("partial", "Some sources were unavailable for")):
+    for status, message in (
+        ("missing", "No recent check for"),
+        ("unavailable", "We couldn’t check"),
+        ("partial", "We couldn’t finish checking"),
+    ):
         names = sorted(tickers[status])
         if names:
             more = f" and {len(names) - 3} more" if len(names) > 3 else ""
@@ -881,10 +754,14 @@ def _render_digest_html(
     # positive event styled like a threat card reads as "another thing to
     # deal with" instead of "your thesis was validated."
     held_up_events = _pick_held_up_events(events_data)
-    held_up_ids = {id(event) for event in held_up_events}
-    alert_events = [event for event in events_data if id(event) not in held_up_ids]
-    ranked_events = sorted(alert_events, key=_event_rank)[:5]
-    has_supporting_only = bool(held_up_events) and not ranked_events
+    queued_paths = {action["cta_href"] for action in action_queue or []}
+    alert_events = [
+        event for event in events_data
+        if event.get("verdict") != "supports"
+        and evidence_review_path(event["ticker"], event.get("id")) not in queued_paths
+    ]
+    ranked_events = sorted(alert_events, key=_event_rank)[:3]
+    has_supporting_only = bool(held_up_events) and not ranked_events and not review_first
     stable_holdings = observations.get("stable_holdings", [])[:3]
     coverage_note = observations.get("coverage_note")
 
@@ -895,88 +772,30 @@ def _render_digest_html(
     if filing_updates and not review_first:
         parts.append(filing_updates)
         parts.append(_section_label("Your portfolio"))
-    intro_line = (
-        "Nothing threatened what you're watching this week, but some evidence reinforced it."
-        if has_supporting_only
-        else _digest_intro_line(bool(ranked_events), investor_profile=investor_profile)
-    )
-    if intro_line and not coverage_note:
-        parts.append(f'<p style="color:{_DZ["muted"]};margin:8px 0 4px;">{intro_line}</p>')
-
     if action_queue:
-        next_action = action_queue[0]
-        carry_label = "Carried forward" if next_action.get("carried_forward") else "Next move"
-        parts.append(_section_label(carry_label))
-        parts.append(
-            f'<div style="margin:10px 0 18px;padding:14px 16px;border:1px solid {_DZ["accent"]};background:{_DZ["quote"]};">'
-            f'<p style="margin:0 0 5px;font-family:{_SERIF};font-size:17px;color:{_DZ["ink"]};">'
-            f'<strong>{escape(next_action["ticker"])}</strong> &mdash; {escape(next_action["title"])}</p>'
-            f'<p style="margin:0;color:{_DZ["muted"]};line-height:1.55;">{escape(next_action["detail"])}</p>'
-            f'<p style="margin:10px 0 0;"><a href="{escape(settings.frontend_url + next_action["cta_href"])}" '
-            f'style="color:{_DZ["accent_deep"]};text-decoration:none;font-weight:600;">{escape(next_action["cta_label"].removesuffix(" →"))} &rarr;</a></p>'
-            '</div>'
-        )
+        parts.append(_render_action_queue(action_queue))
 
     if filing_updates and review_first:
         parts.append(filing_updates)
 
     if ranked_events:
-        # TLDR section
-        tldr_lines = _tldr_lines(ranked_events)
-        if tldr_lines:
-            parts.append(_section_label("TLDR"))
-            for line in tldr_lines:
-                parts.append(f'<p style="margin:6px 0;">{escape(line)}</p>')
-            parts.append(f'<hr style="border:none;border-top:1px solid {_DZ["line"]};margin:22px 0;">')
-
-        # Per-holding event cards
+        # Unqueued items are background, not extra requests for a decision.
+        parts.append(_section_label("Other evidence" if action_queue else "Evidence this week"))
         for event in ranked_events:
-            reason_text = event.get("why_own_it") or "No reason recorded."
-            ticker = event["ticker"]
-            clean_ticker = ticker.replace("_US_EQ", "").replace("_EQ", "")
-            verdict = event.get("verdict")
-            is_negative = verdict in ("threatens", "review")
-            signal_text = event.get("signal_status_text") or ""
-
-            v_color, v_bg, v_label = _VERDICT_STYLE.get(verdict or "", ("", "", ""))
-
+            reason = event.get("why_own_it")
+            fact = _what_happened(event) or event.get("title") or "New evidence"
+            link = evidence_review_path(event["ticker"], event.get("id"))
             parts.append(
-                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-                f'style="margin:14px 0;background:{_DZ["card"]};border:1px solid {_DZ["line"]};'
-                f'border-left:3px solid {_DZ["warning"] if is_negative else _DZ["line"]};">'
-                '<tr><td style="padding:16px 18px;">'
+                f'<p style="margin:12px 0 4px;"><strong>{escape(canonical_ticker(event["ticker"]))}</strong>'
+                f' &mdash; {escape(shorten(fact, width=200, placeholder="…"))}</p>'
             )
-            parts.append(
-                f'<div style="font-family:{_SERIF};font-size:17px;color:{_DZ["ink"]};margin:0 0 12px;">'
-                f'{escape(clean_ticker)} <span style="color:{_DZ["faint"]};font-size:14px;">'
-                f'{escape(event.get("name") or clean_ticker)}</span></div>'
-            )
-            parts.append(
-                f'<div style="font-family:{_MONO};font-size:9px;letter-spacing:0.16em;'
-                f'text-transform:uppercase;color:{_DZ["faint"]};margin:0 0 4px;">Your reason</div>'
-            )
-            parts.append(
-                f'<div style="border-left:2px solid {_DZ["quote"]};padding:1px 0 1px 12px;'
-                f'color:{_DZ["muted"]};font-style:italic;margin:0 0 12px;">&ldquo;{escape(reason_text)}&rdquo;</div>'
-            )
-            parts.append(_render_evidence_html(event))
+            if reason:
+                parts.append(f'<p style="margin:4px 0;color:{_DZ["muted"]};">Your reason: '
+                             f'{escape(shorten(reason, width=160, placeholder="…"))}</p>')
             source_url = safe_source_url(event.get("source_url"))
+            parts.append(f'<a href="{escape(settings.frontend_url + link)}" style="color:{_DZ["accent"]};">View evidence</a>')
             if source_url:
-                parts.append(f'<p><a href="{escape(source_url)}" style="color:{_DZ["accent"]};">Read the source &rarr;</a></p>')
-            if signal_text:
-                parts.append(f'<p style="font-size:12px;color:{_DZ["faint"]};margin:8px 0;">Signals: {escape(signal_text)}</p>')
-            if v_label:
-                parts.append(
-                    f'<div style="margin:10px 0 2px;"><span style="display:inline-block;font-family:{_MONO};'
-                    f'font-size:10px;letter-spacing:0.08em;text-transform:uppercase;color:{v_color};'
-                    f'background:{v_bg};padding:4px 9px;">{escape(v_label)}</span></div>'
-                )
-            action_label = _event_action_label(is_negative=is_negative, investor_profile=investor_profile)
-            parts.append(
-                f'<p style="margin:13px 0 0;"><a href="{escape(settings.frontend_url + evidence_review_path(ticker, event.get("id")))}" '
-                f'style="color:{_DZ["accent"]};text-decoration:none;font-weight:600;">{escape(action_label)} &rarr;</a></p>'
-            )
-            parts.append('</td></tr></table>')
+                parts.append(f' &middot; <a href="{escape(source_url)}" style="color:{_DZ["accent"]};">Read the source</a>')
 
         if stable_holdings:
             parts.append(f'<hr style="border:none;border-top:1px solid {_DZ["line"]};margin:22px 0;">')
@@ -993,15 +812,14 @@ def _render_digest_html(
                 "Nothing challenged what you&apos;re watching this week. Some evidence reinforced it."
                 "</p>"
             )
-        elif not coverage_note:
+        elif not coverage_note and not review_first and not observations.get("missing_theses"):
             parts.append(f'<p style="color:{_DZ["muted"]};margin:14px 0;">Your holdings were quiet this week. '
                          'Nothing landed that touched what you&apos;re watching.</p>')
         if stable_holdings:
             parts.append(_section_label(_stable_section_title(investor_profile=investor_profile)))
             for stable in stable_holdings:
-                stale_suffix = " This reason is getting stale." if stable.get("stale") else ""
                 parts.append(
-                    f"<p><strong>{escape(stable['ticker'])}</strong>: {escape(stable['why_own_it'])}.{escape(stale_suffix)}</p>"
+                    f"<p><strong>{escape(stable['ticker'])}</strong>: {escape(stable['why_own_it'])}</p>"
                 )
 
         if upcoming_earnings:
@@ -1027,7 +845,7 @@ def _render_digest_html(
     # Capped hard at one per position so it stays occasional; the goal is
     # balance, not a highlight reel.
     held_up_section = _render_held_up_section(
-        held_up_events, investor_profile=investor_profile, incomplete=bool(coverage_note),
+        held_up_events, investor_profile=investor_profile, incomplete=bool(coverage_note or review_first),
     )
     if held_up_section:
         parts.append(held_up_section)
@@ -1045,13 +863,6 @@ def _render_digest_html(
     )
     if reviewed_section:
         parts.append(reviewed_section)
-
-    open_loops_section = _render_open_loops_section(
-        open_loops,
-        investor_profile=investor_profile,
-    )
-    if open_loops_section:
-        parts.append(open_loops_section)
 
     if observations.get("missing_theses"):
         parts.append(
@@ -1146,7 +957,7 @@ def _render_held_up_section(
     parts.append(_section_label("Supporting evidence" if incomplete else "Held up this week"))
     if not incomplete:
         parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{header_copy}</p>')
-    positive_border = "#3D6B41"  # same green used in _VERDICT_STYLE["supports"]
+    positive_border = "#3D6B41"
     positive_soft = "#E3EDE4"
     for event in items:
         ticker = event["ticker"].replace("_US_EQ", "").replace("_EQ", "")
@@ -1234,46 +1045,23 @@ def _render_reviewed_but_dropped_section(
     return "".join(parts)
 
 
-def _render_open_loops_section(
-    items: list[dict],
-    *,
-    investor_profile: InvestorProfile = None,
-) -> str:
-    if not items:
-        return ""
-
-    intro = (
-        "These are still waiting on a decision, rewrite, or review before the case is truly closed."
-        if investor_profile != "hearsay_driven"
-        else "These are still waiting on a clearer decision, rewrite, or review before the story is truly settled."
-    )
-    parts: list[str] = []
-    parts.append(_section_label("Still open"))
-    parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{intro}</p>')
-
-    for item in items[:3]:
-        cta_href = escape(f'{settings.frontend_url}{item["cta_href"]}')
+def _render_action_queue(actions: list[dict]) -> str:
+    parts = ['<div class="digest-email-actions">', _section_label("Still open")]
+    for index, action in enumerate(actions[:3]):
+        accent = _DZ["accent"] if index == 0 else _DZ["line"]
+        label = "Start here" if index == 0 else "Next"
+        if action["carried_forward"]:
+            label += " · Carried forward"
         parts.append(
-            f'<div style="margin:12px 0 14px;padding:12px 14px;border:1px solid {_DZ["line"]};background:{_DZ["card"]};">'
-            f'<p style="margin:0 0 4px;font-family:{_SERIF};font-size:15px;color:{_DZ["ink"]};">'
-            f'<strong>{escape(item["ticker"])}</strong> &mdash; {escape(item["title"])}'
-            f'</p>'
-            f'<p style="margin:0;color:{_DZ["muted"]};line-height:1.55;">{escape(item["detail"])}</p>'
-            f'<p style="margin:10px 0 0;"><a href="{cta_href}" '
-            f'style="color:{_DZ["accent"]};text-decoration:none;font-weight:600;">{escape(item["cta_label"])} &rarr;</a></p>'
+            f'<div style="margin:12px 0;padding:12px 14px;border-left:3px solid {accent};background:{_DZ["card"]};">'
+            f'<p style="margin:0 0 5px;font-size:12px;color:{_DZ["muted"]};">{escape(action["ticker"])} · {label}</p>'
+            f'<p style="margin:0 0 4px;color:{_DZ["ink"]};"><strong>{escape(action["title"])}</strong></p>'
+            f'<p style="margin:0;color:{_DZ["muted"]};line-height:1.55;">{escape(action["detail"])}</p>'
+            f'<p style="margin:10px 0 0;"><a href="{escape(settings.frontend_url + action["cta_href"])}" '
+            f'style="color:{_DZ["accent_deep"]};font-weight:600;">{escape(action["cta_label"])} &rarr;</a></p>'
             '</div>'
         )
-
-    remaining = len(items) - min(len(items), 3)
-    if remaining > 0:
-        noun = "loop" if remaining == 1 else "loops"
-        parts.append(
-            f'<p style="margin:6px 0;color:{_DZ["faint"]};font-size:12px;">'
-            f'+{remaining} more open {noun} waiting on the dashboard.'
-            "</p>"
-        )
-
-    return "".join(parts)
+    return "".join(parts) + "</div>"
 
 
 async def _load_signal_counts(db, thesis_ids: list[uuid.UUID]) -> dict[str, tuple[int, int]]:
@@ -1397,11 +1185,34 @@ async def build_and_persist_user_digest(
         period_end=period_end,
     )
     incomplete, coverage_note = await _incomplete_checks(
-        db, thesis_by_holding, snapshot_by_holding_id, period_start=period_start, period_end=period_end,
+        db, thesis_by_holding, snapshot_by_holding_id, now=now, period_start=period_start, period_end=period_end,
     )
+    # A prior week's review stays open until the user acts or snoozes it.
+    # Reuse the dashboard's actual review thresholds and dismissal keys.
+    from app.services.open_loops import list_open_loops
+
+    open_loops = await list_open_loops(db, user=user, now=now)
+    flagged_ids = {str(loop.holding_id) for loop in open_loops if loop.loop_type == "claim_review"}
+    reasons_flagged = len(flagged_ids)
+    serialized = [_serialize_digest_open_loop(loop) for loop in open_loops]
+    missing_holdings = [item for item in holdings_with_theses if not item.get("thesis_id")]
+    if missing_holdings:
+        # A hidden draft must not come straight back as a "write" prompt.
+        drafts = set(await db.scalars(select(OnboardingDraft.holding_id).where(
+            OnboardingDraft.user_id == user_id, OnboardingDraft.status == "ready",
+        )))
+        missing_holdings = [item for item in missing_holdings if uuid.UUID(item["holding_id"]) not in drafts]
+    action_queue = _build_action_queue(
+        open_loops=serialized, missing_holdings=missing_holdings, investor_profile=investor_profile,
+    )
+    loops_by_key = {f"follow_up:{loop['loop_key']}": loop for loop in serialized}
+    digest_open_loops = [
+        loops_by_key[action["action_key"]] for action in action_queue if action["kind"] == "follow_up"
+    ]
+
     stable_holdings = _build_stable_holdings(
         [item for item in holdings_with_theses if item["holding_id"] not in incomplete],
-        event_holding_ids=event_holding_ids,
+        event_holding_ids=event_holding_ids | flagged_ids,
         stale_tickers=set(stale_theses),
     )
 
@@ -1431,23 +1242,6 @@ async def build_and_persist_user_digest(
         e.get("holding_id") or e.get("ticker")
         for e in alert_events_data
     })
-    # "Needs review" is the claim check-in's call, computed with the same
-    # deterministic rules the app uses — the email must never claim a review
-    # the app then denies.
-    from app.services.claim_review import compute_check_in
-
-    reasons_flagged = 0
-    for holding in holdings:
-        thesis = thesis_by_holding.get(str(holding.id))
-        if thesis is None or thesis.invalidated_at is not None:
-            continue
-        try:
-            states = await compute_check_in(db, thesis)
-        except Exception:
-            logger.exception("Digest check-in computation failed for thesis %s", thesis.id)
-            continue
-        if any(state.needs_review for state in states):
-            reasons_flagged += 1
     headline = _digest_headline(
         reasons_flagged,
         len(stale_theses),
@@ -1470,7 +1264,7 @@ async def build_and_persist_user_digest(
         evidence_count=evidence_holdings,
     )
     receipt = coverage_note or _monitoring_receipt(
-        len(holdings),
+        len(thesis_by_holding),
         len(alert_events_data),
         len(stable_holdings),
         supporting_count=len(supporting_events_data),
@@ -1478,7 +1272,9 @@ async def build_and_persist_user_digest(
         investor_profile=investor_profile,
     )
     quiet_nudge = None
-    if not events_data and not coverage_note:
+    if not coverage_note and reasons_flagged and not alert_events_data:
+        receipt = "No new warnings this week. Earlier evidence still needs a decision."
+    elif not events_data and not coverage_note:
         quiet_nudge = _oldest_reason_nudge(holdings_with_theses, investor_profile=investor_profile)
     next_earnings = upcoming_earnings[0] if upcoming_earnings else None
 
@@ -1510,34 +1306,23 @@ async def build_and_persist_user_digest(
         holdings_covered={e["ticker"] for e in events_data},
     )
 
-    if update_streak and (alert_events_data or not coverage_note):
-        quiet_streak = _update_quiet_streak(user, has_events=bool(alert_events_data))
+    if update_streak and (alert_events_data or reasons_flagged or not coverage_note):
+        quiet_streak = _update_quiet_streak(user, has_events=bool(alert_events_data or reasons_flagged))
     else:
         prefs = user.preferences or {}
         quiet_streak = prefs.get("consecutive_quiet_weeks", 0)
 
     # Decision mirror — the week's reads + open conviction bets.
     from app.services.decision_mirror import get_mirror_for_digest
-    from app.services.open_loops import list_open_loops
 
     mirror = await get_mirror_for_digest(
         db, user_id, period_start=period_start, period_end=period_end, now=now
-    )
-    open_loops = await list_open_loops(db, user=user, now=now)
-    digest_open_loops = [_serialize_digest_open_loop(loop) for loop in open_loops[:3]]
-    action_queue = _build_action_queue(
-        open_loops=[_serialize_digest_open_loop(loop) for loop in open_loops],
-        events_data=events_data,
-        holdings_with_theses=holdings_with_theses,
-        missing_theses=missing_theses,
-        stale_theses=stale_theses,
-        investor_profile=investor_profile,
     )
 
     if updated and not reasons_flagged:
         headline = research_summary
         subject = research_summary
-    elif coverage_note and not reasons_flagged:
+    elif incomplete and not reasons_flagged:
         headline = coverage_note
         subject = coverage_note.removesuffix(".")
 
@@ -1578,7 +1363,7 @@ async def build_and_persist_user_digest(
             **research_content,
             "html": html_content,
             "digest_mode": (
-                "events" if alert_events_data else "filing_updates" if updated
+                "events" if alert_events_data or reasons_flagged else "filing_updates" if updated
                 else "incomplete_check" if coverage_note else "quiet_week"
             ),
             "subject_line": subject,
@@ -1631,6 +1416,21 @@ async def _deliver_digest(db, user, digest, *, send_email):
     headline = digest.content["headline"]
 
     if html_content and send_email:
+        if digest.content.get("action_queue") and any(
+            loop["loop_type"] == "claim_review" for loop in digest.content["open_loops"]
+        ):
+            # Keep a decision email short. The saved digest still contains
+            # the full report, including the evidence and filing details.
+            report = f"{settings.frontend_url.rstrip('/')}/digests/{digest.id}"
+            filing_count = digest.content["following_updated_count"]
+            filing_note = f" · {filing_count} filing update{'s' if filing_count != 1 else ''}" if filing_count else ""
+            html_content = (
+                f'<h2>{escape(headline)}</h2>'
+                + _render_action_queue(digest.content["action_queue"])
+                + f'<p>{escape(digest.content["monitoring_receipt"])}</p>'
+                + f'<a href="{escape(report)}" style="color:{_DZ["accent_deep"]};">'
+                + f'Open the full weekly report{filing_note} &rarr;</a>'
+            )
         # A graceful failure returns False and we persist a "failed" digest below.
         # A raised exception means we can't trust this user's half-built state, so we
         # let it propagate to the outer handler, which rolls back and moves on.

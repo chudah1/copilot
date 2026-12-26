@@ -92,6 +92,12 @@ async def get_dashboard_coach_memory(
 
 def classify_snapshot_outcome(snapshot: DecisionSnapshot) -> str | None:
     resolution = snapshot.resolution_json or {}
+    if snapshot.verdict in ("not_sure", "lowered_confidence") or (
+        snapshot.condition_snapshot or {}
+    ).get("thesis_action") in ("rewrite", "keep_lowered"):
+        # A revised or uncertain case is not a prediction that the original
+        # thresholds will hold. Keep the follow-up, but don't score it.
+        return None
 
     if snapshot.bucket == "dismissed":
         followthrough = (resolution.get("claim_followthrough") or {}).get("broke_after")
@@ -140,9 +146,16 @@ async def record_dashboard_coach_feedback(
             select(DashboardCoachAdvice).where(
                 DashboardCoachAdvice.user_id == user_id,
                 DashboardCoachAdvice.advice_key == advice_key,
-            )
+            ).with_for_update()
         )
     ).scalar_one_or_none()
+
+    if row is not None and row.decision_snapshot_id is not None:
+        # The UI reuses a key for the same holding and pattern. Preserve the
+        # first outcome and start an independent record for the next decision.
+        row.advice_key = f"@linked:{row.id}"
+        await db.flush()
+        row = None
 
     if row is None:
         row = DashboardCoachAdvice(
@@ -168,7 +181,10 @@ async def record_dashboard_coach_feedback(
     row.updated_at = reference_now
 
     if event == "presented":
-        row.status = "presented"
+        # A dashboard refresh between clicking a prompt and saving a decision
+        # is not a reversal of the click. An explicit skip still cancels it.
+        if row.status != "acted":
+            row.status = "presented"
         row.presented_count += 1
         row.first_presented_at = row.first_presented_at or reference_now
         row.last_presented_at = reference_now
@@ -226,8 +242,11 @@ async def attach_dashboard_coach_advice_to_snapshot(
                 ),
                 DashboardCoachAdvice.last_acted_at.is_not(None),
                 DashboardCoachAdvice.last_acted_at >= recent_cutoff,
+                DashboardCoachAdvice.last_acted_at <= reference_now,
             )
             .order_by(DashboardCoachAdvice.last_acted_at.desc())
+            .limit(1)
+            .with_for_update()
         )
     ).scalars().first()
 
@@ -248,6 +267,7 @@ async def sync_dashboard_coach_outcome_for_snapshot(
     advice_rows = (
         await db.execute(
             select(DashboardCoachAdvice).where(
+                DashboardCoachAdvice.user_id == snapshot.user_id,
                 DashboardCoachAdvice.decision_snapshot_id == snapshot.id,
             )
         )

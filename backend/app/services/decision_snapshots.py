@@ -19,6 +19,8 @@ from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
+from app.models.thesis_entity import ThesisEntity
+from app.models.thesis_signal import ThesisSignal
 from app.services.dashboard_coach import attach_dashboard_coach_advice_to_snapshot
 from app.services.valuation import previous_market_price
 
@@ -85,17 +87,29 @@ async def _persist_snapshot(
     notes: str | None,
     now: datetime,
     thesis_action: str | None = None,
+    reviewed_claim_ids: set[str] | None = None,
 ) -> DecisionSnapshot:
     """Build + add the snapshot shared by every capture site. The only differences
     between sites are the verdict/bucket/source, the bet text, and the event-linked
     fields (null for a whole-thesis re-underwrite)."""
     interpretation = thesis.interpretation or {}
+    claim_id = event.claim_id if event else None
+    if event and not claim_id and event.signal_id:
+        claim_id = await db.scalar(
+            select(ThesisEntity.claim_id).join(ThesisSignal, ThesisSignal.entity_id == ThesisEntity.id)
+            .where(ThesisSignal.id == event.signal_id)
+        )
+    hints = interpretation.get("watch_hints")
+    if reviewed_claim_ids is not None:
+        # Do not grade an answer about demand against, for example, a separate
+        # valuation threshold. A general review has no linked metric.
+        hints = [hint for hint in (hints or []) if isinstance(hint, dict) and hint.get("claim_id") in reviewed_claim_ids]
     snapshot = DecisionSnapshot(
         user_id=thesis.user_id,
         thesis_id=thesis.id,
         holding_id=holding.id,
         monitoring_event_id=event.id if event else None,
-        claim_id=event.claim_id if event else None,
+        claim_id=claim_id,
         signal_id=event.signal_id if event else None,
         verdict=verdict,
         bucket=bucket,
@@ -110,11 +124,13 @@ async def _persist_snapshot(
         condition_snapshot={
             "price_unit_verified": holding.price_unit_verified,
             "written_reason": thesis.why_own_it,
+            "break_condition": thesis.what_would_change_my_mind,
             "thesis_action": thesis_action,
-            "watch_hints": interpretation.get("watch_hints"),
+            "watch_hints": hints,
             "monitorability": interpretation.get("monitorability"),
             "triggering_evidence": event.raw_data if event else None,
             "event_type": event.event_type if event else None,
+            "event_verdict": event.verdict if event else None,
             "evidence_type": event.evidence_type if event else None,
             "severity": event.severity if event else None,
             "verdict_note": notes,
@@ -166,6 +182,7 @@ async def capture_check_in_decision(
     holding: Holding,
     bet_text: str,
     exited: bool,
+    reviewed_claim_ids: set[str] | None = None,
     thesis_action: str | None = None,
     notes: str | None = None,
     now: datetime | None = None,
@@ -181,6 +198,7 @@ async def capture_check_in_decision(
             bucket="exited" if exited else "held",
             decision_source="thesis_check_in",
             thesis_action=thesis_action,
+            reviewed_claim_ids=reviewed_claim_ids,
             bet_text=bet_text or thesis.why_own_it,
             event=None, notes=notes, now=now,
         )

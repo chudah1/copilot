@@ -11,10 +11,11 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { IdeaFollow, useIdeaReport, type IdeaReport } from "./idea-follow";
+import { IdeaCase } from "./idea-case";
 import { metricValue } from "@/lib/research-intent";
 import {
   comparisonPath, draftPath, ideaFigure, ideaPath, ideasEndpoint, readIdea, requestIdeaSave,
-  savedIdeaPath, takeIdeaSave, type IdeaCompany, type ResearchIdea, type SavedIdea,
+  savedIdeaPath, takeIdeaSave, type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea,
 } from "@/lib/research-ideas";
 import styles from "./ideas.module.css";
 
@@ -38,7 +39,7 @@ function CompanyFigure({ ticker, report }: { ticker: string; report: IdeaReport 
   </div>;
 }
 
-function Business({ company, report }: { company: IdeaCompany; report: IdeaReport }) {
+function Business({ company, report, track }: { company: IdeaCompany; report: IdeaReport; track?: IdeaTrack }) {
   const { ticker, name, connection, role, check, filing_url } = company;
   return <article id={"company-" + ticker} className={styles.company}>
     <div>
@@ -51,8 +52,11 @@ function Business({ company, report }: { company: IdeaCompany; report: IdeaRepor
       <h4>{role}</h4>
       <p>{connection}</p>
       <p className={styles.check}><strong>What to check: </strong>{check}</p>
-      {filing_url?.startsWith("https://www.sec.gov/Archives/edgar/data/") &&
-        <a className={styles.link} href={filing_url} target="_blank" rel="noreferrer">Read the annual report <ArrowUpRight size={14} /></a>}
+      <div className="flex flex-wrap items-center gap-x-5">
+        {filing_url?.startsWith("https://www.sec.gov/Archives/edgar/data/") &&
+          <a className={styles.link} href={filing_url} target="_blank" rel="noreferrer">Read the annual report <ArrowUpRight size={14} /></a>}
+        <IdeaCase company={company} report={report.data} track={track} />
+      </div>
     </div>
     <CompanyFigure ticker={ticker} report={report} />
   </article>;
@@ -171,7 +175,8 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
       <p className={styles.note}>Figures cover each whole company. They don’t show how much it earns from this idea.</p>
       {idea.mode === "generated" && <p className={styles.note}>Check the connections against the filings. They’re suggestions for research, not verified findings.</p>}
       <div className={styles.companies}>
-        {idea.companies.map((company, i) => <Business key={company.ticker} company={company} report={reports[i]} />)}
+        {idea.companies.map((company, i) => <Business key={company.ticker} company={company} report={reports[i]}
+          track={saved?.tracks?.find(item => item.ticker === company.ticker)} />)}
       </div>
     </section>
     {saved && <SaveAction idea={idea} draft={draft} saved={saved} />}

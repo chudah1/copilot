@@ -91,7 +91,10 @@ async def test_open_loops_endpoint_derives_claim_review_and_review_overdue_loops
     assert "claim_review" in loop_types
     assert "review_overdue" in loop_types
     assert data[0]["ticker"] == "NVDA"
-    assert data[0]["cta_href"].endswith("?tab=monitoring")
+    event_id = data[0]["loop_key"].split(":")[-1]
+    assert data[0]["cta_href"] == f"/dashboard/positions/NVDA?tab=monitoring&event={event_id}"
+    assert data[0]["title"] == "Orders slowed materially this quarter."
+    assert "AI demand remains strong." in data[0]["detail"]
 
 
 @pytest.mark.asyncio

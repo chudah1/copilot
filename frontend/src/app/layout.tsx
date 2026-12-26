@@ -3,6 +3,7 @@ import { Cormorant, JetBrains_Mono, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth";
 import { UsageChoice } from "@/components/usage-choice";
+import { Toaster } from "sonner";
 
 const siteTitle = "penKeep · Understand the companies you invest in";
 const siteDescription =
@@ -59,6 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body className={`${cormorant.variable} ${jetbrainsMono.variable} ${geist.variable} ${geistMono.variable} antialiased`}>
         <AuthProvider>{children}<UsageChoice /></AuthProvider>
+        <Toaster position="top-center" closeButton visibleToasts={2} />
       </body>
     </html>
   );

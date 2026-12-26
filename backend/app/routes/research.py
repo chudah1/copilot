@@ -12,7 +12,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.research_follow import ResearchFollow
 from app.models.user import User
-from app.services.activation import BrowserStage, after_save, measurement_allowed, record, visitor_from
+from app.services.activation import BrowserStage, after_save, decision_consent, measurement_allowed, record, visitor_from
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
 from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
@@ -59,7 +59,7 @@ async def research_idea(request: Request, body: ResearchIdeaQuestion):
 @limiter.limit("20/minute")
 async def activation(request: Request, body: BrowserMilestone, db: AsyncSession = Depends(get_db)):
     if visitor := visitor_from(request):
-        await record(db, visitor, body.stage, datetime.now(timezone.utc))
+        await record(db, visitor, body.stage, datetime.now(timezone.utc), decisions=decision_consent(request))
 
 
 @router.post("/timing", status_code=204)

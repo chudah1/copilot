@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
+from app.services.activation import decision_saved
 from app.schemas.quarterly_review import (
     DecisionPatternsResponse,
     QuarterlyReviewCurrentResponse,
@@ -67,6 +68,8 @@ async def get_current_review(
 
 @router.post("/current/respond", response_model=QuarterlyReviewSubmissionResponse)
 async def respond_to_current_review(
+    request: Request,
+    background_tasks: BackgroundTasks,
     body: SubmitQuarterlyReviewRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -86,6 +89,9 @@ async def respond_to_current_review(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail) from exc
 
     await db.commit()
+    # A positive quarterly answer completes the due review. No / unsure
+    # leaves the case waiting for a follow-up, even if the form is complete.
+    decision_saved(request, background_tasks, db, closed=thesis.status == "active")
     await db.refresh(review_response)
     await db.refresh(thesis)
 

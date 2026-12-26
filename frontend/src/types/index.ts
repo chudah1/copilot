@@ -7,6 +7,7 @@ export interface TokenResponse {
 export interface Holding {
   id: string;
   ticker: string;
+  canonical_ticker?: string;
   name: string;
   exchange: string | null;
   quantity: number;
@@ -155,11 +156,12 @@ export interface MonitoringEvent {
   summary: string;
   source_url: string | null;
   ai_analysis: string | null;
-  review_action: "reaffirmed" | "ignored" | "lowered_confidence" | "invalidated" | "not_relevant" | null;
+  review_action: "reaffirmed" | "ignored" | "lowered_confidence" | "weakened" | "rewrite" | "invalidated" | "not_relevant" | null;
   review_notes: string | null;
   claim_id: string | null;
   signal_id: string | null;
   signal_label: string | null;
+  matched_signal_ids?: string[];
   evidence_type: string | null;
   evidence_summary: string | null;
   verdict: "supports" | "threatens" | "neutral" | "review" | null;
@@ -179,6 +181,7 @@ export interface ClaimEvidenceItem {
 }
 
 export interface ClaimCheckInState {
+  prior_decision?: import("@/lib/decision-journal").PriorClaimDecision | null;
   claim_id: string | null;
   label: string;
   case_section: "why_own_it" | "must_remain_true" | "what_would_change_my_mind" | null;
@@ -193,6 +196,7 @@ export interface ClaimCheckInState {
 
 export interface ThesisCheckIn {
   thesis_id: string;
+  thesis_confidence?: string;
   claims: ClaimCheckInState[];
   needs_review_count: number;
 }
@@ -786,6 +790,7 @@ export interface LivePrice {
 export interface HoldingContext {
   holding_id: string;
   ticker: string;
+  canonical_ticker?: string;
   name: string;
   sector: string | null;
   current_price: number | null;

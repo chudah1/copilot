@@ -117,6 +117,28 @@ async def test_wizard_reason(client, db, auth_headers, holding):
     assert (await db.get(Activation, visitor)).reason_saved_at
 
 
+@pytest.mark.parametrize("choice", [None, "hearsay_driven", "thesis_driven"])
+async def test_only_an_explicit_wizard_choice_sets_a_profile(client, db, auth_headers, holding, choice):
+    visitor = uuid4()
+    headers = auth_headers | visitor_header(visitor) | {"X-Penkeep-Usage": "decisions-v2"}
+    output = SynthesisOutput(why_own_it="Sales grow.", must_remain_true="Demand holds.",
+                             what_would_change_my_mind="Sales shrink.", ai_summary="Growth.", interpretation={})
+    body = {
+        "holding_id": str(holding.id), "question1": "Why?", "answer1": output.why_own_it,
+        "question2": "When?", "answer2": output.what_would_change_my_mind, "complete_wizard": True,
+        "investor_profile": "thesis_driven", "profile_choice": choice,
+    }
+    with patch("app.routes.onboarding.synthesize_thesis_from_qa", return_value=output) as create, \
+            patch("app.jobs.digest_builder.build_first_digest_for_user", AsyncMock()):
+        saved = await client.post("/api/onboarding/synthesize", headers=headers, json=body)
+        assert saved.status_code == 201
+        retry = await client.post("/api/onboarding/synthesize", headers=headers, json=body)
+        assert retry.status_code == 409
+        create.assert_awaited_once()
+    assert (await db.get(Activation, visitor)).profile == choice
+    assert (await client.get("/api/onboarding/state", headers=auth_headers)).json()["investor_profile"] == choice
+
+
 @pytest.mark.parametrize("action", ["keep", "dismiss"])
 async def test_only_kept_drafts_count(client, db, auth_headers, holding, action):
     visitor = uuid4()

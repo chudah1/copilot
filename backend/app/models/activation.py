@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, UUIDType
@@ -23,3 +23,10 @@ class Activation(Base):
     # NULL: no observed first follow (including follows from before this metric).
     returned_after_follow: Mapped[bool | None] = mapped_column()
     returned_after_save_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Only new, explicitly opted-in browsers participate. Never join to a user.
+    decision_metrics: Mapped[bool | None] = mapped_column()
+    profile: Mapped[str | None] = mapped_column(String(20))
+    monitored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    evidence_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    followup_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

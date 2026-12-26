@@ -20,6 +20,16 @@ class ClassificationResult:
     direction: str = ""
 
 
+@dataclass
+class ClassificationCoverage:
+    """Per pass, not process-wide: an intentional skip is a successful read."""
+
+    unavailable: int = 0
+    fallback: int = 0
+    credits_exhausted: bool = False
+    not_configured: bool = False
+
+
 def _provider_failure_kind(exc: Exception) -> str:
     message = str(exc).lower()
     if "credit balance is too low" in message or "insufficient_quota" in message or "quota" in message:
@@ -41,6 +51,7 @@ First triage — when to skip:
 - If the article is primarily about the holding company itself, never skip — classify per the severity rules below.
 - If the article is primarily about ANOTHER company (a competitor, supplier, customer, ETF, or index peer), apply one test: does the event bear on any condition stated in the thesis? Stated conditions include categorical ones — "a competitor deploys X at scale" covers any credible competitor doing or moving toward X, and a company explicitly named in the thesis always counts. If the event bears on a stated condition, do NOT skip: it is at least "info". If it does not, skip. The holding merely being name-dropped never counts as bearing on the thesis: appearing in a supplier's announcement as a listed customer or demand driver, being mentioned as market context in another company's earnings story, or being held by an ETF is a passing mention, not thesis evidence.
 - Do not skip price moves, earnings results, or events that test a quantitative threshold for the holding itself.
+- A reading or news about an external indicator can directly test a written condition even when the holding is not named. Judge the actual observation against the investor's words. Do not infer sustained change from a single reading, treat a forecast as a result, or assume that falling oil prices hurt every investor. A headline alone cannot establish a decisive break.
 
 Default to "info" when the event is genuine news about the holding company but doesn't directly test any stated pillar — geographic expansion into a market the thesis doesn't mention, a peripheral product line, brand or milestone announcements, general corporate updates. These are info, not skip: the investor still owns the stock and wants the noise filtered, not erased.
 
@@ -66,7 +77,7 @@ Judge direction from the article's substance about the stated pillars, never fro
 - A price move alone is not evidence for or against a fundamental pillar. "Shares fell on X concerns" reports what the market fears, not what the business did.
 - Mixed articles are common: a dramatic negative headline or sell-off wrapped around fundamentals that affirm the pillar ("shares drop 30%, but subscription growth remains solid"). That is direction="supports" — the reported fundamentals back the stated reason — even when the sell-off itself justifies severity="warning".
 - The reverse holds too: a celebratory headline or rally wrapped around evidence that a stated condition is deteriorating is direction="threatens".
-- If the article reports only a price move with no fundamental evidence either way, direction="neutral".
+- If the article reports only the holding's stock price move with no fundamental evidence either way, direction="neutral". A commodity price is itself evidence when the investor explicitly relies on that price.
 
 A single event can be severity="info" AND direction="supports" — that combination is the whole point of separating them. So is severity="warning" AND direction="supports": a large sell-off attributed to doubts about a stated pillar deserves the investor's attention (warning), while the fundamentals the article actually reports still back the reason (supports).
 
@@ -273,6 +284,7 @@ async def classify_event(
     sector: str | None = None,
     ticker: str | None = None,
     company_name: str | None = None,
+    diagnostics: ClassificationCoverage | None = None,
 ) -> ClassificationResult | None:
     prompt = _build_classification_prompt(
         why_own_it=why_own_it,
@@ -317,13 +329,14 @@ async def classify_event(
             )
         except Exception as e:
             openai_failed = True
+            if diagnostics and _provider_failure_kind(e) == "credits_exhausted":
+                diagnostics.credits_exhausted = True
             logger.warning(
-                "[MONITOR-DIAG] classification provider failed provider=openai model=%s kind=%s ticker=%s company=%s detail=%s",
+                "[MONITOR-DIAG] classification provider failed provider=openai model=%s kind=%s ticker=%s company=%s",
                 settings.openai_reasoning_model,
                 _provider_failure_kind(e),
                 ticker or "",
                 company_name or "",
-                e,
             )
 
     if settings.anthropic_api_key:
@@ -339,6 +352,8 @@ async def classify_event(
             )
             text = response.content[0].text.strip()
             parsed = _normalize_classification_result(_parse_classification_response(text))
+            if diagnostics and openai_failed:
+                diagnostics.fallback += 1
             if parsed.severity == "skip":
                 return None
             if openai_failed:
@@ -360,12 +375,13 @@ async def classify_event(
                 direction=parsed.direction,
             )
         except Exception as e:
+            if diagnostics and _provider_failure_kind(e) == "credits_exhausted":
+                diagnostics.credits_exhausted = True
             logger.error(
-                "[MONITOR-DIAG] classification provider failed provider=anthropic kind=%s ticker=%s company=%s detail=%s",
+                "[MONITOR-DIAG] classification provider failed provider=anthropic kind=%s ticker=%s company=%s",
                 _provider_failure_kind(e),
                 ticker or "",
                 company_name or "",
-                e,
             )
 
     # Qualitative evidence needs an actual thesis judgment. Manufacturing a
@@ -373,6 +389,9 @@ async def classify_event(
     # The monitoring pipeline separately preserves objective threshold breaches
     # and signal-bound transcript evidence, so returning None here stays quiet
     # without hiding deterministic changes.
+    if diagnostics:
+        diagnostics.unavailable += 1
+        diagnostics.not_configured = not (settings.openai_api_key or settings.anthropic_api_key)
     logger.warning(
         "[MONITOR-DIAG] classification unavailable returning_none ticker=%s company=%s anthropic_enabled=%s openai_enabled=%s",
         ticker or "",

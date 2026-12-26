@@ -285,7 +285,8 @@ async def test_attention_warning_when_dismissals_broke(db, test_user):
     attn = next(p for p in pats if p["kind"] == "attention")
     assert attn["tone"] == "warning"
     assert attn["instances"] == 3 and attn["hits"] == 2
-    assert "under-reacting" in attn["detail"]
+    assert "2 of 3 dismissals" in attn["headline"]
+    assert "doesn’t tell us" in attn["detail"]
     assert len(attn["examples"]) >= 1
     assert attn["examples"][0]["ticker"] == "MSFT"
 
@@ -303,6 +304,10 @@ async def test_attention_calm_when_dismissals_held_up(db, test_user):
 
 async def test_conviction_and_exit_patterns(db, test_user):
     h, t = await _holding_thesis(db, test_user.id)
+    for action in ("rewrite", "keep_lowered"):
+        snap = _resolved(test_user.id, h, t, bucket="held", resolution_json={"conditions": [{"held": True}]})
+        snap.condition_snapshot = {"thesis_action": action}
+        db.add(snap)
     # held: 2 held, 1 broke
     for held in (True, True, False):
         db.add(_resolved(test_user.id, h, t, bucket="held",

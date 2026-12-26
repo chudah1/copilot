@@ -1,4 +1,4 @@
-"""Gemini Flash news collector — two-step search + structured extraction.
+"""Gemini Flash company news and independent Yahoo Finance headline search.
 
 Step 1: call Gemini with Google Search grounding and ask for unstructured
         markdown. Grounding mode reliably triggers searches but fights JSON.
@@ -22,8 +22,11 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.services.macro_series import DRIVER_NEWS, mentions_series, series_for_signal
 from app.services.news_watch import expand_watch_queries
+from app.services.reasoning.simple_cache import TTLCache
 from app.services.text_cleaning import clean_text
+from app.services.trading212 import canonical_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -528,9 +531,10 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
                     raise ValueError("Empty search response")
             except Exception as exc:
                 details["failed"] += 1
+                logger.warning("Gemini search failed for %s (%s)", ticker, type(exc).__name__)
                 if "RESOURCE_EXHAUSTED" in str(exc):
                     details["code"] = "RESOURCE_EXHAUSTED"
-                logger.warning("Gemini search failed for %s (%s)", ticker, type(exc).__name__)
+                    break  # Further focused searches use the same quota.
                 continue
             details["completed"] += 1
             if raw_text.lower().startswith("no news found"):
@@ -654,4 +658,146 @@ def _to_candidates(
                 "topic_context": topic_context,
             },
         })
+    return candidates
+
+
+_news_cache = TTLCache(ttl_seconds=900, max_items=256)
+
+
+async def _search_news(query: str) -> list[dict]:
+    # yf.Search caches identical queries for the life of the process. Expire
+    # only public search results, never cache a user's matched evidence.
+    cached = _news_cache.get(query)
+    if cached is not None:
+        return cached
+    async with asyncio.timeout(10), httpx.AsyncClient(timeout=8) as client:
+        response = await client.get(
+            "https://query2.finance.yahoo.com/v1/finance/search",
+            params={
+                "q": query, "newsQueryId": "news_cie_vespa", "enableFuzzyQuery": "false",
+                "newsCount": 16, "quotesCount": 0, "listsCount": 0,
+            },
+            headers={"User-Agent": "penKeep/1.0 (+https://penkeep.io)"},
+        )
+        response.raise_for_status()
+        data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("news"), list):
+        raise ValueError("Invalid news response")
+    rows = data["news"][:16]
+    if rows and not any(isinstance(r, dict) and r.get("title") and r.get("providerPublishTime") for r in rows):
+        raise ValueError("Unreadable news results")
+    _news_cache.set(query, rows)
+    return rows
+
+
+def _fallback_article(row: dict, since: datetime, now: datetime) -> dict | None:
+    if not isinstance(row, dict) or row.get("type", "STORY") != "STORY":
+        return None
+    headline = clean_text(row.get("title"))
+    if not headline or _looks_like_roundup_noise(headline, ""):
+        return None
+    try:
+        published = datetime.fromtimestamp(int(row["providerPublishTime"]), timezone.utc)
+        url = httpx.URL(str(row.get("link") or ""))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError, httpx.InvalidURL):
+        return None
+    if not since <= published <= now or url.scheme != "https" or url.userinfo:
+        return None
+    if not re.fullmatch(r"(?:[\w-]+\.)+[a-z]{2,}", url.host or "") or url.host.endswith((".local", ".localhost")):
+        return None
+    return {
+        "article_id": hashlib.sha256(f"{headline}{url}".encode()).hexdigest()[:16],
+        "headline": headline, "source": clean_text(row.get("publisher")) or "Yahoo Finance",
+        "provider": "yahoo_finance", "url": str(url), "published_at": published.isoformat(),
+    }
+
+
+def _company_headline(title: str, ticker: str, name: str) -> bool:
+    # Match cashtags and named issuers. Don't treat ordinary words ("NOW",
+    # "IT") as a ticker in running prose or allow "Shell" inside "Shellfish".
+    if re.search(rf"(?<!\w){re.escape(ticker)}(?!\w)", title):
+        return True
+    if name.upper() == ticker:
+        return False
+    tokens = [word for word in re.findall(r"\w+", name.lower()) if word not in _COMPANY_SUFFIX_TOKENS]
+    if not tokens:
+        return False
+    phrase = r"\W+".join(map(re.escape, tokens))
+    if tokens[0].upper() == ticker and len(ticker) >= 4:
+        phrase = re.escape(tokens[0])  # e.g. SoFi Technologies
+    return bool(re.search(rf"\b{phrase}\b", title, re.I))
+
+
+async def collect_fallback_news(
+    ticker: str,
+    name: str,
+    signal_descriptors: list[dict[str, str]],
+    *,
+    include_company: bool,
+    days_back: int,
+    diagnostics: dict,
+) -> list[dict[str, Any]]:
+    """Search public titles; never send claims or free-text signal labels to Yahoo."""
+    drivers: dict[str, list[dict]] = {}
+    for descriptor in signal_descriptors:
+        series = series_for_signal(descriptor)
+        if series in DRIVER_NEWS and all(descriptor.get(k) for k in ("signal_id", "claim_id", "label")):
+            drivers.setdefault(series, []).append(descriptor)
+
+    ticker = canonical_ticker(ticker)
+    company = bool(include_company and signal_descriptors and re.fullmatch(r"[A-Z0-9.^=-]{1,20}", ticker))
+    queries = {series: DRIVER_NEWS[series][0] for series in drivers}
+    if company:
+        queries["company"] = ticker
+    details: dict[str, Any] = {
+        "include_company": company, "external": bool(drivers), "status": "no_signals",
+        "attempted": len(queries), "completed": 0, "failed": 0, "failed_queries": [],
+    }
+    diagnostics.clear()
+    diagnostics.update(queried=bool(queries), details=details)
+    if not queries:
+        return []
+
+    results = await asyncio.gather(*(_search_news(q) for q in queries.values()), return_exceptions=True)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days_back)
+    candidates = []
+    seen = set()
+    for key, rows in zip(queries, results):
+        if isinstance(rows, BaseException):
+            details["failed"] += 1
+            details["failed_queries"].append(key)
+            continue
+        details["completed"] += 1
+        remaining = 4 if key == "company" else 2
+        for row in rows:
+            evidence = _fallback_article(row, since, now)
+            if not evidence:
+                continue
+            title = evidence["headline"]
+            if title.casefold() in seen or evidence["url"] in seen:
+                continue
+            if key == "company":
+                if not _company_headline(title, ticker, name):
+                    continue
+            else:
+                if not mentions_series(key, title):
+                    continue
+                if re.search(r"\b(?:ETF|ETP|ETN|W&T Offshore|WisdomTree)\b", title, re.I):
+                    continue
+                signals = drivers[key]
+                evidence.update(
+                    external_driver=True, signal_id=signals[0]["signal_id"], claim_id=signals[0]["claim_id"],
+                    matched_signal_ids=list(dict.fromkeys(s["signal_id"] for s in signals)),
+                    relevant_signals=list(dict.fromkeys(s["label"] for s in signals)),
+                )
+            seen.update((title.casefold(), evidence["url"]))
+            candidates.append({"event_type": "news_or_earnings_candidate", "description": title, "evidence": evidence})
+            remaining -= 1
+            if not remaining:
+                break
+    details["status"] = "ok"
+    if details["failed"]:
+        details["status"] = "partial" if details["completed"] else "unavailable"
+        diagnostics["error"] = "Some news searches failed." if details["completed"] else "News search unavailable."
     return candidates

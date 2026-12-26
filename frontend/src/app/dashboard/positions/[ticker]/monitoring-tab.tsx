@@ -7,6 +7,9 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { AlertEvidence, originalAlertClaim } from "@/components/monitoring/alert-evidence";
 import useSWR from "swr";
 import { fetcher } from "@/lib/api";
+import { firstEvidenceCheckStatus, type EvidenceCheckPass } from "@/lib/first-evidence-check";
+import { staleCheck } from "@/lib/check-receipt";
+import { CheckReceipt } from "@/components/thesis/check-receipt";
 import type {
   MonitoringEvent,
   HoldingPulse,
@@ -30,6 +33,7 @@ interface MonitoringTabProps {
   };
   investorProfile: "thesis_driven" | "hearsay_driven" | null;
   pulse: HoldingPulse | null;
+  pass: EvidenceCheckPass | null;
   pendingDecisionCount: number;
   activeSignalCount: number;
   hasSignals: boolean;
@@ -55,6 +59,7 @@ export function MonitoringTab({
   writtenCase,
   investorProfile,
   pulse,
+  pass,
   pendingDecisionCount,
   activeSignalCount,
   hasSignals,
@@ -114,10 +119,12 @@ export function MonitoringTab({
   const watchSummary = pulse?.pulse_basis === "evidence" && pulse.pulse_status === "watch"
     ? pulse.latest_event_summary || pulse.assumption_label || pulse.reason : null;
   const earningsDays = upcomingEarnings?.days_until;
+  const coverage = pass ? firstEvidenceCheckStatus(pass, false) : pulse?.coverage_status;
+  const stale = staleCheck(pass?.finished_at ?? pulse?.last_checked_at);
   const monitoringStatus = decompositionLoading
     ? "Updating your checks…"
     : hasSignals && activeSignalCount > 0
-      ? `${activeSignalCount} active check${activeSignalCount === 1 ? "" : "s"}`
+      ? `${activeSignalCount} check${activeSignalCount === 1 ? "" : "s"} selected.`
       : "Confirm the suggested checks in the Checks tab to finish setup.";
 
   return (
@@ -138,15 +145,16 @@ export function MonitoringTab({
         </div>
         <h2 className="mt-2 type-title text-[1.6rem] leading-tight text-foreground sm:text-[1.85rem]">
           {watchSummary ? "Worth a look" : !pulse ? "Check status unavailable" :
-            pulse.coverage_status === "unavailable" ? "We couldn’t complete the latest check." :
-            pulse.coverage_status === "partial" ? "Some sources were unavailable." :
+            coverage === "unavailable" ? "We couldn’t complete the latest check." :
+            coverage === "partial" ? "The latest check was incomplete." :
+            stale ? "Your evidence check is out of date." :
             !pulse.last_checked_at ? "Waiting for the first check" : "Nothing new needs your decision."}
         </h2>
-        {!watchSummary && pulse?.coverage_status === "unavailable" && (
+        {!watchSummary && coverage === "unavailable" && (
           <p className="mt-3 text-sm">Try again later using Check now under More.</p>
         )}
-        {!watchSummary && pulse?.coverage_status === "partial" && (
-          <p className="mt-3 text-sm">We found nothing that needs a decision in the sources we could check.</p>
+        {!watchSummary && coverage === "partial" && (
+          <p className="mt-3 text-sm">Some sources or evidence couldn’t be assessed. Try Check now again later.</p>
         )}
         {watchSummary && <p className="mt-3 max-w-2xl text-sm leading-relaxed">
           {watchSummary} <span className="text-muted-foreground">No decision needed yet.</span>
@@ -158,6 +166,13 @@ export function MonitoringTab({
           )}
         </p>
       </section>}
+      {(!noDecisionPending || watchSummary) && (coverage === "unavailable" || coverage === "partial") && (
+        <p className="text-sm text-muted-foreground">
+          {coverage === "partial" ? "The latest check was incomplete." : "We couldn’t complete the latest check."}
+          {" "}Earlier evidence is still available.
+        </p>
+      )}
+      <CheckReceipt pass={pass} />
 
       {!noDecisionPending && thesisId && !alertLoading && !waitingForCheckIn && (
         <ThesisCheckIn

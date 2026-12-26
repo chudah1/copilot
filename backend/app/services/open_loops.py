@@ -3,11 +3,12 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from textwrap import shorten
+from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.claim_review import ClaimReview
 from app.models.holding import Holding
 from app.models.onboarding_draft import OnboardingDraft
 from app.models.open_loop_dismissal import OpenLoopDismissal
@@ -17,6 +18,7 @@ from app.models.user import User
 from app.schemas.dashboard import DashboardOpenLoopDismissedResponse, DashboardOpenLoopResponse
 from app.services.case_state import classify_case_quality
 from app.services.claim_review import compute_check_in
+from app.services.evidence_alert import EvidenceAlert
 
 ACTIVE_THESIS_STATUSES = ("draft", "active", "needs_review")
 DEFAULT_DISMISS_DAYS = 7
@@ -123,22 +125,6 @@ async def _load_latest_quarterly_responses(
     return latest_by_thesis
 
 
-async def _load_latest_claim_review_by_claim(
-    db: AsyncSession,
-    *,
-    thesis_id: uuid.UUID,
-) -> dict[uuid.UUID | None, ClaimReview]:
-    rows = await db.execute(
-        select(ClaimReview)
-        .where(ClaimReview.thesis_id == thesis_id)
-        .order_by(ClaimReview.created_at.asc())
-    )
-    latest: dict[uuid.UUID | None, ClaimReview] = {}
-    for review in rows.scalars().all():
-        latest[review.claim_id] = review
-    return latest
-
-
 async def _claim_review_loops(
     db: AsyncSession,
     *,
@@ -146,7 +132,6 @@ async def _claim_review_loops(
     thesis: Thesis,
 ) -> list[_OpenLoop]:
     states = await compute_check_in(db, thesis)
-    latest_reviews = await _load_latest_claim_review_by_claim(db, thesis_id=thesis.id)
     loops: list[_OpenLoop] = []
 
     for state in states:
@@ -155,18 +140,18 @@ async def _claim_review_loops(
 
         latest_event = max(state.threatens_events, key=lambda event: _as_utc(event.created_at or datetime.now(timezone.utc)))
         oldest_event = min(state.threatens_events, key=lambda event: _as_utc(event.created_at or datetime.now(timezone.utc)))
-        review = latest_reviews.get(state.claim_id)
         claim_key = str(state.claim_id) if state.claim_id is not None else "general"
         latest_event_id = str(latest_event.id)
-        latest_review_at = review.created_at if review and review.created_at else None
         opened_at = oldest_event.created_at or latest_event.created_at or datetime.now(timezone.utc)
         loop_key = f"claim_review:{thesis.id}:{claim_key}:{latest_event_id}"
-        label = state.label if state.claim_id is not None else "General evidence"
-        title = f"{holding.ticker} needs a call on {label.lower()}."
-        detail = state.needs_review_reason
-        if latest_review_at is not None:
-            detail = f"{detail} Last claim review was recorded before this evidence landed."
-
+        alert = EvidenceAlert.from_event(holding.ticker, latest_event)
+        fact = shorten(alert.fact, width=160, placeholder="…")
+        title = f"Analyst forecast: {fact}" if alert.forecast else fact
+        reason = state.label if state.claim_id is not None else thesis.why_own_it
+        detail = "Does this change why you own this position?"
+        if reason:
+            assumption = shorten(reason, width=160, placeholder="…").rstrip(".")
+            detail = f"Your assumption: {assumption}. Does it still hold?"
         loops.append(
             _OpenLoop(
                 loop_key=loop_key,
@@ -177,8 +162,8 @@ async def _claim_review_loops(
                 detail=detail,
                 opened_at=_as_utc(opened_at),
                 priority=0,
-                cta_label="Finish claim review",
-                cta_href=f"/dashboard/positions/{holding.ticker}?tab=monitoring",
+                cta_label="Review evidence",
+                cta_href=alert.review_path,
             )
         )
     return loops
@@ -198,11 +183,11 @@ def _case_quality_loops(*, holding: Holding, thesis: Thesis, now: datetime) -> l
                 holding=holding,
                 thesis_id=thesis.id,
                 title=f"{holding.ticker} still needs a clearer written case.",
-                detail="The current case is too vague, ambiguous, or missing the rules that would tell future-you what changed.",
+                detail="Name one thing you expect to happen and what would change your mind.",
                 opened_at=thesis_updated_at,
                 priority=2,
-                cta_label="Tighten thesis",
-                cta_href=f"/dashboard/positions/{holding.ticker}?tab=thesis&edit=1",
+                cta_label="Edit reason",
+                cta_href=f"/dashboard/positions/{quote(holding.ticker, safe='')}?tab=thesis&edit=1",
             )
         )
 
@@ -216,12 +201,12 @@ def _case_quality_loops(*, holding: Holding, thesis: Thesis, now: datetime) -> l
                 loop_type="review_overdue",
                 holding=holding,
                 thesis_id=thesis.id,
-                title=f"{holding.ticker} is overdue for a fresh read.",
-                detail=f"This case is {review_pressure.days_old} days old and has drifted past its review cadence.",
+                title=f"Is your reason for holding {holding.ticker} still true?",
+                detail=f"You last updated it {review_pressure.days_old} days ago. Check what has changed since then.",
                 opened_at=opened_at,
                 priority=3,
-                cta_label="Decide if it still holds",
-                cta_href=f"/dashboard/positions/{holding.ticker}?tab=decisions",
+                cta_label="Review reason",
+                cta_href=f"/dashboard/positions/{quote(holding.ticker, safe='')}?tab=thesis",
             )
         )
 
@@ -248,12 +233,16 @@ def _quarterly_review_loop(
         loop_type="quarterly_unsure",
         holding=holding,
         thesis_id=thesis.id,
-        title=f"{holding.ticker} still has an unresolved quarterly call.",
-        detail="You said you were not sure you would buy this today. The written case still has not been closed out.",
+        title=f"Why do you still hold {holding.ticker}?",
+        detail=(
+            "At your quarterly review, you said you wouldn’t buy it today."
+            if response.response == "no"
+            else "At your quarterly review, you weren’t sure you’d buy it today."
+        ),
         opened_at=response_at,
         priority=1,
         cta_label="Resolve quarterly call",
-        cta_href=f"/dashboard/positions/{holding.ticker}?tab=decisions",
+        cta_href=f"/dashboard/positions/{quote(holding.ticker, safe='')}?tab=thesis",
     )
 
 
@@ -273,7 +262,7 @@ def _draft_review_loop(
         holding=holding,
         thesis_id=draft.thesis_id,
         title=f"{holding.ticker} has an AI draft waiting for review.",
-        detail="Monitoring should not take over until you confirm, edit, or dismiss the draft in your own words.",
+        detail="Check the draft before monitoring starts. You can edit it or discard it.",
         opened_at=updated_at,
         priority=4,
         cta_label="Review draft",
@@ -304,11 +293,13 @@ async def list_open_loops(
     loops: list[_OpenLoop] = []
     for holding in holdings:
         draft_loop = _draft_review_loop(holding=holding, draft=drafts_by_holding.get(holding.id))
-        if draft_loop is not None:
-            loops.append(draft_loop)
-
         thesis = theses_by_holding.get(holding.id)
-        if thesis is None:
+        if draft_loop is not None and (thesis is None or thesis.status == "draft"):
+            # A ready draft has one next step. Do not also ask its owner to
+            # fix a weak case or review evidence before they have confirmed it.
+            loops.append(draft_loop)
+            continue
+        if thesis is None or thesis.invalidated_at is not None:
             continue
 
         loops.extend(_case_quality_loops(holding=holding, thesis=thesis, now=reference_now))

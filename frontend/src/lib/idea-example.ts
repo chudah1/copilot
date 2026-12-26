@@ -1,15 +1,11 @@
 import { annualChange, type AnnualResult } from "./annual-trends.ts";
+import { validFilingDate as validDate } from "./research-intent.ts";
 import type { IdeaCompany } from "./research-ideas";
 import type { ResearchSnapshot } from "./research-report";
 
 const day = 86_400_000;
 
-function validDate(value?: string | null): value is string {
-  return !!value && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
-    && new Date(value).toISOString().slice(0, 10) === value;
-}
-
-function issuer(url: string) {
+export function issuer(url: string) {
   const match = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d{1,10})\/\d{18}\/[\w-]+\.html?$/.exec(url);
   return match?.[1].replace(/^0+/, "");
 }

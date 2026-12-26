@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from app.schemas.holding import HoldingListing
 from app.schemas.research import CaseResearch
 
 
@@ -60,6 +61,9 @@ class SynthesisRequest(BaseModel):
     holding_id: uuid.UUID
     research: CaseResearch | None = None
     investor_profile: str | None = None
+    # Older clients always send a default investor_profile. Only this optional
+    # answer represents a choice the user actually made.
+    profile_choice: Literal["thesis_driven", "hearsay_driven"] | None = None
     question1: str
     answer1: str
     question2: str
@@ -118,9 +122,8 @@ class ConfirmSignalsResponse(BaseModel):
     applied: int
 
 
-class HoldingContextResponse(BaseModel):
+class HoldingContextResponse(HoldingListing):
     holding_id: uuid.UUID
-    ticker: str
     name: str
     sector: str | None
     current_price: float | None

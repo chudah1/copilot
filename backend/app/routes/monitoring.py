@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.services.activation import activation_report
+from app.services.activation import activation_report, decision_milestone
 from app.services.relevance import compute_relevance_metrics
 from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.holding import Holding
@@ -56,9 +56,11 @@ from app.services.check_now import (
 from app.services.conviction_log import REASON_CREATED
 from app.services.support_evidence import load_curated_supporting_items_for_holding
 from app.services.coverage import (
+    coverage_status,
     DEFAULT_COVERAGE_WINDOW_DAYS,
     compute_thesis_coverage,
     latest_coverage_passes,
+    public_coverage_payload,
 )
 from app.services.soak_monitor import (
     SoakBasketEntry,
@@ -175,8 +177,9 @@ async def _load_reviewable_event(
     *,
     event_id: uuid.UUID,
     user_id: uuid.UUID,
+    lock: bool = False,
 ) -> MonitoringEvent | None:
-    event_result = await db.execute(
+    query = (
         select(MonitoringEvent)
         .join(Thesis, Thesis.id == MonitoringEvent.thesis_id)
         .where(
@@ -185,6 +188,11 @@ async def _load_reviewable_event(
         )
         .options(selectinload(MonitoringEvent.thesis), selectinload(MonitoringEvent.reviews))
     )
+    if lock:
+        # Serialize with check-in saves on the same thesis. Load reviews only
+        # after acquiring the lock, so a retry cannot count as another ignore.
+        query = query.with_for_update(of=Thesis)
+    event_result = await db.execute(query)
     return event_result.scalar_one_or_none()
 
 
@@ -353,6 +361,8 @@ async def get_monitoring_event(
 
 @router.post("/events/{event_id}/review", response_model=MonitoringEventReviewResponse)
 async def review_event(
+    request: Request,
+    background_tasks: BackgroundTasks,
     event_id: uuid.UUID,
     body: ReviewMonitoringEventRequest,
     user: User = Depends(get_current_user),
@@ -367,11 +377,13 @@ async def review_event(
             detail="Per-event review only supports flagging as not relevant; thesis decisions happen in the claim check-in.",
         )
 
-    event = await _load_reviewable_event(db, event_id=event_id, user_id=user.id)
+    event = await _load_reviewable_event(db, event_id=event_id, user_id=user.id, lock=True)
     if event is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Monitoring event not found")
     if event.thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
+    if event.reviews:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This evidence was already reviewed.")
 
     try:
         review = await review_monitoring_event(
@@ -385,6 +397,7 @@ async def review_event(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     await db.commit()
+    decision_milestone(request, background_tasks, db, "evidence_reviewed")
     await db.refresh(review)
     await db.refresh(event.thesis)
     reason_age_days = await _reason_age_days_for_thesis(db, thesis_id=event.thesis.id)
@@ -540,10 +553,8 @@ async def get_monitoring_gaps(
     """Return monitoring gaps (source failures) for the authenticated user's theses."""
     stmt = (
         select(MonitoringGap)
-        .join(Thesis, MonitoringGap.thesis_id == Thesis.id, isouter=True)
-        .where(
-            (Thesis.user_id == user.id) | (MonitoringGap.thesis_id.is_(None))
-        )
+        .join(Thesis, MonitoringGap.thesis_id == Thesis.id)
+        .where(Thesis.user_id == user.id)
         .order_by(MonitoringGap.failed_at.desc())
         .limit(200)
     )
@@ -554,7 +565,13 @@ async def get_monitoring_gaps(
         stmt = stmt.where(MonitoringGap.failed_at >= normalized_since)
 
     result = await db.execute(stmt)
-    return result.scalars().all()
+    return [
+        MonitoringGapResponse(
+            id=gap.id, thesis_id=gap.thesis_id, source=gap.source, run_id=gap.run_id,
+            failed_at=gap.failed_at, error_message="This source could not be checked.",
+        )
+        for gap in result.scalars()
+    ]
 
 
 @router.get("/theses/{thesis_id}/coverage", response_model=ThesisCoverageResponse)
@@ -605,6 +622,8 @@ async def get_thesis_coverage(
 
 @router.get("/theses/{thesis_id}/coverage/passes", response_model=list[CoveragePassResponse])
 async def get_thesis_coverage_passes(
+    request: Request,
+    background_tasks: BackgroundTasks,
     thesis_id: uuid.UUID,
     limit: int = Query(default=10, ge=1, le=100),
     live_only: bool = False,
@@ -617,10 +636,14 @@ async def get_thesis_coverage_passes(
     thesis_result = await db.execute(
         select(Thesis).where(Thesis.id == thesis_id, Thesis.user_id == user.id)
     )
-    if thesis_result.scalar_one_or_none() is None:
+    thesis = thesis_result.scalar_one_or_none()
+    if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="thesis not found")
 
     passes = await latest_coverage_passes(db, thesis_id, limit=limit, live_only=live_only)
+    if (live_only and passes and thesis.status in {"active", "needs_review"} and thesis.why_own_it.strip()
+            and coverage_status(passes[0].payload) in {"complete", "partial"}):
+        decision_milestone(request, background_tasks, db, "monitored", check_finished=passes[0].finished_at)
     return [
         CoveragePassResponse(
             id=p.id,
@@ -630,7 +653,7 @@ async def get_thesis_coverage_passes(
             triggered_by=p.triggered_by,
             started_at=p.started_at,
             finished_at=p.finished_at,
-            payload=p.payload,
+            payload=public_coverage_payload(p.payload or {}),
             created_at=p.created_at,
         )
         for p in passes

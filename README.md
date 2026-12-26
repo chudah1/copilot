@@ -75,7 +75,7 @@ bridge/           Supporting integration utilities
 docker compose up -d
 ```
 
-This starts the local infrastructure only. PostgreSQL is available on port `5432` and Redis on port `6379`.
+This starts the local infrastructure only. PostgreSQL is available on port `5432` and Redis on port `6379`. The database image includes [pgvector](https://github.com/pgvector/pgvector#docker). If you run PostgreSQL yourself, install pgvector for that server version before running migrations.
 
 ### 2. Configure and run the backend
 
@@ -149,7 +149,7 @@ Frontend deployment variables:
 | `NEXT_PUBLIC_REGISTRATION_OPEN` | Set to `false` to show the waitlist instead of public signup |
 | `NEXT_PUBLIC_ACTIVATION_METRICS` | Build with `true` to offer optional usage measurement. Off by default. |
 
-See the [launch checks](docs/research-first-plan.md#phase-12a-launch-checks) before inviting testers.
+Before rollout, run `alembic upgrade head` from `backend/`. See the [decision metrics guide](docs/decision-metrics.md) for opt-in setup and the [launch checks](docs/research-first-plan.md#phase-12a-launch-checks) before inviting testers.
 For the first ten sessions, use the [pilot guide](docs/research-first-plan.md#phase-12b-ten-first-visits)
 and open [the private scorecard](docs/pilot/index.html) locally in a browser.
 
@@ -159,8 +159,10 @@ Backend:
 
 ```bash
 cd backend
-pytest -q
+pytest -q -m "not eval"
 ```
+
+Run `pytest -q -m eval` separately with configured model providers to check live model quality. Those tests may use paid API calls.
 
 Frontend:
 
@@ -180,4 +182,4 @@ The backend health endpoint is `GET /health`. It reports `degraded` when a sched
 
 ## Current direction
 
-PenKeep is being developed around one core outcome: helping investors make calmer, evidence-based decisions while preserving the reasoning that led to them. The remaining product phases and success signals are tracked in [`docs/stickiness-phases.md`](docs/stickiness-phases.md).
+PenKeep helps investors make evidence-based decisions and preserve the reasoning behind them. See [the six implemented workflows and their success measures](docs/stickiness-phases.md).

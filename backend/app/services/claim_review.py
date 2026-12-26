@@ -24,6 +24,7 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.thesis_review import ThesisReview
 from app.services.conviction_log import EVIDENCE_REVIEWED, append_log_entry
+from app.services.decision_mirror import _norm
 from app.services.signal_matching import load_active_decomposition
 
 CLAIM_REVIEW_STATUSES = frozenset({"holds", "weakened", "broken"})
@@ -162,11 +163,11 @@ async def compute_check_in(db: AsyncSession, thesis: Thesis) -> list[ClaimCheckI
 
     for claim_id, label, case_section in buckets:
         review = latest_reviews.get(claim_id)
-        cutoff = review.created_at if review else None
+        cutoff = _norm(review.created_at) if review else None
         bucket_events = [
             event
             for event in events_by_bucket.get(claim_id, [])
-            if cutoff is None or (event.created_at and event.created_at > cutoff)
+            if cutoff is None or (event.created_at and _norm(event.created_at) > cutoff)
         ]
         supports = [e for e in bucket_events if e.verdict == "supports"]
         threatens = [
@@ -231,6 +232,11 @@ async def submit_claim_reviews(
     any_broken = any(decision["status"] == "broken" for decision in decisions)
     if any_broken and thesis_action not in THESIS_ACTIONS:
         raise ValueError("A broken claim requires a thesis_action: keep_lowered, invalidate, or rewrite")
+    if not any_broken:
+        if thesis_action is not None:
+            raise ValueError("Only a broken assumption needs a separate decision about the case")
+        if any(decision["status"] == "weakened" for decision in decisions):
+            thesis_action = "keep_lowered"
 
     now = datetime.now(timezone.utc)
     session_id = uuid.uuid4()
@@ -242,6 +248,16 @@ async def submit_claim_reviews(
     invalid_claim_ids = [claim_id for claim_id in decision_claim_ids if claim_id not in valid_claim_ids]
     if invalid_claim_ids:
         raise ValueError("One or more claims do not belong to this thesis")
+
+    # A second tab, a retry, or a new signal can change the review while the
+    # form is open. Validate the whole batch before writing any answers.
+    for decision in decisions:
+        state = check_in_states[decision.get("claim_id")]
+        seen = decision.get("evidence_ids")
+        if (seen is not None and set(seen) != {event.id for event in state.threatens_events}) or (
+            (seen is not None or state.last_reviewed_at is not None) and not state.needs_review
+        ):
+            raise ValueError("The evidence changed or was already reviewed. Check the latest updates.")
 
     for decision in decisions:
         db.add(
@@ -263,10 +279,10 @@ async def submit_claim_reviews(
         if state is not None:
             if decision["status"] == "holds":
                 action = "reaffirmed"
-            elif decision["status"] == "weakened" or thesis_action != "invalidate":
-                action = "lowered_confidence"
+            elif decision["status"] == "weakened":
+                action = "lowered_confidence" if thesis_action == "keep_lowered" else "weakened"
             else:
-                action = "invalidated"
+                action = {"keep_lowered": "lowered_confidence", "rewrite": "rewrite", "invalidate": "invalidated"}[thesis_action]
             for event in state.supports_events + state.threatens_events + state.neutral_events:
                 db.add(
                     ThesisReview(
@@ -278,7 +294,7 @@ async def submit_claim_reviews(
                     )
                 )
 
-    if any_broken:
+    if thesis_action:
         if thesis_action == "invalidate":
             broken_notes = next(
                 (decision.get("notes") for decision in decisions if decision["status"] == "broken" and decision.get("notes")),
@@ -311,13 +327,14 @@ async def submit_claim_reviews(
     # (keep vs exit); claim verdicts are the detail. Best-effort, never raises.
     from app.services.decision_snapshots import capture_check_in_decision
 
-    await capture_check_in_decision(
+    snapshot = await capture_check_in_decision(
         db,
         thesis=thesis,
         holding=holding,
         bet_text=bet_text,
         exited=thesis.status == "invalidated",
-        thesis_action=thesis_action if any_broken else None,
+        thesis_action=thesis_action,
+        reviewed_claim_ids={str(claim_id) for claim_id in decision_claim_ids if claim_id is not None},
         notes=notes,
         now=now,
     )
@@ -331,6 +348,8 @@ async def submit_claim_reviews(
         content=f"Reviewed {len(decisions)} part{'s' if len(decisions) != 1 else ''} of the written case: {', '.join(summary_bits)}.",
         metadata={
             "session_id": str(session_id),
+            "snapshot_id": str(snapshot.id) if snapshot else None,
+            "notes": notes,
             "decisions": [
                 {
                     "claim_id": str(d["claim_id"]) if d.get("claim_id") else None,

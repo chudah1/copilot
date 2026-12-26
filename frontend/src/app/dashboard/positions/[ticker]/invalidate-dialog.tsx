@@ -3,6 +3,7 @@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { DecisionPrompt } from "@/components/dashboard/decision-prompt";
 
 interface InvalidateDialogProps {
   open: boolean;
@@ -41,34 +42,19 @@ export function InvalidateDialog({
           </p>
           <DialogTitle className="type-title text-[1.65rem] leading-tight">Close this {noun}</DialogTitle>
           <DialogDescription className="mt-2">
-            Use this when the core {noun} no longer holds. PenKeep will stop treating the position as intact.
+            This marks your {noun} as no longer true. It won’t sell your shares or remove the position.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid items-start gap-5 border-t border-border/60 px-5 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,18rem)]">
+        <div className="space-y-4 border-t border-border/60 px-5 py-5 sm:px-6">
+          {open && <DecisionPrompt moment="close" />}
           <Textarea
+            aria-label={placeholder}
             placeholder={placeholder}
             value={reason}
             onChange={(e) => onReasonChange(e.target.value)}
             className="min-h-40 border-border/70 bg-background/70"
           />
-          <aside className="space-y-3 border-t border-border/50 pt-4 lg:border-t-0 lg:pt-0">
-            <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="ui-label text-muted-foreground">
-                Use this when
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/78">
-                The core {noun} no longer holds, not when you only want to lower confidence or update details.
-              </p>
-            </div>
-            <div className="product-panel border border-border/60 bg-background/72 px-3 py-3">
-              <p className="ui-label text-muted-foreground">
-                Better alternative
-              </p>
-              <p className="mt-2 font-sans text-sm leading-relaxed text-foreground/75">
-                If it still broadly holds, lower confidence or edit the {noun} instead.
-              </p>
-            </div>
-          </aside>
+          <p className="text-sm text-muted-foreground">If only part has changed, you can cancel and edit the {noun} instead.</p>
         </div>
         <DialogFooter className="flex-wrap border-t border-border/60 px-5 py-4 sm:px-6">
           <Button variant="outline" className="w-full sm:w-auto" onClick={() => onOpenChange(false)}>Cancel</Button>

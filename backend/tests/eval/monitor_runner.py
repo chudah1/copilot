@@ -125,13 +125,9 @@ async def _judge_output(case: dict, output_severity: str, output_analysis: str, 
 
 
 async def _run_classification(case: dict) -> tuple[str, str, str] | None:
-    """Run event classification for a single case. Returns (severity, analysis, direction) or None on failure.
-
-    classify_event returns None both for genuine failures AND for skip decisions.
-    We disambiguate by returning ("skip", "", "") when None comes back — the runner
-    will then check whether that matches the expected severity.
-    """
-    from app.services.ai_monitor import classify_event
+    """A provider outage is a failed evaluation, never a correct skip."""
+    from app.services.ai_monitor import ClassificationCoverage, classify_event
+    diagnostics = ClassificationCoverage()
     inp = case["input"]
     result = await classify_event(
         why_own_it=inp["why_own_it"],
@@ -143,11 +139,10 @@ async def _run_classification(case: dict) -> tuple[str, str, str] | None:
         sector=inp.get("sector"),
         ticker=inp.get("ticker"),
         company_name=inp.get("company_name"),
+        diagnostics=diagnostics,
     )
     if result is None:
-        # Could be a genuine skip decision or an API failure.
-        # Treat as skip so the runner can score it correctly for skip-expected cases.
-        return "skip", "", ""
+        return None if diagnostics.unavailable else ("skip", "", "")
     return result.severity, result.analysis, result.direction
 
 

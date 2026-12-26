@@ -116,7 +116,7 @@ export default function RiskCheck({ ticker }: { ticker: string }) {
       if (msg.includes("429")) {
         toast.error("Too many requests — try again in an hour.");
       } else {
-        toast.error(msg);
+        toast.error("Couldn’t finish this check. Please try again.");
       }
     } finally {
       setLoading(false);

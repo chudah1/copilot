@@ -37,12 +37,42 @@ export function storeTokens(tokens: Tokens) {
   }
 }
 
+export function clearResearchSession() {
+  clearIdeaDrafts();
+  if (typeof window === "undefined") return;
+  try {
+    const tab = window.sessionStorage;
+    for (let i = tab.length - 1; i >= 0; i--) {
+      const key = tab.key(i);
+      if (key && (key.startsWith("penkeep:research:v1:") || key.startsWith("penkeep:reason:") ||
+        key === "dashboard_recent_review")) tab.removeItem(key);
+    }
+  } catch { /* Tab storage can be disabled independently. */ }
+  try {
+    window.localStorage.removeItem("copilot_onboarding_wizard");
+    window.localStorage.removeItem("dashboard_recent_review");
+  } catch { /* No persistent storage in this browser. */ }
+}
+
 export function clearStoredTokens() {
   tabTokens = null;
-  clearIdeaDrafts();
+  clearResearchSession();
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(ACCESS_TOKEN_KEY);
     window.localStorage.removeItem(REFRESH_TOKEN_KEY);
   } catch { /* No persistent storage in this browser. */ }
+}
+
+// Only real sign-ins change this marker. Rotating an access token must not
+// discard an unfinished answer in another tab.
+export const signInMarker = "penkeep:session-change";
+export function beginSession(tokens: Tokens) {
+  if (getStoredAccessToken()) clearResearchSession();
+  storeTokens(tokens);
+  try { window.localStorage.setItem(signInMarker, crypto.randomUUID()); } catch { /* tab only */ }
+}
+
+export function sessionChanged(event: StorageEvent) {
+  return event.key === signInMarker || event.key === null || (event.key === ACCESS_TOKEN_KEY && !event.newValue);
 }

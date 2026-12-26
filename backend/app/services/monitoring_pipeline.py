@@ -24,10 +24,11 @@ from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
-from app.services.ai_monitor import classify_event
+from app.services.ai_monitor import ClassificationCoverage, classify_event
 from app.services.conviction_log import EVIDENCE_RECEIVED, append_log_entry
 from app.services.embeddings import embed_texts
 from app.services.evidence_alert import is_analyst_forecast
+from app.services.macro_series import mentions_series, signal_fields, watched_series
 from app.services.news_watch import (
     NEWS_LIKE_EVENT_TYPES,
     NewsWatch,
@@ -84,6 +85,9 @@ def _event_title(ticker: str, candidate: dict[str, Any], claim_obj: Any | None) 
     evidence = candidate.get("evidence", {})
     clean = ticker.replace("_US_EQ", "").replace("_EQ", "")
 
+    if event_type == "macro_series_change":
+        return f"{evidence['series_label']}: new reading"
+
     if event_type == "earnings_surprise":
         surprise = evidence.get("recent_earnings_surprise_pct")
         if surprise is not None:
@@ -135,15 +139,16 @@ def signal_search_descriptors_from_claims(claims: list[Any] | None) -> list[dict
         claim_text = str(getattr(claim, "claim_text", "") or "").strip()
         for entity in (claim.entities or []):
             for signal in (entity.signals or []):
-                label = str(getattr(signal, "signal_label", "") or "").strip()
-                if not label:
+                if not getattr(signal, "active", False):
                     continue
                 rationale = str(getattr(signal, "rationale", "") or "").strip()
                 descriptors.append(
                     {
-                        "label": label,
+                        **signal_fields(signal, entity),
                         "claim_text": claim_text,
                         "rationale": rationale,
+                        "signal_id": str(signal.id),
+                        "claim_id": str(claim.id),
                     }
                 )
     return descriptors
@@ -166,6 +171,8 @@ def build_claim_signal_lookup(claims: list[Any] | None) -> tuple[dict[str, Any],
 def candidate_description_for_classifier(candidate: dict[str, Any]) -> str:
     evidence = candidate.get("evidence", {})
     event_desc = clean_text(candidate.get("description"))
+    if evidence.get("provider") == "yahoo_finance":
+        event_desc = f"Headline only (no article text): {event_desc}"
     proxy_rationale = evidence.get("proxy_rationale")
     proxy_signal_hint = evidence.get("proxy_signal_hint")
     if proxy_rationale:
@@ -469,6 +476,7 @@ async def expand_transcript_candidates_for_signals(
     # Active signal pairs (claim, signal, relation_type) — flattened. Capture
     # the scalar relation while the entity is already available so this
     # session-free pipeline never lazy-loads signal.entity later.
+    benchmarks = watched_series(claims)
     active_pairs: list[tuple[Any, Any, str | None]] = []
     for claim in claims:
         for entity in getattr(claim, "entities", []) or []:
@@ -486,6 +494,9 @@ async def expand_transcript_candidates_for_signals(
             continue
 
         for claim, signal, relation_type in active_pairs:
+            benchmark = benchmarks.get(str(signal.id))
+            if benchmark and not mentions_series(benchmark, full_text):
+                continue
             label = str(getattr(signal, "signal_label", "") or "").strip()
             claim_text = str(getattr(claim, "claim_text", "") or "").strip()
             rationale = str(getattr(signal, "rationale", "") or "").strip()
@@ -506,7 +517,7 @@ async def expand_transcript_candidates_for_signals(
                     smart = [str(item).strip() for item in existing_highlights if str(item).strip()]
                 elif existing_excerpt:
                     smart = [existing_excerpt]
-            if not smart:
+            if not smart or (benchmark and not mentions_series(benchmark, " ".join(smart))):
                 continue
 
             sig_id = str(signal.id)
@@ -544,6 +555,7 @@ async def classify_candidates_for_thesis(
     ticker: str | None = None,
     company_name: str | None = None,
     nw_matched: dict[int, tuple[NewsWatch, str, str]] | None = None,
+    diagnostics: ClassificationCoverage | None = None,
 ) -> list[tuple[dict[str, Any], str, str | None]]:
     # Qualitative news_watch matches (computed before noise filtering) use the
     # judge's verdict directly instead of the generic classifier.
@@ -607,6 +619,7 @@ async def classify_candidates_for_thesis(
             sector=sector,
             ticker=ticker,
             company_name=company_name,
+            diagnostics=diagnostics,
         )
         if classification is not None and classification.severity != "skip":
             # Propagate the classifier's direction so determine_verdict can
@@ -616,10 +629,23 @@ async def classify_candidates_for_thesis(
             # against mocked Classification objects in tests that predate
             # the direction field.
             direction = getattr(classification, "direction", None)
+            evidence_ref = candidate.setdefault("evidence", {})
+            severity, analysis = classification.severity, classification.analysis
+            headline_only = evidence_ref.get("provider") == "yahoo_finance"
+            if headline_only or candidate.get("event_type") == "macro_series_change":
+                # A reporting threshold is not a sell condition. Never turn a
+                # neutral direction into a warning via the severity fallback.
+                direction = direction or "neutral"
+                if direction != "threatens":
+                    severity = "info"
+                elif headline_only and severity == "thesis_breaking":
+                    severity = "warning"
+                if severity != classification.severity:
+                    # The original analysis includes an action for the old severity.
+                    analysis = None
             if direction:
-                evidence_ref = candidate.setdefault("evidence", {})
                 evidence_ref["signal_direction"] = direction
-            classified.append((candidate, classification.severity, classification.analysis))
+            classified.append((candidate, severity, analysis))
             continue
 
         # Signal-bound transcript windows are already thesis-linked by the time
@@ -830,7 +856,7 @@ async def persist_classified_candidates(
             source_url=source_url,
             ai_analysis=ai_analysis,
             raw_data={
-                "provider": settings.market_data_provider,
+                "provider": evidence.get("provider") or settings.market_data_provider,
                 "candidate_type": candidate["event_type"],
                 "evidence": evidence,
             },
@@ -888,7 +914,9 @@ async def persist_classified_candidates(
             signal_id=uuid.UUID(evidence_signal_id) if evidence_signal_id else None,
         )
 
-        if severity == "thesis_breaking" and thesis.status in ("active", "draft"):
+        if (severity == "thesis_breaking" and verdict in {"threatens", "review"}
+                and thesis.status in ("active", "draft")):
+            event.raw_data = {**(event.raw_data or {}), "opened_evidence_review": thesis.status}
             thesis.status = "needs_review"
 
     if events:

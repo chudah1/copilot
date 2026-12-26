@@ -2,13 +2,34 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  afterFirstReview,
+  matchesResearchListing,
   recoverWizardStateForMissingHolding,
   researchPosition,
   resolveInitialWizardState,
   selectLargestUncoveredHolding,
   type WizardState,
 } from "../src/lib/onboarding-wizard.ts";
-import type { Holding, Thesis } from "../src/types/index.ts";
+import type { Holding, Thesis, PortfolioPulse } from "../src/types/index.ts";
+
+test("a resolved review can invite one uncovered holding, never displace an active review", () => {
+  const holdings = [holding("first", "V", 1, 10, 10), holding("next", "MA", 1, 20, 20)];
+  const pulse = { pulses: [
+    { holding_id: "first", has_thesis: true, unresolved_event_count: 0, pulse_status: "intact" },
+    { holding_id: "next", has_thesis: false, unresolved_event_count: 0, pulse_status: "review", pulse_basis: "missing_case" },
+  ] } as PortfolioPulse;
+  assert.equal(afterFirstReview(holdings, pulse, "first")?.href, "/onboarding?source=next&holding_id=next");
+  pulse.pulses[1].pulse_basis = "case_review";
+  pulse.pulses[1].has_thesis = true;
+  assert.equal(afterFirstReview(holdings, pulse, "first"), null);
+  pulse.pulses[1].pulse_status = "intact";
+  assert.equal(afterFirstReview(holdings, pulse, "first")?.href, "/settings#digest-schedule");
+  assert.equal(afterFirstReview(holdings, null, "first"), null);
+  const initial = resolveInitialWizardState({
+    holdingId: "first", answer1: "old", answer2: "answer", investorProfile: "thesis_driven",
+  }, { queryHoldingId: "next", freshImport: false });
+  assert.equal(initial.answer1 + initial.answer2, "");
+});
 
 function holding(
   id: string,
@@ -48,8 +69,30 @@ test("an existing reason, including an unfinished draft, can only receive a note
   const owned = holding("position", "COST", 1, 500, null);
   for (const status of ["draft", "active", "needs_review"]) {
     const thesis = { holding_id: owned.id, status } as Thesis;
-    assert.deepEqual(researchPosition("COST", [owned], [thesis]), { action: "attach", holdingId: owned.id, thesis });
+    assert.deepEqual(researchPosition("COST", [owned], [thesis]), {
+      action: "attach", holdingId: owned.id, positionTicker: owned.ticker, thesis,
+    });
   }
+});
+
+test("legacy listings resolve to the same saved position and keep its URL", () => {
+  const imported = { ...holding("original", "V_US_EQ", 2, 50, null), canonical_ticker: "V" };
+  const thesis = { holding_id: imported.id, status: "active" } as Thesis;
+  assert.deepEqual(researchPosition("V", [imported], []), { action: "write", holdingId: imported.id });
+  assert.deepEqual(researchPosition("V", [imported], [thesis]), {
+    action: "attach", holdingId: imported.id, thesis, positionTicker: "V_US_EQ",
+  });
+  assert.deepEqual(researchPosition("V", [imported, holding("other", "V", 1, 70, null)], [thesis]),
+    { action: "ambiguous" });
+  assert.ok(matchesResearchListing("brk.b", { ticker: "BRK-B" }));
+  assert.ok(matchesResearchListing("BRK-B", { ticker: "BRK.B_US_EQ" }));
+  assert.ok(matchesResearchListing("V", { ticker: "V_US_EQ" })); // earlier API
+  assert.ok(matchesResearchListing("BARC.L", { ticker: "BARC_UK_EQ", canonical_ticker: "BARC.L" }));
+  assert.ok(matchesResearchListing("BARC_UK_EQ", { ticker: "BARC_UK_EQ", canonical_ticker: "BARC.L" }));
+  for (const ticker of ["V_UK_EQ", "V.L", "V_ZZ_EQ", "V_EQ", "V-A", "V_A_US_EQ"]) {
+    assert.equal(matchesResearchListing("V", { ticker }), false);
+  }
+  assert.equal(matchesResearchListing("BRK.A", { ticker: "BRK-B" }), false);
 });
 
 test("selects the largest uncovered holding by cost when live values are unavailable", () => {

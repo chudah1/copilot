@@ -1,6 +1,7 @@
 "use client";
 
 import { evidenceLabel } from "@/lib/evidence-label";
+import { decisionTitle } from "@/lib/decision-journal";
 import { useState } from "react";
 import { formatDate } from "@/lib/utils";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -51,12 +52,6 @@ const SEVERITY_COLOR: Record<string, string> = {
   low: "text-muted-foreground",
 };
 
-
-const BUCKET_LABELS: Record<string, string> = {
-  held: "Held",
-  exited: "Exited",
-  dismissed: "Dismissed",
-};
 
 function entryLabel(entryType: string) {
   return ENTRY_LABELS[entryType] ?? entryType.replaceAll("_", " ");
@@ -194,22 +189,14 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
   // content is the evidence description rather than a duplicate of the title.
   const isMergedEvidence = Boolean(entry.received_at);
 
-  const outcomeLabel =
-    entry.outcome === "broke"
-      ? "Thesis broke"
-      : entry.outcome === "held"
-        ? "Holding"
-        : "Open";
-  const outcomeCls =
-    entry.outcome === "broke"
-      ? "text-red-600 border-red-500/30"
-      : entry.outcome === "held"
-        ? "text-emerald-700 border-emerald-500/30"
-        : "text-muted-foreground/50 border-border/40";
-  const bucketLabel =
-    entry.bucket && BUCKET_LABELS[entry.bucket]
-      ? BUCKET_LABELS[entry.bucket]
-      : null;
+  const checkIn = typeof meta.session_id === "string"
+    ? decisionTitle({
+        source: "thesis_check_in",
+        verdict: entry.bucket ?? "",
+        action: typeof meta.thesis_action === "string" ? meta.thesis_action : null,
+        answers: Array.isArray(meta.decisions) ? meta.decisions : [],
+      })
+    : null;
 
   return (
     <div className="border border-border/60 bg-background/70 px-4 py-4">
@@ -233,18 +220,9 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
             </>
           )}
         </div>
-        <span
-          className={`ui-label border px-1.5 py-0.5 shrink-0 ${outcomeCls}`}
-        >
-          {outcomeLabel}
-        </span>
       </div>
 
-      {bucketLabel && (
-        <p className="mb-3 ui-label text-muted-foreground">
-          {bucketLabel} call
-        </p>
-      )}
+      {checkIn && <p className="mb-3 text-sm font-medium">{checkIn}</p>}
 
       {entry.event_title && (
         <div className="mb-3">
@@ -271,10 +249,10 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
       )}
 
       <div className="grid md:grid-cols-2 gap-3 empty:hidden">
-        {entry.bet_text && (
+        {entry.bet_text && entry.bucket !== "dismissed" && (
           <div className="border border-border/40 bg-muted/20 px-3 py-2.5">
             <p className="ui-label text-muted-foreground mb-1">
-              What you were relying on
+              {checkIn ? "What you reviewed" : "Your reason at the time"}
             </p>
             <p className="font-sans text-[13px] text-foreground/80 leading-snug">
               {entry.bet_text}
@@ -285,7 +263,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
         {entry.what_would_change_my_mind && (
           <div className="border border-border/40 bg-muted/20 px-3 py-2.5">
             <p className="ui-label text-muted-foreground mb-1">
-              Your exit condition
+              What would change your mind
             </p>
             <p className="font-sans text-[13px] text-foreground/80 leading-snug">
               {entry.what_would_change_my_mind}
@@ -316,7 +294,7 @@ function DecisionEntry({ entry }: { entry: ConvictionLogEntry }) {
         </div>
       ) : entry.follow_up_at ? (
         <p className="mt-3 text-xs text-primary/70">
-          Outcome check {formatDate(entry.follow_up_at)}
+          Next check {formatDate(entry.follow_up_at)}
         </p>
       ) : null}
     </div>
@@ -354,10 +332,10 @@ export function ConvictionLog({
           };
 
   const entries = data?.entries ?? [];
-  // Only reviewed evidence is a decision — received entries also carry an
-  // event_title now, but they are still waiting for a call.
+  // Whole-case decisions and claim check-ins don't need a single event title.
   const isDecision = (e: ConvictionLogEntry) =>
-    e.entry_type === "evidence_reviewed" && e.event_title != null;
+    (e.entry_type === "evidence_reviewed" || e.entry_type === "reason_invalidated") &&
+    Boolean(e.resolution_read || e.follow_up_at);
   const decisionEntries = entries.filter(isDecision);
   const resolvedDecisionEntries = decisionEntries.filter((entry) => Boolean(entry.resolution_read));
   const openDecisionEntries = decisionEntries.filter((entry) => !entry.resolution_read);
@@ -365,8 +343,6 @@ export function ConvictionLog({
   const visibleResolvedEntries = showResolved ? resolvedDecisionEntries : resolvedDecisionEntries.slice(0, 2);
   const visibleOpenEntries = showOpen ? openDecisionEntries : openDecisionEntries.slice(0, 2);
   const visibleTimelineEntries = showTimeline ? timelineEntries : timelineEntries.slice(0, 3);
-  const heldCount = resolvedDecisionEntries.filter((entry) => entry.outcome === "held").length;
-  const brokeCount = resolvedDecisionEntries.filter((entry) => entry.outcome === "broke").length;
   const noteCount = timelineEntries.filter((entry) => entry.entry_type === "manual_note").length;
 
   return (
@@ -378,7 +354,7 @@ export function ConvictionLog({
               {copy.title}
             </p>
             <p className="font-sans text-sm leading-relaxed text-foreground/80">
-              What you decided and what happened after the market had time to test it.
+              Your decisions and what we found at the next check.
             </p>
           </div>
         </div>
@@ -422,10 +398,10 @@ export function ConvictionLog({
           <div className="border border-border/60 bg-background/70 p-3">
             <div className="flex items-center gap-1">
               <p className="ui-label text-muted-foreground">
-                Tested calls
+                Follow-ups completed
               </p>
-              <InfoTip label="Tested calls">
-                Decisions that already reached a later read, such as a post-earnings or soft follow-up outcome.
+              <InfoTip label="Follow-ups completed">
+                We checked for later evidence or figures after these decisions.
               </InfoTip>
             </div>
             <p className="mt-2 type-figure text-lg leading-none text-foreground">
@@ -438,7 +414,7 @@ export function ConvictionLog({
                 Open follow-ups
               </p>
               <InfoTip label="Open follow-ups">
-                Decisions still waiting for the market to test the bet you made.
+                These checks run automatically. You don’t need to do anything.
               </InfoTip>
             </div>
             <p className="mt-2 type-figure text-lg leading-none text-foreground">
@@ -462,18 +438,10 @@ export function ConvictionLog({
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
                     <p className="ui-label text-muted-foreground">
-                      Tested calls
+                      Follow-ups completed
                     </p>
                     <p className="font-sans text-sm leading-relaxed text-foreground/80">
-                      Decisions that already came back with a later read.
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className="ui-label text-muted-foreground">
-                      Outcomes
-                    </p>
-                    <p className="mt-1 font-sans text-xs text-foreground/75">
-                      {heldCount} held · {brokeCount} broke
+                      What changed after each decision.
                     </p>
                   </div>
                 </div>
@@ -486,7 +454,7 @@ export function ConvictionLog({
                   onClick={() => setShowResolved((current) => !current)}
                   className="w-full border border-border/60 bg-background/60 px-4 py-3 ui-label text-primary transition-colors hover:border-primary/35"
                 >
-                  {showResolved ? "Show fewer tested calls" : `See all ${resolvedDecisionEntries.length} tested calls`}
+                  {showResolved ? "Show fewer follow-ups" : `See all ${resolvedDecisionEntries.length} completed follow-ups`}
                 </button>
               )}
             </section>
@@ -500,7 +468,7 @@ export function ConvictionLog({
                     Follow-ups still open
                   </p>
                   <p className="font-sans text-sm leading-relaxed text-foreground/80">
-                    Calls you already made that the market has not finished testing yet.
+                    We’ll check again after earnings or in 90 days if there’s no earnings date.
                   </p>
                 </div>
               </div>
@@ -512,7 +480,7 @@ export function ConvictionLog({
                   onClick={() => setShowOpen((current) => !current)}
                   className="w-full border border-border/60 bg-background/60 px-4 py-3 ui-label text-primary transition-colors hover:border-primary/35"
                 >
-                  {showOpen ? "Show fewer open calls" : `See all ${openDecisionEntries.length} open calls`}
+                  {showOpen ? "Show fewer follow-ups" : `See all ${openDecisionEntries.length} open follow-ups`}
                 </button>
               )}
             </section>

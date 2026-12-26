@@ -3,7 +3,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 
 from app.database import async_session
 from app.models.holding import Holding
@@ -11,6 +10,7 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.services.edgar import build_edgar_candidates, get_recent_8k_filings
 from app.services.monitoring_sources import record_sec_source
+from app.services.monitoring_guard import ThesisSnapshot
 from app.services.evidence_chunking import best_effort_persist_candidate_evidence_chunks
 from app.services.coverage import (
     STAGE_AFTER_CLASSIFICATION,
@@ -53,6 +53,19 @@ HIGH_MATERIALITY_ITEMS = frozenset({"1.02", "1.03", "2.01", "2.02", "2.05", "2.0
 _LOOKBACK_DAYS = 1  # EDGAR API is date-granular; dedup (edgar_accession) prevents re-firing within the day
 
 
+async def _finish_without_events(db, snapshot, coverage, *, no_candidates=False):
+    if no_candidates:
+        coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
+        coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)
+    coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
+    coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
+    coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
+    coverage.record_events_persisted(0)
+    if await snapshot.lock_current(db, coverage.holding_id, statuses=("active",)) is not None:
+        await coverage.persist(db)
+    await db.commit()
+
+
 async def run_edgar_watch():
     run_id = str(uuid.uuid4())
     since = (datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)).date()
@@ -61,13 +74,13 @@ async def run_edgar_watch():
     async with async_session() as db:
         result = await db.execute(
             select(Thesis, Holding)
-            .join(Holding, Thesis.holding_id == Holding.id)
-            .options(selectinload(Thesis.user))
-            .where(Thesis.status == "active")
+            .join(Holding, (Thesis.holding_id == Holding.id) & (Thesis.user_id == Holding.user_id))
+            .where(Thesis.status == "active", Thesis.invalidated_at.is_(None))
         )
         rows = result.all()
 
         for thesis, holding in rows:
+            snapshot = ThesisSnapshot.capture(thesis)
             coverage = CoveragePassBuilder(
                 thesis_id=thesis.id,
                 holding_id=holding.id,
@@ -81,14 +94,7 @@ async def run_edgar_watch():
                 logger.warning("edgar_watch EDGAR failure for %s (%s)", holding.ticker, type(exc).__name__)
                 await write_monitoring_gap(db, thesis.id, "edgar", "SEC filings unavailable.", run_id)
                 coverage.record_source("edgar_8k", candidates_returned=0, error="SEC filings unavailable.")
-                coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
-                coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)
-                coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
-                coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
-                coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
-                coverage.record_events_persisted(0)
-                await coverage.persist(db)
-                await db.commit()
+                await _finish_without_events(db, snapshot, coverage, no_candidates=True)
                 continue
 
             # Filter to high-materiality items only
@@ -97,27 +103,9 @@ async def run_edgar_watch():
                 if any(item in HIGH_MATERIALITY_ITEMS for item in f.items)
             ]
             record_sec_source(coverage, "edgar_8k", len(high_mat_filings), diagnostics)
-            if not high_mat_filings:
-                coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
-                coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)
-                coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
-                coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
-                coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
-                coverage.record_events_persisted(0)
-                await coverage.persist(db)
-                await db.commit()
-                continue
-
-            candidates = build_edgar_candidates(holding.ticker, high_mat_filings)
+            candidates = build_edgar_candidates(holding.ticker, high_mat_filings) if high_mat_filings else []
             if not candidates:
-                coverage.record_stage(STAGE_CANDIDATES_GENERATED, 0)
-                coverage.record_stage(STAGE_AFTER_NOISE_FILTER, 0)
-                coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
-                coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
-                coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
-                coverage.record_events_persisted(0)
-                await coverage.persist(db)
-                await db.commit()
+                await _finish_without_events(db, snapshot, coverage, no_candidates=True)
                 continue
 
             decomposition = await load_active_decomposition(db, thesis.id)
@@ -160,12 +148,7 @@ async def run_edgar_watch():
             coverage.record_stage(STAGE_AFTER_NOISE_FILTER, len(candidates))
 
             if not candidates:
-                coverage.record_stage(STAGE_AFTER_CLASSIFICATION, 0)
-                coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
-                coverage.record_stage(STAGE_EVENTS_PERSISTED, 0)
-                coverage.record_events_persisted(0)
-                await coverage.persist(db)
-                await db.commit()
+                await _finish_without_events(db, snapshot, coverage)
                 continue
 
             investor_profile = await load_investor_profile(db, thesis.user_id)
@@ -177,6 +160,7 @@ async def run_edgar_watch():
                 ticker=holding.ticker,
                 company_name=holding.name,
                 nw_matched=nw_matched,
+                diagnostics=coverage.classification,
             )
 
             # apply_priority_suppression takes list of (candidate, severity) tuples
@@ -189,6 +173,11 @@ async def run_edgar_watch():
             surviving_set = {id(c) for c, _ in suppression.classified}
             classified = [(c, s, a) for c, s, a in classified if id(c) in surviving_set]
 
+            current = await snapshot.lock_current(db, holding.id, statuses=("active",))
+            if current is None:
+                await db.commit()  # Release locks without expiring the remaining rows.
+                continue
+            thesis, holding = current
             created_event_ids: list[uuid.UUID] = []
             persisted_events: list[MonitoringEvent] = []
             status_before = thesis.status
@@ -206,7 +195,7 @@ async def run_edgar_watch():
                     persisted_events_out=persisted_events,
                 )
             coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
-            coverage.record_events_persisted(len(created_event_ids))
+            coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
             await coverage.persist(db)
             from app.services.alerts import prepare_monitoring_alert
 

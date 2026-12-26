@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.holding import HoldingResponse
 
@@ -105,7 +105,8 @@ class DashboardCoachMemoryResponse(BaseModel):
 
 
 class DashboardCoachFeedbackRequest(BaseModel):
-    advice_key: str
+    # Keys beginning with @ are reserved for previously linked decisions.
+    advice_key: str = Field(min_length=1, max_length=160, pattern=r"^[^@]")
     mode: str
     event: str  # presented | acted | skipped
     holding_id: uuid.UUID | None = None

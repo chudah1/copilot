@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.monitoring_event import MonitoringEvent
+from app.models.decision_snapshot import DecisionSnapshot
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
@@ -65,9 +66,8 @@ def _apply_review_action(
         return
 
     if action in IGNORE_ACTIONS:
-        if thesis.status != "invalidated":
-            thesis.status = "active"
-            thesis.updated_at = now
+        # Removing one item is not a decision to reactivate a case that is
+        # awaiting a rewrite or a review.
         return
 
     if action == "lowered_confidence":
@@ -83,6 +83,46 @@ def _apply_review_action(
         thesis.invalidated_at = now
         thesis.invalidation_reason = _default_invalidation_reason(event, notes)
         thesis.updated_at = now
+
+
+async def _clear_automatic_review(db: AsyncSession, thesis: Thesis, event: MonitoringEvent) -> None:
+    """Clear only a monitoring request, never an investor's unfinished review."""
+    if thesis.status != "needs_review" or event.verdict in ("supports", "neutral"):
+        return
+    from app.services.claim_review import compute_check_in
+
+    # The review was inserted by foreign key, not appended to this relationship.
+    await db.flush()
+    db.expire(event, ["reviews"])
+    if any(state.needs_review for state in await compute_check_in(db, thesis)):
+        return
+
+    last_decision = await db.scalar(
+        select(DecisionSnapshot).where(
+            DecisionSnapshot.user_id == thesis.user_id, DecisionSnapshot.thesis_id == thesis.id,
+            DecisionSnapshot.bucket != "dismissed",
+        ).order_by(DecisionSnapshot.decided_at.desc()).limit(1)
+    )
+    # The event that opened the review may have been dismissed first. Look
+    # back only as far as the last explicit decision on the case.
+    opened = select(MonitoringEvent.raw_data).where(
+        MonitoringEvent.thesis_id == thesis.id, MonitoringEvent.severity == "thesis_breaking",
+        MonitoringEvent.raw_data["opened_evidence_review"].as_string().in_(["active", "draft"]),
+    )
+    if last_decision:
+        opened = opened.where(MonitoringEvent.created_at > last_decision.decided_at)
+    marker = await db.scalar(opened.order_by(MonitoringEvent.created_at.desc()).limit(1))
+    if marker:
+        thesis.status = marker["opened_evidence_review"]
+    elif event.severity == "thesis_breaking" and not (event.raw_data or {}).get("opened_evidence_review"):
+        # Legacy alerts have no transition marker. Preserve explicit requests
+        # to revisit the reason even if this was the last challenging item.
+        if last_decision and (
+            last_decision.verdict in ("no", "not_sure")
+            or (last_decision.condition_snapshot or {}).get("thesis_action") == "rewrite"
+        ):
+            return
+        thesis.status = "active"
 
 
 async def _apply_signal_decay(
@@ -194,6 +234,8 @@ async def review_monitoring_event(
         notes=notes,
         now=review_time,
     )
+    if action in IGNORE_ACTIONS:
+        await _clear_automatic_review(db, thesis, event)
 
     signal = await _load_signal(db, event.signal_id)
     await _apply_signal_decay(

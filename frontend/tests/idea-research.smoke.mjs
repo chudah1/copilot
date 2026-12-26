@@ -51,7 +51,10 @@ test("mobile idea research stays private, survives a report visit, and can be sa
 
   async function openIdeas(signedIn) {
     const page = await browser.newPage({ baseURL, viewport: { width: 375, height: 812 } });
-    if (signedIn) await page.addInitScript(() => localStorage.setItem("penkeep_access_token", "test-session"));
+    if (signedIn) {
+      await page.context().addCookies([{ name: "access_token", value: "test-session", url: baseURL }]);
+      await page.addInitScript(() => localStorage.setItem("penkeep_access_token", "test-session"));
+    }
     await page.route("**/api/**", route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
@@ -64,6 +67,7 @@ test("mobile idea research stays private, survives a report visit, and can be sa
       const reply = (json, status = 200) => route.fulfill({ status, headers, json });
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
       if (path === "/api/auth/me" && signedIn) return reply({ id: "test-user" });
+      if (path === "/api/portfolio/holdings" || path === "/api/theses/current") return reply([]);
       if (path === "/api/research/following") return reply([]);
       if (path === "/api/research/ideas/explore" && request.method() === "POST") {
         const body = request.postDataJSON();
@@ -140,6 +144,26 @@ test("mobile idea research stays private, survives a report visit, and can be sa
   await guest.getByText(idea.title).first().waitFor();
   assert.deepEqual(submissions, [{ question }], "Back should restore the result without generating it again");
   assert.deepEqual(saves, []);
+  const privateQuestion = "Do operating costs still grow more slowly than sales?";
+  async function useFinding(page) {
+    assert.equal(await page.getByRole("button", { name: /I own MA/ }).count(), 0);
+    await page.getByRole("button", { name: /I own V / }).click();
+    const dialog = page.getByRole("dialog", { name: "Your question for Visa" });
+    const field = dialog.getByRole("textbox");
+    assert.equal(await field.inputValue(), idea.companies[0].check);
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await field.fill("x".repeat(301));
+    const proceed = dialog.getByRole("button", { name: "Continue to my position" });
+    assert.equal(await proceed.isDisabled(), true);
+    await field.fill(privateQuestion);
+    await proceed.click();
+    const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("penkeep:research:v1:V")));
+    assert.equal(stored.research.questions[0].question, privateQuestion);
+    assert.equal(stored.research.questions[0].sources[0].url, archive);
+  }
+  await useFinding(guest);
+  await guest.waitForURL(url => ["/login", "/register"].includes(url.pathname));
+  assert.equal(new URL(guest.url()).searchParams.get("next"), "/connect?source=research&ticker=V");
 
   const member = await openIdeas(true);
   await member.getByRole("button", { name: example }).click();
@@ -160,4 +184,8 @@ test("mobile idea research stays private, survives a report visit, and can be sa
   await member.getByText(idea.title).first().waitFor();
   await member.getByRole("button", { name: "Try an example update" }).waitFor();
   assert.equal(submissions.length, 2, "Reopening a saved idea should not regenerate it");
+  await useFinding(member);
+  await member.getByRole("heading", { name: "Add V to your portfolio" }).waitFor();
+  assert.equal(new URL(member.url()).search, "?source=research&ticker=V");
+  assert.equal(saves.length, 1);
 });

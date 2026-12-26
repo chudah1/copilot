@@ -8,6 +8,7 @@ from app.models.dashboard_coach_advice import DashboardCoachAdvice
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.services.dashboard_coach import (
+    classify_snapshot_outcome,
     get_dashboard_coach_memory,
     record_dashboard_coach_feedback,
     sync_dashboard_coach_outcome_for_snapshot,
@@ -75,6 +76,13 @@ async def test_dashboard_coach_feedback_records_presented_skipped_and_acted(
     assert data["mode_stats"]["close_open_loop"]["presented_count"] == 1
     assert data["mode_stats"]["close_open_loop"]["skipped_count"] == 1
     assert data["mode_stats"]["close_open_loop"]["acted_count"] == 1
+
+    reserved = await client.post(
+        "/api/dashboard/coach-feedback",
+        headers=auth_headers,
+        json={"advice_key": "@linked:old", "mode": "close_open_loop", "event": "acted"},
+    )
+    assert reserved.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -213,3 +221,29 @@ async def test_dashboard_coach_memory_tracks_helpful_outcomes_after_snapshot_res
     assert mode_stats.resolved_count == 1
     assert mode_stats.helpful_count == 1
     assert mode_stats.hurt_count == 0
+
+    # A later decision on the same prompt must not overwrite the first one.
+    # A dashboard refresh after the click should not swallow the click either.
+    again_at = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    for event in ("presented", "acted", "presented"):
+        await record_dashboard_coach_feedback(
+            db, user_id=test_user.id, advice_key="pattern_under_pressure:holding:nvda",
+            mode="pattern_under_pressure", holding_id=holding.id, thesis_id=thesis.id,
+            event=event, now=again_at,
+        )
+    second = await capture_check_in_decision(
+        db, thesis=thesis, holding=holding, bet_text="Demand is still strong", exited=False, now=again_at,
+    )
+    assert second is not None
+    second.resolved_at = datetime(2026, 9, 11, 12, 0, tzinfo=timezone.utc)
+    second.resolution_json = {"conditions": [{"held": False}]}
+    await sync_dashboard_coach_outcome_for_snapshot(db, snapshot=second, now=second.resolved_at)
+    await db.commit()
+    memory = await get_dashboard_coach_memory(db, user_id=test_user.id)
+    stats = memory.mode_stats["pattern_under_pressure"]
+    assert (stats.acted_count, stats.resolved_count, stats.helpful_count, stats.hurt_count) == (2, 2, 1, 1)
+    assert linked_advice.decision_snapshot_id == snapshot.id
+
+    for action in ("rewrite", "keep_lowered"):
+        snapshot.condition_snapshot = {"thesis_action": action}
+        assert classify_snapshot_outcome(snapshot) is None

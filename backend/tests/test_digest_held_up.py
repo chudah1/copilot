@@ -92,7 +92,8 @@ def test_monitoring_receipt_treats_support_only_week_as_quiet_plus_reinforcement
 def test_render_digest_does_not_claim_nothing_touched_the_thesis_when_only_supports_exist():
     html = _render_digest_html(
         holdings_with_theses=[],
-        events_data=[_event("NVDA", "supports", title="Management reaffirmed demand")],
+        events_data=[_event("NVDA", "supports", title="Management reaffirmed demand"),
+                     _event("NVDA", "supports", title="Second report")],
         observations={"stable_holdings": [], "missing_theses": [], "stale_theses": [], "concentration_warnings": ""},
         headline="1 of your reasons held up this week.",
         monitoring_receipt="Checked 1 holding — all quiet. 1 supportive signal surfaced.",
@@ -104,3 +105,5 @@ def test_render_digest_does_not_claim_nothing_touched_the_thesis_when_only_suppo
     )
     assert "Nothing challenged what you&apos;re watching this week. Some evidence reinforced it." in html
     assert "Nothing landed that touched what you&apos;re watching." not in html
+    assert "View evidence" not in html
+    assert "Second report" not in html

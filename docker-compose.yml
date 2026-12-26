@@ -19,7 +19,8 @@ name: penkeep-dev
 
 services:
   db:
-    image: postgres:16-alpine
+    # The embedding migrations run CREATE EXTENSION vector on PostgreSQL.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: copilot
       POSTGRES_PASSWORD: copilot

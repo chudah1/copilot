@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { HistoricalAuditCard } from "./historical-audit-card";
 import { evidenceSourceUrl, firstEvidenceCheckStatus, type EvidenceCheckPass } from "@/lib/first-evidence-check";
+import { CheckReceipt } from "./check-receipt";
 import { cleanRichText } from "@/lib/text";
 import type { HistoricalAuditResponse, MonitoringEvent, Thesis } from "@/types";
 
@@ -46,7 +47,7 @@ export function FirstEvidenceCheck({
           <blockquote className="mt-2 whitespace-pre-line break-words font-sans text-sm leading-relaxed text-foreground/90">{thesis.why_own_it}</blockquote>
         </div>
         <div className="min-w-0">
-          <h3 className="font-sans text-xs font-medium text-muted-foreground">{checksConfirmed ? "What we’re watching" : "What we’re checking"}</h3>
+          <h3 className="font-sans text-xs font-medium text-muted-foreground">{checksConfirmed ? "Selected checks" : "What matters to your reason"}</h3>
           {previewItems.length > 0 ? (
             <ul className="mt-2 list-disc space-y-1 pl-4 font-sans text-sm leading-relaxed text-foreground/90">
               {previewItems.slice(0, 3).map((item) => <li key={item.key}>{item.label}</li>)}
@@ -78,7 +79,8 @@ export function FirstEvidenceCheck({
               {pass?.finished_at ? "We couldn’t complete the latest check." : "We couldn’t confirm a result yet."} Use Check now under More to try again.
             </p>
           )}
-          {status === "partial" && <p className={finding ? "mt-2 text-muted-foreground" : undefined}>Some sources couldn’t be checked. {finding ? "The finding above is from the sources we could check." : "We found nothing directly relevant in the sources we could check."}</p>}
+          {status === "partial" && <p className={finding ? "mt-2 text-muted-foreground" : undefined}>We only completed part of the check.</p>}
+          <CheckReceipt pass={pass} />
         </div>
       </div>
 

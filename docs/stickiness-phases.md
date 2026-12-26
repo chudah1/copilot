@@ -1,47 +1,41 @@
 # PenKeep Stickiness Phases
 
-The current foundation is in place: positions, reasons/theses, monitoring, review flows, decision snapshots, open follow-ups, and behavioral memory now connect into one product flow.
+## Implemented workflows · validation still pending
 
-## Remaining phases
+These are implementation notes. The success signals below need real users and
+enough time for follow-ups and weekly returns. Start with the [pilot](research-first-plan.md#phase-12b-ten-first-visits).
 
-### 1. Make the weekly return loop unavoidable
+### 1. Weekly review
 
-- Turn the weekly digest into a short action queue, not an archive of information.
-- Show what changed, why it matters to the user's own view, and the one decision to make next.
-- Carry unfinished follow-ups into the next review until the user closes or dismisses them.
+- The digest points to up to three outstanding actions, one per position. Opening a saved digest checks whether each action is still due.
+- Unfinished work carries forward. A missing, incomplete or stale check cannot count toward a quiet week.
 - Success signal: users return weekly and complete at least one meaningful review.
 
-### 2. Close the evidence-to-decision loop
+### 2. Evidence and decisions
 
-- Make every important monitoring event resolve into a clear action: reaffirm, lower confidence, rewrite, or exit.
-- Show the outcome of prior decisions when the same assumption is tested again.
-- Keep supporting evidence quiet and reserve attention for evidence that changes the decision.
+- Reviews show which assumptions are challenged, the evidence and any previous outcome for that assumption. Supporting evidence alone doesn't ask for a decision.
+- Users can reaffirm, lower confidence, rewrite or close their case. A rewrite stays open until saved. Closing a case doesn't record a trade.
 - Success signal: fewer unresolved reviews and more decisions recorded while evidence is fresh.
 
-### 3. Turn behavioral memory into a product advantage
+### 3. Personal patterns
 
-- Surface portfolio-level patterns at the moment they can change behavior, not only in quarterly review.
-- Compare prompted decisions with eventual outcomes and explain the pattern in plain language.
-- Give users a small, specific intervention before adding, selling, or dismissing evidence.
+- When enough past decisions have outcomes, show the relevant pattern before adding to a position, simulating a trade, closing a case or dismissing evidence.
 - Success signal: users act on a personal pattern insight and return to see whether it held up.
 
-### 4. Make monitoring trustworthy and current
+### 4. Monitoring reliability
 
-- Ground generated checks in current filings, earnings, market data, and cited sources.
-- Make provider fallbacks, stale data, missing data, and AI-credit failures visible without breaking the workflow.
-- Show exactly what each check watches, when it was last evaluated, and why it reached its verdict.
+- Each new check records its sources, selected signals and resulting evidence. Receipts distinguish partial coverage, backup sources, model failures and checks over 48 hours old.
+- A result for a reason that changed during the check cannot create a new alert. A provider failure isn't evidence against the case.
 - Success signal: users trust an alert enough to review it instead of treating the product as another noisy feed.
 
-### 5. Tighten activation and expansion
+### 5. First position and next steps
 
-- Get a new user from import to one confirmed, monitored position as quickly as possible.
-- Use the first useful review to invite the next holding, digest, or decision checkpoint.
-- Keep the dashboard value-first for users who arrive without a written thesis or reason.
+- An empty portfolio starts with company or idea research. A dated filing figure and editable question can travel from an idea into a written case.
+- Import starts with the largest uncovered holding. Saving a reason opens its first check. After a first review, offer another uncovered position or the digest schedule.
 - Success signal: users complete one monitored position, then voluntarily add another or return for the next review.
 
-### 6. Instrument PMF before adding more surface area
+### 6. Measure completion and return
 
-- Track activation, first monitored position, first evidence review, first decision, weekly return, and follow-up closure.
-- Segment these metrics between thesis-driven and hearsay-driven users.
-- Use real behavior to decide which workflow deserves deeper investment before expanding features.
+- The [private report](decision-metrics.md) counts opted-in browsers that save a reason, see a monitoring result, review evidence, decide, return and close a follow-up.
+- Only an explicit investing-style choice selects a segment. Unknown stays separate. Browser counts do not identify a person or prove the steps were for the same position.
 - Success signal: retention and completed decision loops improve for a clearly defined first user segment.

@@ -260,7 +260,9 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
             )
             text = (resp.choices[0].message.content or "").strip()
             data = json.loads(strip_code_fences(text))
-            matches = bool(data.get("matches"))
+            if not isinstance(data.get("matches"), bool):
+                raise ValueError("Missing news watch verdict")
+            matches = data["matches"]
             severity = data.get("severity")
             if severity not in {"info", "warning", "thesis_breaking"}:
                 severity = "warning" if matches else "info"
@@ -269,7 +271,7 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
             return NewsWatchVerdict(matches=matches, severity=severity, reason=str(data.get("reason") or ""))
         except Exception as exc:
             openai_failed = True
-            logger.warning("OpenAI news_watch judge failed (%s), trying Anthropic: %s", type(exc).__name__, exc)
+            logger.warning("OpenAI news_watch judge failed (%s)", type(exc).__name__)
 
     if settings.anthropic_api_key:
         try:
@@ -284,7 +286,9 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
                 timeout=30.0,
             )
             data = json.loads(strip_code_fences(resp.content[0].text.strip()))
-            matches = bool(data.get("matches"))
+            if not isinstance(data.get("matches"), bool):
+                raise ValueError("Missing news watch verdict")
+            matches = data["matches"]
             severity = data.get("severity")
             if severity not in {"info", "warning", "thesis_breaking"}:
                 severity = "warning" if matches else "info"
@@ -294,7 +298,7 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
                 logger.info("Anthropic news_watch fallback succeeded")
             return NewsWatchVerdict(matches=matches, severity=severity, reason=str(data.get("reason") or ""))
         except Exception as exc:
-            logger.error("Anthropic news_watch judge also failed (%s): %s", type(exc).__name__, exc)
+            logger.error("Anthropic news_watch judge failed (%s)", type(exc).__name__)
 
     return NewsWatchVerdict(matches=False, severity="info", reason="judge unavailable")
 

@@ -36,13 +36,15 @@ export default function PrivacyPage() {
       <Section title="Usage preferences" id="usage">
         <p>
           If you allow it, we count visits, reports opened, signups, follows, saved reasons and return visits.
+          We also count when you see a completed check, review evidence, make a decision or finish a follow-up.
+          We group these counts by the investing style you select during setup, if you choose one.
           We also measure how long it takes to open a first report or follow a company.
           Declining won’t change what you can do in penKeep.
         </p>
         <UsagePreferences inline />
         <p>
           We remember your choice in this browser for 90 days. If you agree, we use a random browser ID.
-          The usage records don’t contain your name, email, tickers or notes.
+          The usage records don’t contain your account ID, name, email, tickers, notes or the decisions you made.
           We log timings separately, without the browser ID.
         </p>
         <p>

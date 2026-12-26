@@ -89,13 +89,10 @@ function coachOutcomeSummary(memory: DashboardCoachMemory | null | undefined, mo
   const modeStats = memory?.mode_stats[mode];
   if (!modeStats || modeStats.resolved_count === 0) return null;
 
-  if (modeStats.hurt_count > modeStats.helpful_count) {
-    return "Similar acted prompts have more often aged badly than cleanly. PenKeep is pushing for tighter closure now.";
-  }
-  if (modeStats.helpful_count > 0) {
-    return `When you acted on similar prompts, the later read held up ${modeStats.helpful_count} time${modeStats.helpful_count === 1 ? "" : "s"}.`;
-  }
-  return `PenKeep has ${modeStats.resolved_count} resolved prompt${modeStats.resolved_count === 1 ? "" : "s"} of this type to learn from.`;
+  const compared = modeStats.helpful_count + modeStats.hurt_count;
+  return compared
+    ? `After similar prompts, ${modeStats.helpful_count} of ${compared} comparable follow-ups matched your decision.`
+    : "We couldn’t compare the follow-ups for similar prompts with your decisions.";
 }
 
 function coachMemoryNote(memory: DashboardCoachMemory | null | undefined, mode: string) {
@@ -111,7 +108,7 @@ function coachMemoryNote(memory: DashboardCoachMemory | null | undefined, mode: 
     memory.last_mode === mode &&
     modeStats.skipped_count > 0
   ) {
-    return `You skipped ${modeStats.skipped_count} similar prompt${modeStats.skipped_count === 1 ? "" : "s"} before this one, so PenKeep is narrowing the next move instead of broadening the read.`;
+    return `You skipped ${modeStats.skipped_count} similar prompt${modeStats.skipped_count === 1 ? "" : "s"}.`;
   }
 
   if (
@@ -119,7 +116,7 @@ function coachMemoryNote(memory: DashboardCoachMemory | null | undefined, mode: 
     memory.last_mode === mode &&
     modeStats.acted_count > 0
   ) {
-    return "You usually act on this kind of prompt. PenKeep is leaning into the shortest path to the next decision.";
+    return `You acted on ${modeStats.acted_count} similar prompt${modeStats.acted_count === 1 ? "" : "s"}.`;
   }
 
   return null;
@@ -130,9 +127,9 @@ function coachLearningStat(memory: DashboardCoachMemory | null | undefined, mode
   if (!modeStats) return null;
   if (modeStats.resolved_count > 0) {
     if (modeStats.hurt_count > modeStats.helpful_count) {
-      return { label: "Turned worse", value: String(modeStats.hurt_count) };
+      return { label: "Went against", value: String(modeStats.hurt_count) };
     }
-    return { label: "Held up", value: String(modeStats.helpful_count) };
+    return modeStats.helpful_count > 0 ? { label: "Matched", value: String(modeStats.helpful_count) } : null;
   }
   if (modeStats.acted_count > 0) {
     return { label: "Taken before", value: String(modeStats.acted_count) };
@@ -144,7 +141,7 @@ function coachAvoidanceStat(memory: DashboardCoachMemory | null | undefined, mod
   const modeStats = memory?.mode_stats[mode];
   if (!modeStats) return null;
   if (modeStats.resolved_count > 0 && modeStats.hurt_count > 0) {
-    return { label: "Turned worse", value: String(modeStats.hurt_count) };
+    return { label: "Went against", value: String(modeStats.hurt_count) };
   }
   if (modeStats.skipped_count > 0) {
     return { label: "Skipped before", value: String(modeStats.skipped_count) };
@@ -175,16 +172,7 @@ function patternPressureContext(args: {
   const assumption = assumptionLabel(topDecision, investorProfile);
   const loopTail = openLoops.length > 0 ? ` ${loopCountContext(openLoops)}` : "";
 
-  switch (memory.primary_pattern?.kind) {
-    case "attention":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to notice the early warning, then leave the review open.${loopTail}`;
-    case "conviction":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to hold without resolving the same question.${loopTail}`;
-    case "exit":
-      return `${ticker} is testing ${assumption}. Your recent pattern is to wait until several warnings have arrived before selling.${loopTail}`;
-    default:
-      return `${ticker} is getting tested right now. ${assumption} is the question under stress.${loopTail}`;
-  }
+  return `Does the new evidence for ${ticker} change your view on ${assumption}? ${memory.primary_pattern?.headline ?? ""}${loopTail}`.trim();
 }
 
 function sharpenCaseContext(
@@ -295,7 +283,7 @@ export function deriveDashboardCoach(args: {
         patternKind: memory.primary_pattern.kind,
       },
       eyebrow: "Next move",
-      chip: "Pattern showing up",
+      chip: "Past decisions",
       title: `${cleanTicker(topDecision.holding.ticker)} has new evidence to review.`,
       body: patternPressureContext({ memory, topDecision, openLoops, investorProfile }),
       context: coachMemoryNote(coachMemory, mode) ?? `Seen ${memory.primary_pattern.instances} times across ${memory.resolved_count} tested decision${memory.resolved_count === 1 ? "" : "s"}.`,

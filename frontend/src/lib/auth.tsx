@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useState, ReactNode, startTransit
 import { useRouter } from "next/navigation";
 import { api } from "./api";
 import { getApiBaseUrl } from "./api-base";
-import { clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, storeTokens } from "./auth-tokens";
+import { beginSession, clearResearchSession, clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, sessionChanged, storeTokens } from "./auth-tokens";
 import { safeAuthRedirect } from "./auth-redirect";
 import type { TokenResponse } from "@/types";
 
@@ -84,11 +84,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     void checkAuth();
+    function syncSession(event: StorageEvent) {
+      if (event.storageArea !== window.localStorage || !sessionChanged(event)) return;
+      clearResearchSession();
+      window.location.reload();
+    }
+    window.addEventListener("storage", syncSession);
+    return () => window.removeEventListener("storage", syncSession);
   }, []);
 
   const login = async (email: string, password: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/login", { email, password });
-    storeTokens(tokens);
+    beginSession(tokens);
     // Urgent (non-transition) so React commits the state before router.push
     // navigates. Belt-and-braces with the AuthGuard's stored-token fallback.
     setIsAuthenticated(true);
@@ -97,14 +104,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = async (email: string, password: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/register", { email, password });
-    storeTokens(tokens);
+    beginSession(tokens);
     setIsAuthenticated(true);
     router.push(safeAuthRedirect(redirectTo, "/research"));
   };
 
   const googleLogin = async (credential: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/google", { credential });
-    storeTokens(tokens);
+    beginSession(tokens);
     setIsAuthenticated(true);
     router.push(safeAuthRedirect(redirectTo, "/dashboard"));
   };

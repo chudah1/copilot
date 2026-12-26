@@ -7,14 +7,14 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import async_session
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.monitoring_event import MonitoringEvent
-from app.services.check_now import HoldingSnapshot, ThesisSnapshot
+from app.services.check_now import HoldingSnapshot
+from app.services.monitoring_guard import ThesisSnapshot
 from app.services.monitoring import check_metric_watch_hints
 from app.services.market_data import CompanyData, shortlist_qualitative_candidates
 from app.services.monitoring_sources import collect_monitoring_sources, fetch_monitoring_company
@@ -171,20 +171,9 @@ def _generate_proxy_candidates(
 
 
 @dataclass(frozen=True)
-class UserSnapshot:
-    """Just what the alert helpers need — email + preferences. Snapshotted
-    up front so the per-thesis pipeline can send emails without holding the
-    DB session across LLM latency."""
-    id: uuid.UUID
-    email: str | None
-    preferences: dict | None
-
-
-@dataclass(frozen=True)
 class MonitoringContext:
     thesis: ThesisSnapshot
     holding: HoldingSnapshot
-    user: UserSnapshot
 
 
 def _session_factory(bind) -> async_sessionmaker:
@@ -203,27 +192,6 @@ def _snapshot_holding(holding: Holding) -> HoldingSnapshot:
         current_price=previous_market_price(holding),
         current_value=float(holding.current_value) if holding.current_value is not None else None,
         currency=holding.currency,
-    )
-
-
-def _snapshot_thesis(thesis: Thesis) -> ThesisSnapshot:
-    return ThesisSnapshot(
-        id=thesis.id,
-        user_id=thesis.user_id,
-        created_at=thesis.created_at,
-        interpretation=thesis.interpretation,
-        why_own_it=thesis.why_own_it,
-        must_remain_true=thesis.must_remain_true,
-        what_would_change_my_mind=thesis.what_would_change_my_mind,
-        ai_summary=thesis.ai_summary,
-    )
-
-
-def _snapshot_user(user) -> UserSnapshot:
-    return UserSnapshot(
-        id=user.id,
-        email=getattr(user, "email", None),
-        preferences=getattr(user, "preferences", None),
     )
 
 
@@ -246,7 +214,7 @@ async def _process_monitoring_thesis(
             signal_id: str(signal.signal_label or "")
             for signal_id, signal in signals_by_id.items()
         }
-        investor_profile = await load_investor_profile(prep_db, ctx.user.id)
+        investor_profile = await load_investor_profile(prep_db, ctx.thesis.user_id)
 
     signal_descriptors = signal_search_descriptors_from_claims(claims)
     company_data, candidates = await collect_monitoring_sources(
@@ -281,7 +249,7 @@ async def _process_monitoring_thesis(
             details={"checked": checked, "failed": failed, "status": "partial"} if checked and failed else None,
         )
     if coverage.status == "unavailable":
-        await persist_failed_pass(session_factory, coverage, "No evidence sources were available.")
+        await persist_failed_pass(session_factory, coverage, "No evidence sources were available.", snapshot=ctx.thesis)
         return
     coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
 
@@ -347,6 +315,7 @@ async def _process_monitoring_thesis(
             ticker=ctx.holding.ticker,
             company_name=ctx.holding.name,
             nw_matched=nw_matched,
+            diagnostics=coverage.classification,
         )
         coverage.record_stage(STAGE_AFTER_CLASSIFICATION, len(classified))
         suppression = await apply_priority_suppression(
@@ -363,27 +332,11 @@ async def _process_monitoring_thesis(
     # Phase 4: write session (persist events + apply_market_price + refresh_health + commit)
     pending_alert = None
     async with session_factory() as write_db:
-        live_holding = (
-            await write_db.execute(
-                select(Holding).where(
-                    Holding.id == ctx.holding.id,
-                    Holding.user_id == ctx.holding.user_id,
-                )
-            )
-        ).scalar_one_or_none()
-        live_thesis = (
-            await write_db.execute(
-                select(Thesis).where(
-                    Thesis.id == ctx.thesis.id,
-                    Thesis.user_id == ctx.thesis.user_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if live_holding is None or live_thesis is None:
-            logger.warning(
-                "thesis/holding vanished mid-run for thesis %s", ctx.thesis.id
-            )
+        current = await ctx.thesis.lock_current(write_db, ctx.holding.id, statuses=("active", "needs_review"))
+        if current is None:
+            logger.info("Discarding superseded daily check for thesis %s", ctx.thesis.id)
             return
+        live_thesis, live_holding = current
 
         if company_data and company_data.current_price is not None:
             await apply_market_price(
@@ -410,7 +363,7 @@ async def _process_monitoring_thesis(
                 persisted_events_out=persisted_events,
             )
         coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
-        coverage.record_events_persisted(len(created_event_ids))
+        coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
         try:
             await coverage.persist(write_db)
         except Exception:
@@ -424,8 +377,8 @@ async def _process_monitoring_thesis(
         from app.services.alerts import prepare_monitoring_alert
 
         pending_alert = prepare_monitoring_alert(
-            email=ctx.user.email,
-            preferences=ctx.user.preferences,
+            email=live_thesis.user.email if live_thesis.user else None,
+            preferences=live_thesis.user.preferences if live_thesis.user else None,
             ticker=ctx.holding.ticker,
             status_before=status_before,
             persisted_events=persisted_events,
@@ -455,15 +408,11 @@ async def run_monitoring():
         result = await prep_db.execute(
             select(Thesis, Holding)
             .join(Holding, (Holding.id == Thesis.holding_id) & (Holding.user_id == Thesis.user_id))
-            .options(selectinload(Thesis.user))
-            .where(Thesis.status.in_(["active", "needs_review"]))
+            .where(Thesis.status.in_(["active", "needs_review"]), Thesis.invalidated_at.is_(None))
         )
         contexts = [
             MonitoringContext(
-                thesis=_snapshot_thesis(thesis), holding=_snapshot_holding(holding),
-                user=_snapshot_user(thesis.user) if thesis.user else UserSnapshot(
-                    id=thesis.user_id, email=None, preferences=None,
-                ),
+                thesis=ThesisSnapshot.capture(thesis), holding=_snapshot_holding(holding),
             )
             for thesis, holding in result.all()
         ]
@@ -484,7 +433,7 @@ async def run_monitoring():
             )
         except Exception as exc:
             logger.exception("Monitoring failed for thesis %s", ctx.thesis.id)
-            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).")
+            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).", snapshot=ctx.thesis)
 
     elapsed = time.monotonic() - started
     logger.info(

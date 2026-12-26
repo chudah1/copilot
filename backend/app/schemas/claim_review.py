@@ -19,6 +19,23 @@ class ClaimEvidenceItem(BaseModel):
     created_at: datetime
 
 
+class PriorCondition(BaseModel):
+    metric: str
+    operator: str
+    threshold: float
+    value_now: float
+    held: bool
+
+
+class PriorClaimDecision(BaseModel):
+    decided_at: datetime
+    verdict: str
+    action: str | None
+    resolved_at: datetime | None
+    conditions: list[PriorCondition]
+    later_warning: bool | None
+
+
 class ClaimCheckInStateResponse(BaseModel):
     claim_id: uuid.UUID | None
     label: str
@@ -30,16 +47,19 @@ class ClaimCheckInStateResponse(BaseModel):
     supports: list[ClaimEvidenceItem]
     threatens: list[ClaimEvidenceItem]
     neutral: list[ClaimEvidenceItem]
+    prior_decision: PriorClaimDecision | None = None
 
 
 class ThesisCheckInResponse(BaseModel):
     thesis_id: uuid.UUID
+    thesis_confidence: str
     claims: list[ClaimCheckInStateResponse]
     needs_review_count: int
 
 
 class ClaimDecision(BaseModel):
     claim_id: uuid.UUID | None = None
+    evidence_ids: list[uuid.UUID] | None = None
     status: Literal["holds", "weakened", "broken"]
     notes: str | None = None
 

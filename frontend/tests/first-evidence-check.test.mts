@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  firstEvidenceCheckStatus, latestEvidenceCheck, manualCheckResult, pickFirstEvidence,
+  coverageNote, directReading, firstEvidenceCheckStatus, isDirectSignal, latestEvidenceCheck, manualCheckResult, pickFirstEvidence,
 } from "../src/lib/first-evidence-check.ts";
 import type { MonitoringEvent } from "../src/types/index.ts";
+import { evidenceLabel } from "../src/lib/evidence-label.ts";
 
 const pass = {
   triggered_by: "check_now",
@@ -23,6 +24,99 @@ test("a finished pass with a provider error reports partial coverage", () => {
     ...pass,
     payload: { sources: { ...pass.payload.sources, news: { queried: true, error: "Unavailable" } } },
   }, false), "partial");
+});
+
+test("an oil signal needs its own dated observation, even with a successful backup news search", () => {
+  const receipt = {
+    ...pass,
+    payload: { sources: {
+      gemini_news: { queried: true, error: "private provider diagnostic" },
+      fallback_news: { queried: true, details: { status: "ok", include_company: true } },
+      macro_data: { queried: true, details: { status: "partial", signals: {
+        wti: { status: "checked" as const, as_of: "2026-12-15", value: 65.3, unit: "USD/barrel" },
+        yield: { status: "checked" as const, as_of: "2026-12-15", value: 0, unit: "%" },
+        other: { status: "unsupported" as const },
+        brent: { status: "unavailable" as const },
+      } } },
+    } },
+  };
+  assert.equal(directReading(receipt, "wti"), "$65.30 per barrel · 15 Dec 2026");
+  assert.equal(directReading(receipt, "yield"), "0.00% · 15 Dec 2026");
+  assert.equal(directReading(receipt, "other"), "No direct data source for this check.");
+  assert.equal(directReading(receipt, "brent"), "No reading available in the last check.");
+  assert.equal(directReading(receipt, "new-id"), "No reading recorded yet.");
+  assert.equal(evidenceLabel("macro_series_change"), "Economic indicator");
+  assert.match(coverageNote(receipt), /backup news source/);
+  assert.match(coverageNote(receipt), /direct readings/);
+  assert.doesNotMatch(coverageNote(receipt), /private provider diagnostic/);
+  assert.equal(firstEvidenceCheckStatus(receipt, false), "partial");
+});
+
+test("a missing primary key can still use a backup source", () => {
+  const sources = {
+    gemini_news: { queried: false, details: { status: "not_configured" } },
+    fallback_news: { queried: true, details: { include_company: true, status: "ok" } },
+  };
+  const receipt = { ...pass, payload: { sources } };
+  assert.equal(coverageNote(receipt), "We used a backup news source.");
+  assert.equal(firstEvidenceCheckStatus(receipt, false), "complete");
+});
+
+test("a confirmed market fallback is visible without disclosing the provider error", () => {
+  const market = { queried: true, details: { status: "partial", missing: ["alpha_vantage"] }, error: "private" };
+  const receipt = { ...pass, payload: { sources: { qualitative_market_data: market } } };
+  assert.equal(coverageNote(receipt), "We used a backup source for market data.");
+  market.details.missing = ["income_statement"];
+  assert.equal(coverageNote(receipt), "");
+});
+
+test("only external price moves and macro signals qualify for a direct reading", () => {
+  assert.equal(isDirectSignal("price_move", "held_company"), false);
+  assert.equal(isDirectSignal("price_move", "commodity"), true);
+  assert.equal(isDirectSignal("price_move", "macro_series"), true);
+  assert.equal(isDirectSignal("price_move", "benchmark"), true);
+  assert.equal(isDirectSignal("macro_series_change", null), true);
+  assert.equal(isDirectSignal("news_topic", "commodity"), false);
+});
+
+test("core PCE uses its reference month and names the year-over-year comparison", () => {
+  const pce = { status: "checked" as const, series_id: "PCEPILFE", as_of: "2026-10-01", value: 2.8, unit: "%" };
+  const sources = { macro_data: { queried: true, details: { signals: { pce } } } };
+  assert.equal(directReading({ ...pass, payload: { sources } }, "pce"), "2.80% YoY · Oct 2026");
+});
+
+test("successful driver queries cannot hide a failed company news lookup", () => {
+  const sources = {
+    gemini_news: { queried: true, error: "failed" },
+    fallback_news: { queried: true, details: { include_company: true, status: "partial", failed_queries: ["company"] } },
+  };
+  assert.equal(coverageNote({ ...pass, payload: { sources } }), "We couldn’t check company news.");
+});
+
+test("name an unavailable indicator once even when two claims use it", () => {
+  const missed = { status: "unavailable" as const, label: "WTI crude oil" };
+  const macro_data = { queried: true, details: {
+    status: "partial",
+    signals: { first: missed, second: missed, other: { status: "checked" as const, label: "US real yield" } },
+  } };
+  const receipt = { ...pass, payload: { sources: { macro_data } } };
+  assert.equal(coverageNote(receipt), "No reading available for WTI crude oil.");
+});
+
+test("a failed or partial news search is not a successful fallback", () => {
+  const failure = { queried: true, error: "billing failure" };
+  const newsPass = (fallback_news: { queried: boolean; details: { status: string; include_company: boolean } }) =>
+    ({ ...pass, payload: { sources: { gemini_news: failure, fallback_news } } });
+  assert.match(coverageNote(newsPass({ queried: true, details: { status: "unavailable", include_company: true } })), /couldn’t check company news/);
+  assert.match(coverageNote(newsPass({ queried: true, details: { status: "partial", include_company: true } })), /only check some news sources/);
+  assert.match(coverageNote(newsPass({ queried: true, details: { status: "ok", include_company: false } })), /couldn’t check company news/);
+  assert.equal(coverageNote(pass), "");
+  assert.equal(coverageNote(null), "");
+});
+
+test("a partial source without an error message still prevents an all-clear", () => {
+  const mixed = { sources: { ...pass.payload.sources, macro_data: { queried: true, details: { status: "partial" } } } };
+  assert.equal(firstEvidenceCheckStatus({ ...pass, payload: mixed }, false), "partial");
 });
 
 test("first check uses a finished live pass, not an SEC poll or the lookback", () => {

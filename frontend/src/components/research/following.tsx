@@ -57,8 +57,8 @@ function ComparedFigure({ prior, latest }: Change) {
   </div>;
 }
 
-export function UseResearch({ ticker, questions, compact = false }: {
-  ticker: string; questions: ResearchQuestion[]; compact?: boolean;
+export function UseResearch({ ticker, questions, compact = false, label }: {
+  ticker: string; questions: ResearchQuestion[]; compact?: boolean; label?: string;
 }) {
   const router = useRouter();
   const { isAuthenticated, isLoading } = useAuth();
@@ -75,8 +75,8 @@ export function UseResearch({ ticker, questions, compact = false }: {
   return <>
     <Button type="button" variant={compact ? "link" : "outline"}
       className={compact ? "h-auto min-h-10 whitespace-normal px-0 text-left" : undefined}
-      disabled={isLoading || questions.some(q => !q.question.trim())} onClick={start}>
-      I own {ticker}{compact && " · Add my reason"}
+      disabled={isLoading || questions.some(q => !q.question.trim() || q.question.length > 300)} onClick={start}>
+      {label ?? ("I own " + ticker + (compact ? " · Add my reason" : ""))}
     </Button>
     {storageError && <p role="alert" className="text-sm text-destructive">Allow storage in this tab to keep your questions while you continue.</p>}
   </>;
@@ -166,9 +166,11 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
   </article>;
 }
 
-export function FollowingList({ full = false, company }: { full?: boolean; company?: string }) {
+export function FollowingList({ full = false, company, includeSavedIdeas = false }: {
+  full?: boolean; company?: string; includeSavedIdeas?: boolean;
+}) {
   return <>
-    {!full && <SavedIdeas updatesOnly />}
+    {!full && <SavedIdeas updatesOnly={!includeSavedIdeas} />}
     <CompanyList full={full} company={company} />
   </>;
 }

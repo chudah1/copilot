@@ -465,12 +465,18 @@ which businesses to investigate, how they earn money and what evidence to check.
    Can they tell a change in a company-wide figure from proof of a trend? Can they
    find an update, review it, and tell which comparison will be used next time?
 
+From an idea, take one company's dated figure and edit the question before adding
+it to a written case. A followed figure keeps its metric and reporting period.
+If fresh data isn't available, the handoff labels the saved figure. A different
+issuer with the same ticker can't replace it. This doesn't buy shares, follow
+the company, or mark an update as reviewed.
+
 Run `alembic upgrade head` from the backend before release (through
-`20261226_research_idea_tracks`). The existing `research_follows` job must be running.
+`20261226_decision_metrics`). The existing `research_follows` job must be running.
 It shares SEC requests across all users and ideas but keeps review history separate.
 A later reporting date alone does not create an idea update. Failed checks retain the
 last verified data and show a gap. The existing opt-in filing alert groups changes in
-one email; sending it never marks anything reviewed. The weekly digest is unchanged.
+one email; sending it never marks anything reviewed. The [weekly decision queue](stickiness-phases.md) is separate.
 Custom questions use the existing OpenAI fast model with Anthropic fallback; neither
 the examples nor daily comparisons need a model call.
 

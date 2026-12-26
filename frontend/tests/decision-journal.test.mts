@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conditionText, decisionTitle } from "../src/lib/decision-journal.ts";
+import { conditionText, decisionTitle, priorClaimOutcome, priorClaimTitle } from "../src/lib/decision-journal.ts";
+
+test("a follow-up keeps the original assumption separate from the whole-case action", () => {
+  const prior = {
+    decided_at: "2026-02-01", verdict: "holds", action: "keep_lowered",
+    resolved_at: "2026-05-01", later_warning: null,
+    conditions: [{ metric: "revenue_growth_yoy", threshold: 0.2, value_now: 0.193, operator: ">=", held: false }],
+  };
+  assert.equal(priorClaimTitle(prior), "You stood by this assumption.");
+  assert.match(priorClaimOutcome(prior), /19.3%.*20%/);
+  assert.match(priorClaimOutcome({ ...prior, conditions: [] }), /No comparable figure/);
+  assert.match(priorClaimOutcome({ ...prior, resolved_at: null }), /still pending/);
+  assert.match(priorClaimTitle({ ...prior, verdict: "broken", action: "rewrite" }), /rewrite/);
+  assert.match(priorClaimOutcome({ ...prior, later_warning: true }), /Another serious warning/);
+  assert.match(priorClaimOutcome({ ...prior, later_warning: false }), /No further serious warning/);
+});
 
 test("quarterly answers describe intent, not a trade", () => {
   const review = { source: "quarterly_review" as const, action: null, answers: [] };

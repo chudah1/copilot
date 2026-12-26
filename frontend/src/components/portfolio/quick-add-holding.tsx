@@ -6,6 +6,7 @@ import { getErrorMessage } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TickerSearch } from "@/components/portfolio/ticker-search";
+import { DecisionPrompt } from "@/components/dashboard/decision-prompt";
 import type { Holding } from "@/types";
 
 interface QuickAddHoldingProps {
@@ -57,6 +58,7 @@ export function QuickAddHolding({ onAdd }: QuickAddHoldingProps) {
       }}
       className="product-panel space-y-4 p-4"
     >
+      {ticker && <DecisionPrompt moment="add" />}
       <div className="grid gap-3 sm:grid-cols-[minmax(10rem,1.6fr)_6rem_7.5rem_auto]">
         <div className="space-y-1">
           <p className="ui-label text-muted-foreground">

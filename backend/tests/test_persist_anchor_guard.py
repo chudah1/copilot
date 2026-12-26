@@ -81,6 +81,22 @@ def _candidate(article_id: str) -> dict:
     }
 
 
+@pytest.mark.parametrize("verdict", ["supports", "neutral", "threatens", "review"])
+async def test_only_actionable_breaks_open_a_review(db, test_user, monkeypatch, verdict):
+    holding, thesis = await _setup(db, test_user)
+    monkeypatch.setattr("app.services.monitoring_pipeline.determine_verdict", lambda *_: verdict)
+    event = _candidate("new")
+    event["event_type"] = "edgar_8k"
+    stored = []
+    await persist_classified_candidates(
+        db, thesis=thesis, holding=holding, classified=[(event, "thesis_breaking", "analysis")],
+        claims_by_id={}, signals_by_id={}, now=datetime.now(timezone.utc), persisted_events_out=stored,
+    )
+    actionable = verdict in {"threatens", "review"}
+    assert thesis.status == ("needs_review" if actionable else "active")
+    assert stored[0].raw_data.get("opened_evidence_review") == ("active" if actionable else None)
+
+
 @pytest.mark.asyncio
 async def test_same_anchor_not_persisted_twice_across_calls(db, test_user):
     holding, thesis = await _setup(db, test_user)

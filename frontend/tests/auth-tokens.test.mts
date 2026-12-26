@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, storeTokens } from "../src/lib/auth-tokens.ts";
+import { clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, sessionChanged, signInMarker, storeTokens } from "../src/lib/auth-tokens.ts";
+
+test("sign-out removes private handoffs but token renewals do not disrupt another tab", () => {
+  const keys = new Set(["penkeep:research:v1:V", "penkeep:reason:holding", "dashboard_recent_review", "unrelated"]);
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    sessionStorage: { get length() { return keys.size; }, key: (index: number) => [...keys][index],
+      removeItem: (key: string) => keys.delete(key) },
+  } });
+  clearStoredTokens();
+  assert.deepEqual([...keys], ["unrelated"]);
+  assert.equal(sessionChanged({ key: "penkeep_access_token", newValue: "renewed" } as StorageEvent), false);
+  assert.equal(sessionChanged({ key: "penkeep_access_token", newValue: null } as StorageEvent), true);
+  assert.equal(sessionChanged({ key: signInMarker } as StorageEvent), true);
+});
 
 test("blocked storage does not break public pages or leave a session after sign-out", () => {
   Object.defineProperty(globalThis, "window", { configurable: true, value: {

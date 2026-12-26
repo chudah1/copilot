@@ -108,7 +108,7 @@ function ResearchSetup({ ticker, manualForm }: {
         content: "Questions to revisit at the next review.", research,
       });
       clearResearch(ticker);
-      router.replace(positionMonitoringHref(ticker));
+      router.replace(positionMonitoringHref(position.positionTicker));
     } catch (cause) {
       setMessage(getErrorMessage(cause, "We couldn't save your questions. Try again."));
       setSaving(false);

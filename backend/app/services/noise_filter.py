@@ -98,6 +98,9 @@ def apply_thesis_floor(
 
 # Cooldown hours per evidence_type (mapped from event_type before this runs)
 COOLDOWN_HOURS: dict[str, int] = {
+    # A monthly reading can remain the latest for weeks. A new observation
+    # has a distinct anchor and doesn't have to wait out this window.
+    "macro_series_change": 24 * 100,
     "price_move": 24,
     "news": 48,
     "earnings": 48,
@@ -232,6 +235,8 @@ def story_anchor_for_candidate(candidate: dict[str, Any]) -> str | None:
     event_type = str(candidate.get("event_type", "") or "").strip()
     if not event_type:
         return None
+    if event_type == "macro_series_change":
+        return f"macro:{evidence['series_id']}:{evidence['observation_date']}"
 
     source_id = _get_evidence_source_id(evidence)
     if source_id:

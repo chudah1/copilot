@@ -29,15 +29,23 @@ export function questionId(q: Pick<ResearchQuestion, "key" | "period" | "as_of">
   return [q.key, q.period, q.as_of].join(":");
 }
 
-function isQuestion(q: ResearchQuestion) {
+export function validFilingDate(value?: string | null): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+export function isResearchFinding(q: Omit<ResearchQuestion, "question">) {
   return q && typeof q.key === "string" && typeof q.label === "string"
-    && typeof q.question === "string" && q.question.trim().length > 0 && q.question.length <= 300
     && Number.isFinite(q.value) && ["percent", "ratio", "USD"].includes(q.unit)
     && ["annual", "quarterly", "ttm"].includes(q.period)
-    && [q.as_of, q.period_end].every(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)))
+    && [q.as_of, q.period_end].every(validFilingDate)
     && Array.isArray(q.sources) && q.sources.length > 0
     && q.sources.every(s => typeof s?.url === "string" && s.url.startsWith("https://www.sec.gov/Archives/")
-      && Number.isFinite(Date.parse(s.filed_at)) && Number.isFinite(Date.parse(s.period_end)));
+      && validFilingDate(s.filed_at) && validFilingDate(s.period_end));
+}
+
+function isQuestion(q: ResearchQuestion) {
+  return isResearchFinding(q) && typeof q.question === "string" && q.question.trim().length > 0 && q.question.length <= 300;
 }
 
 export function isQuestionSelection(items: unknown): items is ResearchQuestion[] {

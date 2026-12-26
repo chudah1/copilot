@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { getErrorMessage } from "@/lib/errors";
 import { AppShell } from "@/components/layout/app-shell";
 import { digestStatusLabel, digestStatusTone } from "@/lib/digest-status";
 import { formatDate } from "@/lib/utils";
@@ -116,8 +115,8 @@ export default function DigestsPage() {
       setDigests((prev) => [digest, ...prev]);
       toast.success("Digest ready");
       router.push(`/digests/${digest.id}`);
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Couldn't generate a digest yet"));
+    } catch {
+      toast.error("Couldn’t generate a digest. Make sure you follow a company or have a holding, then try again.");
     } finally {
       setGenerating(false);
     }

@@ -44,7 +44,7 @@ function patternLabel(kind: string) {
     case "conviction":
       return "Conviction pattern";
     case "exit":
-      return "Exit pattern";
+      return "Cases you questioned";
     default:
       return "Pattern";
   }
@@ -55,9 +55,9 @@ function exampleBucketLabel(bucket: string) {
     case "dismissed":
       return "Dismissed";
     case "held":
-      return "Held";
+      return "Stood by case";
     case "exited":
-      return "Exited";
+      return "Questioned case";
     default:
       return bucket;
   }
@@ -68,10 +68,10 @@ function exampleActionCopy(kind: string, bucket: string) {
     return "Review the dismissed decision";
   }
   if (kind === "conviction" && bucket === "held") {
-    return "Open the hold decision";
+    return "Review this decision";
   }
   if (kind === "exit" && bucket === "exited") {
-    return "Open the exit decision";
+    return "Review this decision";
   }
   return "View decision trail";
 }

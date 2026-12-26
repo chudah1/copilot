@@ -93,7 +93,13 @@ export function PositionHeader({
                 </summary>
                 <div className="absolute right-0 top-[calc(100%+0.4rem)] z-50 w-56 space-y-2 rounded-lg border bg-card p-3 shadow-xl">
                   <CheckNowButton
+                    key={JSON.stringify([
+                      holding.id, activeThesis?.id, activeThesis?.thesis_kind, activeThesis?.why_own_it,
+                      activeThesis?.must_remain_true, activeThesis?.what_would_change_my_mind,
+                      activeThesis?.interpretation, activeThesis?.ai_summary,
+                    ])}
                     holdingId={holding.id}
+                    savedAt={activeThesis?.updated_at}
                     ticker={holding.ticker}
                     currency={holding.currency}
                     portfolioCurrency={holding.portfolio_currency ?? "GBP"}

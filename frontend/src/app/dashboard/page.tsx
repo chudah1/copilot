@@ -13,10 +13,10 @@ import {
 import useSWR from "swr";
 import { api, fetcher } from "@/lib/api";
 import { formatAssumptionLabel } from "@/lib/assumption-label";
-import { getErrorMessage } from "@/lib/errors";
 import { buildDecisionInbox } from "@/lib/decision-inbox";
 import { Allocation } from "@/components/portfolio/allocation";
 import { StressTestSearch } from "@/app/_mkt/stress-test-search";
+import { ResearchStart } from "@/components/research/idea-search";
 import { formatCurrency, formatPercent } from "@/lib/utils";
 import { OnboardingBanner } from "@/components/onboarding/onboarding-banner";
 import { BehavioralMemoryStrip } from "@/components/dashboard/behavioral-memory-strip";
@@ -55,6 +55,7 @@ import type {
 } from "@/types";
 
 interface RecentReviewBannerState {
+  holding_id: string;
   ticker: string;
   action: "check_in" | "keep_lowered" | "invalidate" | "rewrite" | "invalidated";
   assumption_label: string | null;
@@ -134,12 +135,12 @@ function DashboardInner() {
   });
   const [recentReviewBanner, setRecentReviewBanner] = useState<RecentReviewBannerState | null>(() => {
     if (typeof window === "undefined") return null;
-    const raw = window.localStorage.getItem("dashboard_recent_review");
-    if (!raw) return null;
     try {
+      const raw = window.sessionStorage.getItem("dashboard_recent_review");
+      if (!raw) return null;
       const parsed = JSON.parse(raw) as RecentReviewBannerState;
       if (!isRecentIsoHours(parsed.saved_at, 2)) {
-        window.localStorage.removeItem("dashboard_recent_review");
+        window.sessionStorage.removeItem("dashboard_recent_review");
         return null;
       }
       return parsed;
@@ -152,11 +153,11 @@ function DashboardInner() {
   const { data: holdings, error: holdingsError, mutate: mutateHoldings } = useSWR<Holding[]>("/api/portfolio/holdings", fetcher);
   const { data: summary, error: summaryError, mutate: mutateSummary } = useSWR<PortfolioSummary>("/api/portfolio/summary", fetcher);
   const { data: trend = null } = useSWR<PortfolioTrend>("/api/portfolio/summary/trend", fetcher);
-  const { data: currentTheses, error: thesesError, mutate: mutateTheses } = useSWR<Thesis[]>("/api/theses/current", fetcher);
-  const { data: workspace = null, error: workspaceError, mutate: mutateWorkspace } = useSWR<DashboardWorkspace>("/api/dashboard/workspace", fetcher);
+  const { data: currentTheses, mutate: mutateTheses } = useSWR<Thesis[]>("/api/theses/current", fetcher);
+  const { data: workspace = null, mutate: mutateWorkspace } = useSWR<DashboardWorkspace>("/api/dashboard/workspace", fetcher);
   const { data: commandCenter = null, mutate: mutateCommandCenter } = useSWR<DashboardCommandCenter>("/api/dashboard/command-center", fetcher);
   const { data: coachMemory = null, mutate: mutateCoachMemory } = useSWR<DashboardCoachMemory>("/api/dashboard/coach-memory", fetcher);
-  const { data: pulse, error: pulseError, mutate: mutatePulse } = useSWR<PortfolioPulse>("/api/portfolio/pulse", fetcher);
+  const { data: pulse, mutate: mutatePulse } = useSWR<PortfolioPulse>("/api/portfolio/pulse", fetcher);
   const { data: upcomingEarnings = [] } = useSWR<UpcomingEarnings[]>("/api/portfolio/upcoming-earnings", fetcher, { fallbackData: [] });
   const { data: quarterlyReview = null } = useSWR<QuarterlyReviewCurrent>("/api/quarterly-review/current", fetcher);
   const { data: openLoops = [] } = useSWR<DashboardOpenLoop[]>("/api/dashboard/open-loops", fetcher);
@@ -240,6 +241,7 @@ function DashboardInner() {
   const dashboardActions = buildDashboardActionQueue({
     commandCenter,
     latestDigest,
+    reviewState: { openLoops, holdings, theses: currentTheses },
     weeklyDigestReady,
     quarterlyReview,
     investorProfile,
@@ -316,8 +318,8 @@ function DashboardInner() {
   ) => {
     try {
       await recordCoachAction("acted", target.label);
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Couldn't save coach response"));
+    } catch {
+      toast.error("Couldn’t save your response to this prompt.");
     } finally {
       router.push(target.href);
     }
@@ -329,8 +331,8 @@ function DashboardInner() {
       await recordCoachAction("skipped");
       setDismissedCoachAdviceKey(visibleCoachPlan.adviceKey);
       toast.success("Coach suggestion hidden for now.");
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Couldn't hide coach suggestion"));
+    } catch {
+      toast.error("Couldn’t hide this prompt. Please try again.");
     }
   };
 
@@ -341,7 +343,8 @@ function DashboardInner() {
       .catch(() => undefined);
   };
 
-  const reviewedPosition = pulse?.pulses.find(item => item.ticker === recentReviewBanner?.ticker);
+  const reviewedPosition = pulse?.pulses.find(item => item.holding_id === recentReviewBanner?.holding_id
+    && item.ticker === recentReviewBanner?.ticker);
   const showRecentReviewBanner = Boolean(
     recentReviewBanner && reviewedPosition && isRecentIsoHours(recentReviewBanner.saved_at, 2),
   );
@@ -361,9 +364,7 @@ function DashboardInner() {
   }
 
   // Error state
-  const loadError = holdingsError || summaryError || thesesError || pulseError || workspaceError;
-
-  if (loadError && (!holdings || holdings.length === 0)) {
+  if (holdingsError && !holdings) {
     return (
       <div className="flex min-h-[calc(100vh-84px)] items-center justify-center px-6 py-10">
         <div className="product-panel w-full max-w-xl border border-border/70 bg-background/82 p-8 text-center">
@@ -375,7 +376,7 @@ function DashboardInner() {
               The portfolio did not load cleanly.
             </h1>
             <p className="mx-auto max-w-md font-sans text-sm leading-relaxed text-foreground/78">
-              {getErrorMessage(loadError, "Failed to load portfolio")}
+              Try again to reload your positions.
             </p>
           </div>
           <div className="mt-6 flex justify-center">
@@ -397,18 +398,18 @@ function DashboardInner() {
       <div className="mx-auto max-w-6xl space-y-10 px-4 py-6 sm:px-8 sm:py-10">
         <header className="relative isolate rounded-2xl border border-[#deddd0] bg-[#fcf6e8] px-3 pb-[clamp(6rem,15vw,12rem)] pt-10 text-center sm:px-8 sm:pt-16">
           <div aria-hidden className="absolute inset-0 -z-10 rounded-[inherit] bg-[url('/harbour.webp')] bg-size-[100%_auto] bg-bottom bg-no-repeat [mask-image:linear-gradient(to_top,black_18%,transparent_65%)]" />
-          <h1 className="type-title text-3xl sm:text-4xl">Which company are you curious about?</h1>
+          <h1 className="type-title text-3xl sm:text-4xl">What would you like to research?</h1>
           <p className="mx-auto mb-6 mt-3 max-w-md text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
-            Look up a business and follow the numbers you care about. You don’t need to own shares.
+            Look up a company or ask who benefits from a trend. You don’t need to own shares.
           </p>
           <div className="[--forest:#12533d] [--muted:#525f56] [--rule:#dcdace]">
-            <StressTestSearch showExamples={false} />
+            <ResearchStart><StressTestSearch showExamples={false} /></ResearchStart>
           </div>
           <Link href="/connect" className="mt-3 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary hover:underline">
             Add or import holdings <ArrowRight size={16} />
           </Link>
         </header>
-        <FollowingList />
+        <FollowingList includeSavedIdeas />
       </div>
     );
   }
@@ -508,7 +509,7 @@ function DashboardInner() {
               onClick={() => {
                 setRecentReviewBanner(null);
                 if (typeof window !== "undefined") {
-                  window.localStorage.removeItem("dashboard_recent_review");
+                  window.sessionStorage.removeItem("dashboard_recent_review");
                 }
               }}
               className="text-muted-foreground hover:text-foreground text-sm leading-none transition-colors shrink-0"

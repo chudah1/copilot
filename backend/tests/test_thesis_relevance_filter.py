@@ -148,7 +148,8 @@ async def test_filter_keeps_candidate_when_llm_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_filter_keeps_candidate_when_llm_returns_invalid_json(monkeypatch):
+@pytest.mark.parametrize("content", ["not json at all", None, "{}", "[]", '{"relevant":null}', '{"relevant":0}'])
+async def test_filter_keeps_candidate_when_llm_returns_invalid_json(monkeypatch, content):
     """If the model returns malformed JSON, default to keep (same as the
     transient error path) so we never silently drop news on a parse failure."""
     monkeypatch.setattr(
@@ -157,7 +158,7 @@ async def test_filter_keeps_candidate_when_llm_returns_invalid_json(monkeypatch)
     news = _make_news_candidate("Apple announces something")
 
     bad_response = MagicMock()
-    bad_response.choices = [MagicMock(message=MagicMock(content="not json at all"))]
+    bad_response.choices = [MagicMock(message=MagicMock(content=content))]
 
     fake_create = AsyncMock(return_value=bad_response)
     fake_client = MagicMock()

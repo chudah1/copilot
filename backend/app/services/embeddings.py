@@ -22,7 +22,7 @@ async def embed_text_map(
         client = AsyncOpenAI(api_key=settings.openai_api_key)
         response = await client.embeddings.create(model=model, input=unique)
     except Exception as exc:  # pragma: no cover - network/SDK failure path
-        logger.warning("Embedding request failed: %s", exc)
+        logger.warning("Embedding request failed: %s", type(exc).__name__)
         return {}
 
     return {

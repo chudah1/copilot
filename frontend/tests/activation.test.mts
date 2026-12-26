@@ -31,12 +31,47 @@ test.beforeEach(() => {
     localStorage: { configurable: true, value: {
       getItem: (key: string) => storage.get(key),
       setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
     } },
   });
   globalThis.fetch = async (_, init) => {
     requests.push(init!);
     return new Response(null, { status: 204 });
   };
+});
+
+test("earlier permission doesn't cover decisions; declines still apply until expiry", () => {
+  const old = crypto.randomUUID();
+  storage.set("penkeep:usage:v1", "decline:" + Date.now());
+  assert.equal(getChoice(), "decline");
+  storage.set("penkeep:usage:v1", old + ":" + Date.now());
+  assert.equal(getChoice(), "undecided");
+  assert.deepEqual(activationHeaders("POST", "/api/theses/ab/claim-reviews"), {});
+  assert.ok(setChoice(true));
+  assert.equal(storage.has("penkeep:usage:v1"), false);
+  assert.notEqual(follow()["X-Penkeep-Visitor"], old);
+  assert.equal(follow()["X-Penkeep-Usage"], "decisions-v2");
+});
+
+test("only opted-in writes and visible live checks/profile reads carry the new permission", () => {
+  const coverage = "/api/monitoring/theses/ab-cd/coverage/passes";
+  const live = coverage + "?live_only=true&limit=1";
+  assert.deepEqual(activationHeaders(undefined, live), {});
+  setChoice(true);
+  for (const path of ["onboarding/profile", "theses/ab-cd/claim-reviews", "theses/ab-cd/reaffirm",
+    "theses/ab-cd/invalidate", "monitoring/events/ab-cd/review", "quarterly-review/current/respond"]) {
+    assert.deepEqual(activationHeaders("POST", "/api/" + path), follow());
+    assert.deepEqual(activationHeaders("GET", "/api/" + path), {});
+  }
+  assert.deepEqual(activationHeaders(undefined, live), follow());
+  assert.deepEqual(activationHeaders("GET", "/api/onboarding/state"), follow());
+  assert.deepEqual(activationHeaders("GET", coverage + "?live_only=false"), {});
+  assert.deepEqual(activationHeaders("GET", "/api/theses/ab/check-in"), {});
+  doc.visibilityState = "hidden";
+  assert.deepEqual(activationHeaders(undefined, live), {});
+  assert.deepEqual(activationHeaders("GET", "/api/onboarding/state"), {});
+  setChoice(false);
+  assert.deepEqual(activationHeaders("POST", "/api/onboarding/profile"), {});
 });
 
 test("research timings need permission and do not survive withdrawal", (t) => {
