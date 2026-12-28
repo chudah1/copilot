@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
@@ -279,6 +280,39 @@ async def test_unverified_issuer_does_not_blame_the_question(client, model, draf
     assert model[1].await_count == 2
 
 
+@pytest.mark.parametrize("slb_name", ["Schlumberger Limited", "SLB Ltd.", "SLB N.V."])
+async def test_oil_industry_examples_use_current_sec_names_without_regenerating(
+    client, model, draft, isolated, slb_name,
+):
+    isolated.return_value.update({
+        "4": {"ticker": "XOM", "cik_str": 2115436, "title": "ExxonMobil Holdings Corp"},
+        "5": {"ticker": "SLB", "cik_str": 87347, "title": "SLB LIMITED/NV"},
+    })
+    draft["companies"][0].update(ticker="XOM", name="Exxon Mobil Corporation")
+    draft["companies"][1].update(ticker="SLB", name=slb_name)
+    model[2].content = json.dumps({"idea": draft})
+    result = await client.post(_URL, json={"question": "Who benefits when oil prices rise?"})
+    assert result.status_code == 200, result.text
+    assert [c["name"] for c in result.json()["companies"]] == ["ExxonMobil Holdings Corp", "SLB LIMITED/NV"]
+    model[1].assert_awaited_once()
+    isolated.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("ticker", "cik", "title", "model_name"), [
+    ("XOM", 123, "ExxonMobil Holdings Corp", "Exxon Mobil Corporation"),
+    ("NEW", 2115436, "ExxonMobil Holdings Corp", "Exxon Mobil Corporation"),
+    ("SLB", 87347, "Different Company", "Schlumberger Limited"),
+    ("SLB", 87347, "SLB LIMITED/NV", "Unrelated Energy Ltd"),
+    ("TEST", 123, "The Example Holdings Corp", "Example Inc"),
+])
+async def test_former_names_do_not_bypass_issuer_verification(client, model, draft, isolated, ticker, cik, title, model_name):
+    isolated.return_value["4"] = {"ticker": ticker, "cik_str": cik, "title": title}
+    draft["companies"][0].update(ticker=ticker, name=model_name)
+    model[2].content = json.dumps({"idea": draft})
+    result = await client.post(_URL, json={"question": "Who benefits when oil prices rise?"})
+    assert result.status_code == 422 and "verify" in result.json()["detail"]
+
+
 async def test_even_valid_sec_links_cannot_be_invented_by_the_model(client, model, draft, isolated):
     draft["companies"][0]["filing_url"] = "https://www.sec.gov/Archives/edgar/data/1/000000000000000001/doc.htm"
     model[2].content = json.dumps({"idea": draft})
@@ -380,6 +414,73 @@ def web(model):
 
 
 _NEWS = "Why is everyone suddenly interested in nuclear energy?"
+_EARNINGS = "What did Apple say about revenue in its latest earnings call?"
+
+
+async def test_earnings_guidance_in_a_cited_answer_gets_one_fresh_sourced_summary(client, web, model, draft):
+    draft["companies"] = [{**draft["companies"][0], "ticker": "AAPL", "name": "Apple Inc."}]
+    model[2].content = json.dumps({"idea": draft})
+    create, paragraph = web
+    paragraph.text = "Apple reported record revenue. It expected next quarter’s revenue growth of 7%–10%."
+    clean = deepcopy(create.return_value)
+    replacement = clean.output[-1].content[0]
+    replacement.text = "Apple reported record September-quarter revenue, driven by iPhone sales and services."
+    replacement.annotations = [SimpleNamespace(type="url_citation", title="Apple earnings", url="https://www.apple.com/results")]
+    create.side_effect = [create.return_value, clean]
+    result = await client.post(_URL, json={"question": _EARNINGS})
+    assert result.status_code == 200, result.text
+    answer = result.json()
+    assert answer["explanation"] == replacement.text and answer["receipt"]
+    assert answer["sources"] == [{"title": "Apple earnings", "url": "https://www.apple.com/results"}]
+    model[1].assert_awaited_once()
+    first, retry = [call.kwargs for call in create.await_args_list]
+    assert first["instructions"] != retry["instructions"]
+    assert first["input"] == retry["input"]
+    assert retry["max_tool_calls"] == 1
+
+
+@pytest.mark.parametrize(("summary", "calls"), [
+    ("Apple reported sales of $100 billion.", 2),
+    ("Revenue rose by ten per cent.", 2),
+    ("Revenue rose 10%. Buy Apple shares.", 1),
+    ("The stock will double after earnings.", 1),
+    ("NO_EVIDENCE", 1),
+])
+async def test_earnings_retry_is_bounded_and_does_not_relax_safety_checks(client, web, summary, calls):
+    web[1].text = summary
+    result = await client.post(_URL, json={"question": _EARNINGS})
+    assert result.status_code == 422
+    assert web[0].await_count == calls
+
+
+async def test_earnings_rewrite_cannot_reuse_a_previous_citation(client, web):
+    create, paragraph = web
+    paragraph.text = "Apple reported sales of $100 billion."
+    uncited = deepcopy(create.return_value)
+    uncited.output[-1].content[0].text = "Apple reported record revenue."
+    uncited.output[-1].content[0].annotations = []
+    create.side_effect = [create.return_value, uncited]
+    result = await client.post(_URL, json={"question": _EARNINGS})
+    assert result.status_code == 422 and create.await_count == 2
+
+
+async def test_earnings_retry_reports_total_search_usage(web):
+    create, paragraph = web
+    paragraph.text = "Revenue rose 10%."
+    create.return_value.usage = SimpleNamespace(input_tokens=400, output_tokens=24)
+    clean = deepcopy(create.return_value)
+    clean.usage = SimpleNamespace(input_tokens=275, output_tokens=15)
+    clean.output[-1].content[0].text = "Services drove the increase in revenue."
+    create.side_effect = [create.return_value, clean]
+    result = await idea_research.checked_news(_EARNINGS)
+    assert (result.search_calls, result.input_tokens, result.output_tokens) == (2, 675, 39)
+
+
+async def test_unrelated_search_results_do_not_trigger_an_earnings_retry(client, web):
+    web[1].text = "Traffic rose 12%."
+    result = await client.post(_URL, json={"question": "What happened to Google's search results this week?"})
+    assert result.status_code == 422
+    web[0].assert_awaited_once()
 
 
 async def test_public_search_requires_native_citations_and_authentic_snapshot(client, web, auth_headers):

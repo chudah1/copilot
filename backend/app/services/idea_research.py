@@ -13,7 +13,7 @@ from app.services.edgar import get_sec_issuer
 from app.services.idea_figures import FigureUnavailable, figure_request, filing_idea
 from app.services.idea_guides import find_guide
 from app.services.idea_quotes import quote_idea, quote_request
-from app.services.research_search import SearchResult, requested_day, search_news
+from app.services.research_search import SearchResult, earnings_question, requested_day, search_news
 
 logger = logging.getLogger(__name__)
 
@@ -111,12 +111,13 @@ service will provide it. If there is no identifiable public company, return idea
 _SEARCH_UNAVAILABLE = "We couldn’t check current sources. Try again later or ask how the business works."
 _NO_EVIDENCE = "We couldn’t find a reliable source for that answer. Try naming a company or a specific event."
 _UNSAFE_COPY = re.compile(
-    r"[%$£€<>]|https?://|\b(?:overweight|underweight|outperform|"
+    r"[<>]|https?://|\b(?:overweight|underweight|outperform|"
     r"recommend\w*|invest(?:ing)? in|(?:stock|top) picks?|price targets?|undervalued|overvalued|"
-    r"must[ -]own|go long|take a position|percent|per cent|basis points?|million|billion|trillion|"
+    r"must[ -]own|go long|take a position|"
     r"forecast\w*|predict\w*|projected|guarantee\w*|poised to|expected to|set to)\b", re.I,
 )
-_UNSOURCED = re.compile(r"\d|\bwill\b", re.I)
+_AMOUNT = re.compile(r"[%$£€]|\b(?:percent|per cent|basis points?|million|billion|trillion)\b", re.I)
+_UNSOURCED = re.compile(r"\d|\bwill\b|" + _AMOUNT.pattern, re.I)
 _NEWS_AMOUNT = re.compile(
     r"\b(?:usd|gbp|eur|dollars?|pounds?|euros?|cents?)\b|"
     r"\b(?:at|to|by|of|from|was|were|is|are|earned|reported)\s+\d+\.\d+\b", re.I,
@@ -190,6 +191,14 @@ def _issuer_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", cleaned)
 
 
+# Bind former names to the current SEC identity, not just a reusable ticker.
+# XOM: 2026 holding company reorganisation; SLB: 2025 change of name.
+_ISSUER_ALIASES = {
+    ("XOM", "2115436", "exxonmobilholdings"): {"exxonmobil"},
+    ("SLB", "87347", "slbnv"): {"slb", "schlumberger", "schlumbergernv"},
+}
+
+
 async def _checked_answer(question: str, reply: _Reply) -> ResearchIdea:
     draft = reply.idea
     if draft is None:
@@ -211,7 +220,8 @@ async def _checked_answer(question: str, reply: _Reply) -> ResearchIdea:
         issuer = _issuer_key(name)
         if cik in seen or not issuer:
             raise _InvalidAnswer(_ISSUER_MESSAGE)
-        if issuer != _issuer_key(company.name):
+        proposed = _issuer_key(company.name)
+        if issuer != proposed and proposed not in _ISSUER_ALIASES.get((company.ticker, cik, issuer), ()):
             mismatches[company.ticker] = name
         seen.add(cik)
         company.name = name
@@ -265,26 +275,44 @@ async def _outline(question: str, system: str) -> tuple[ResearchIdea, bool]:
     raise UnsupportedIdea
 
 
-async def checked_news(question: str) -> SearchResult:
-    """Use the same source and answer checks in Research and the comparison script."""
-    try:
-        result = await search_news(question)
-    except ValueError:
-        raise UnsupportedIdea(_NO_EVIDENCE) from None
-    except Exception as exc:
-        logger.warning("Research search unavailable (%s)", type(exc).__name__)
-        raise RuntimeError(_SEARCH_UNAVAILABLE) from None
-    # Dates, product names and contract durations are useful in news. Financial
-    # amounts, targets and calls to trade don't belong in a generated paragraph.
+def _check_news_language(text: str) -> None:
     # A loan guarantee is a financing arrangement, not a promise of returns.
     copy = re.sub(
         r"\b(?:loan guarantee|guarantee (?:supporting|for) (?:\w+ ){0,2}(?:financing|loans?|debt))\b",
-        "financing", result.text, flags=re.I,
+        "financing", text, flags=re.I,
     )
-    if (_UNSAFE_COPY.search(copy) or _TRADE_LANGUAGE.search(result.text)
-            or _FINANCIAL_PREDICTION.search(result.text) or _NEWS_AMOUNT.search(result.text)):
+    if _UNSAFE_COPY.search(copy) or _TRADE_LANGUAGE.search(text) or _FINANCIAL_PREDICTION.search(text):
         raise UnsupportedIdea(_NO_EVIDENCE)
-    return result
+
+
+async def checked_news(question: str) -> SearchResult:
+    """Use the same source and answer checks in Research and the comparison script."""
+    previous = None
+    for attempt in range(2):
+        try:
+            result = await search_news(question, retry=bool(attempt))
+        except ValueError:
+            raise UnsupportedIdea(_NO_EVIDENCE) from None
+        except Exception as exc:
+            logger.warning("Research search unavailable (%s)", type(exc).__name__)
+            raise RuntimeError(_SEARCH_UNAVAILABLE) from None
+        _check_news_language(result.text)
+        if not (_AMOUNT.search(result.text) or _NEWS_AMOUNT.search(result.text)):
+            if previous is None:
+                return result
+            return SearchResult(
+                text=result.text, sources=result.sources,
+                search_calls=previous.search_calls + result.search_calls,
+                input_tokens=previous.input_tokens + result.input_tokens,
+                output_tokens=previous.output_tokens + result.output_tokens,
+            )
+        # Earnings coverage often includes figures even for qualitative asks.
+        # Re-search once under the original deadline. Never strip a number out
+        # of a claim or transfer a citation to a different answer.
+        if not earnings_question(question):
+            break
+        previous = result
+    raise UnsupportedIdea(_NO_EVIDENCE)
 
 
 async def _news_answer(idea: ResearchIdea) -> ResearchIdea:

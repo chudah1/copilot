@@ -48,6 +48,21 @@ by subscriptions." Financial amounts come separately from a filings service.
 Dates are fine. If there is no relevant, dated
 evidence, or this isn't a business question, reply only NO_EVIDENCE."""
 
+_EARNINGS = """
+For this earnings question, report only what the company said about the completed
+period. Name the quarter and the business drivers in plain language. Omit outlook,
+guidance, estimates and all financial amounts, even if the source highlights them.
+Prefer the company's transcript. If only the company's earnings release is available,
+identify it as a release; never attribute its wording to a call or speaker."""
+_EARNINGS_RETRY = """
+Give one short sentence about reported results, using words for the direction
+of change (rose, fell, or stayed flat). State no numbers except the reporting
+period. Cite the specific supporting source. If you cannot do this, return NO_EVIDENCE."""
+
+
+def earnings_question(question: str) -> bool:
+    return bool(re.search(r"\b(?:earnings|(?:financial|quarterly|annual|Q[1-4]) results)\b", question, re.I))
+
 
 def _cited_paragraph(response) -> SearchResult:
     calls = [item for item in response.output if item.type == "web_search_call"]
@@ -84,7 +99,7 @@ def _cited_paragraph(response) -> SearchResult:
                         usage.input_tokens if usage else 0, usage.output_tokens if usage else 0)
 
 
-async def search_news(question: str) -> SearchResult:
+async def search_news(question: str, *, retry: bool = False) -> SearchResult:
     from openai import AsyncOpenAI
 
     if not settings.openai_api_key or not settings.research_web_search_enabled:
@@ -93,12 +108,17 @@ async def search_news(question: str) -> SearchResult:
     payload = {"today": today.isoformat(), "question": question}
     if day := requested_day(question, today):
         payload["event_day"] = day.isoformat()
+    instructions = _INSTRUCTIONS
+    if earnings_question(question):
+        instructions += _EARNINGS
+        if retry:
+            instructions += _EARNINGS_RETRY
     async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0, timeout=20) as client:
         response = await client.responses.create(
-            model=settings.openai_fast_model, store=False, instructions=_INSTRUCTIONS,
+            model=settings.openai_fast_model, store=False, instructions=instructions,
             input=json.dumps(payload),
             tools=[{"type": "web_search", "external_web_access": True, "search_context_size": "low"}],
-            tool_choice="required", max_tool_calls=2, max_output_tokens=1100, reasoning={"effort": "low"},
+            tool_choice="required", max_tool_calls=1 if retry else 2, max_output_tokens=1100, reasoning={"effort": "low"},
         )
     result = _cited_paragraph(response)
     if "event_day" in payload:
