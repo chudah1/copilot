@@ -85,7 +85,7 @@ async def test_save_validates_entire_snapshot(client, auth_headers):
     first, second = IDEA["companies"]
     for invalid in (
         {"question": "  abc  "}, {"question": "x" * 501}, {"title": " "}, {"mode": "live"},
-        {"companies": [first]}, {"companies": [first, first]},
+        {"companies": []}, {"companies": [first, first]},
         {"companies": [first, {**second, "ticker": "../BAD"}]},
         {"companies": [first, {**second, "check": "x" * 351}]},
         {"user_id": str(uuid4())},

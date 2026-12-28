@@ -446,9 +446,11 @@ which businesses to investigate, how they earn money and what evidence to check.
 
 1. **Start without a ticker.** Offer a question alongside company search on the homepage
    and in Research. Open a complete example without registration or a model call. For
-   other questions, use one bounded generation step and verify company identities against
-   the SEC directory. Reject unsupported questions rather than substituting a popular idea.
-2. **Make the answer testable.** Show two or three distinct roles, a counterargument and
+   other questions, verify company identities against the SEC directory. Allow at most
+   one extra model call for a correction or provider fallback within the same deadline.
+   Reject unsupported questions rather than substituting a popular idea.
+2. **Make the answer testable.** Stay with one company for a focused question. For trends
+   or comparisons, show two or three distinct roles. Include a counterargument and
    one thing to check per business. Separate interpretation from dated company-wide figures.
    Link to the original filings for prepared examples and reuse company reports and comparisons.
    Never infer exposure, rank stocks or manufacture a figure if a report is unavailable.

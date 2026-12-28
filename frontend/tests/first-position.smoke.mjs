@@ -73,9 +73,9 @@ test("mobile: research without holdings, then save the largest uncovered import 
 
   await page.goto("/dashboard");
   const button = name => page.getByRole("button", { name, exact: true });
-  await button("An idea").click();
-  await button("Explore idea").waitFor();
-  await button("A company").click();
+  await button("Ask a question").click();
+  await button("Ask").waitFor();
+  await button("Find a company").click();
   assert.equal(await page.getByRole("link", { name: "Add or import holdings" }).getAttribute("href"), "/connect");
   imported = true;
   await page.goto("/onboarding?source=import");

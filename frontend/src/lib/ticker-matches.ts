@@ -37,6 +37,14 @@ export function directSymbol(query: string) {
   return /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(term) ? term : null;
 }
 
+// Questions go in the research POST body, never the ticker autocomplete URL.
+export function isResearchQuestion(query: string) {
+  const term = query.trim();
+  return term.endsWith("?") || /^(?:how|why|what|where|when|who|which)(?:['’](?:s|re|d))?\s/i.test(term)
+    || /^(?:explain|compare|describe|tell me)\s/i.test(term)
+    || /^(?:is|are|can|do|does|did|should|would|could|will)\s+(?!&)\S+\s/i.test(term);
+}
+
 function getSearchPriority(query: string, result: TickerResult) {
   const normalizedQuery = query.trim().toUpperCase();
   const ticker = result.ticker.toUpperCase();

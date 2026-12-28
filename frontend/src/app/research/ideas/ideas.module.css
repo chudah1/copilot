@@ -54,7 +54,8 @@
   padding: 28px 0; align-items: start; scroll-margin-top: 76px;
 }
 .company + .company { border-top: 1px solid var(--border); }
-.company h3 a { justify-content: start; color: var(--pine); font-size: 19px; font-weight: 600; line-height: 1.35; letter-spacing: -.025em; }
+.company h3 { font-size: 19px; font-weight: 600; line-height: 1.35; letter-spacing: -.025em; }
+.company h3 a { justify-content: start; color: var(--pine); }
 .company h4 { font-size: 17px; font-weight: 600; letter-spacing: -.015em; margin-bottom: 5px; }
 .check { margin-top: 12px; }
 .check strong { font-weight: 550; }
@@ -66,7 +67,7 @@
   .page { width: calc(100% - 36px); margin-top: 12px; }
   .company { grid-template-columns: 1fr; gap: 14px; }
   .company > div:first-child { display: flex; gap: 12px; align-items: baseline; }
-  .company h3 a { font-size: 21px; }
+  .company h3 { font-size: 21px; }
   .figure { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
   .figure strong { font-size: 17px; }
   .figure details { flex: 1 0 100%; }

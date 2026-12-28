@@ -10,22 +10,19 @@ import { startResearch } from "@/lib/research-timing";
 import { draftPath, examples, ideaPath, ideasEndpoint, rememberIdea, type ResearchIdea } from "@/lib/research-ideas";
 import styles from "./idea-search.module.css";
 
-export function IdeaSearch({ initial = "", compact = false }: { initial?: string; compact?: boolean }) {
+export function useResearchQuestion() {
   const router = useRouter();
-  const [question, setQuestion] = useState(initial);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const active = useRef<AbortController | null>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => () => active.current?.abort(), []);
 
   async function explore(input: string) {
     if (active.current) return;
     const question = input.trim();
-    setQuestion(input);
-    if (question.length < 5) {
-      setError("Add a little more detail about the business or trend you’re curious about.");
-      field.current?.focus();
+    if (question.length < 5 || question.length > 500) {
+      setError(question.length < 5 ? "Add a little more detail about the business or trend."
+        : "Shorten your question to 500 characters or fewer.");
       return;
     }
     const request = new AbortController();
@@ -36,7 +33,10 @@ export function IdeaSearch({ initial = "", compact = false }: { initial?: string
     recordVisit("research_started");
     try {
       const idea = await api.post<ResearchIdea>(ideasEndpoint + "/explore", { question }, { signal: request.signal });
-      if (!request.signal.aborted) router.push(draftPath(rememberIdea(idea)));
+      if (request.signal.aborted) return;
+      const path = draftPath(rememberIdea(idea));
+      if (window.location.pathname === ideaPath) window.history.pushState(null, "", path);
+      else router.push(path);
     } catch (cause) {
       if (request.signal.aborted) return;
       const message = cause instanceof Error ? cause.message : "";
@@ -49,30 +49,43 @@ export function IdeaSearch({ initial = "", compact = false }: { initial?: string
       }
     }
   }
+  return { error, working, explore, clearError: () => setError("") };
+}
+
+export function IdeaSearch({ initial = "", compact = false }: { initial?: string; compact?: boolean }) {
+  const [question, setQuestion] = useState(initial);
+  const { error, working, explore, clearError } = useResearchQuestion();
+  const field = useRef<HTMLTextAreaElement>(null);
+
+  function submit(input: string) {
+    setQuestion(input);
+    if (input.trim().length < 5) field.current?.focus();
+    void explore(input);
+  }
 
   return <div className={styles.search}>
-    <form onSubmit={event => { event.preventDefault(); void explore(question); }}>
-      <textarea aria-label="Your idea" maxLength={500} ref={field} value={question} readOnly={working}
-        placeholder="Who earns money when I pay by card?" rows={2}
-        onChange={event => { setQuestion(event.target.value); setError(""); }}
+    <form onSubmit={event => { event.preventDefault(); submit(question); }}>
+      <textarea aria-label="Your question" maxLength={500} ref={field} value={question} readOnly={working}
+        placeholder="How does Apple make money from services?" rows={2}
+        onChange={event => { setQuestion(event.target.value); clearError(); }}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            void explore(question);
+            submit(question);
           }
         }} />
       <div>
         <span>{question.length > 420 ? question.length + " / 500" : "Leave out personal details."}</span>
-        <button type="submit" disabled={working}>{working ? <>Exploring… <LoaderCircle className="motion-safe:animate-spin" size={17} /></>
-          : <>Explore idea <ArrowRight size={17} /></>}</button>
+        <button type="submit" disabled={working}>{working ? <>Checking… <LoaderCircle className="motion-safe:animate-spin" size={17} /></>
+          : <>Ask <ArrowRight size={17} /></>}</button>
       </div>
     </form>
-    {working && <p role="status">Finding businesses connected to your question…</p>}
+    {working && <p role="status">Researching your question…</p>}
     {error && <p role="alert">{error}</p>}
     <div className={styles.examples}>
       {!compact && <strong>Try a question</strong>}
       {examples.slice(0, compact ? 1 : examples.length).map(example =>
-        <button key={example} type="button" disabled={working} onClick={() => void explore(compact ? "Who powers AI data centres?" : example)}>
+        <button key={example} type="button" disabled={working} onClick={() => submit(compact ? "Who powers AI data centres?" : example)}>
           {compact ? "Try: Who powers AI data centres?" : example} <ArrowRight size={15} aria-hidden />
         </button>)}
       {compact && <Link href={ideaPath}>More examples</Link>}
@@ -85,10 +98,9 @@ export function ResearchStart({ children, ideaFirst = false }: { children: React
   const idea = selected ?? ideaFirst;
   return <div className={styles.start}>
     <div className={styles.modes} role="group" aria-label="Start research with">
-      <button aria-pressed={idea} onClick={() => setIdea(true)}>An idea</button>
-      <button aria-pressed={!idea} onClick={() => setIdea(false)}>A company</button>
+      <button aria-pressed={idea} onClick={() => setIdea(true)}>Ask a question</button>
+      <button aria-pressed={!idea} onClick={() => setIdea(false)}>Find a company</button>
     </div>
-    {idea && <IdeaSearch compact />}
-    <div hidden={idea}>{children}</div>
+    {idea ? <IdeaSearch compact /> : children}
   </div>;
 }

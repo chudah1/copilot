@@ -40,13 +40,16 @@ const report = {
   ],
 };
 
-test("mobile idea research stays private, survives a report visit, and can be saved and reopened", {
+const browserTest = {
   skip: !chromium && "Install Playwright and Chromium to run this browser smoke test",
-}, async t => {
+};
+
+async function ideaBrowser(t, answer = idea) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   t.after(() => browser.close());
   const submissions = [];
   const saves = [];
+  const reports = new Set();
   let saved;
 
   async function openIdeas(signedIn) {
@@ -72,18 +75,20 @@ test("mobile idea research stays private, survives a report visit, and can be sa
       if (path === "/api/research/ideas/explore" && request.method() === "POST") {
         const body = request.postDataJSON();
         submissions.push(body);
-        return reply({ ...idea, question: body.question });
+        return reply({ ...answer, question: body.question });
       }
       if (path === "/api/research/ideas" && request.method() === "POST") {
         saves.push({ body: request.postDataJSON(), auth: request.headers().authorization });
         saved = { id, idea: saves.at(-1).body.idea, created_at: "2026-06-01T12:00:00Z" };
-        return reply(saved, 201);
+        return reply(saved);
       }
       if (path === "/api/research/ideas") return reply(saved ? [saved] : []);
       if (path === `/api/research/ideas/${id}` && saved) return reply(saved);
       if (path.endsWith("/profile")) return reply(null);
-      if (path === "/api/research/companies/V") return reply({
-        ...report, ticker: "V", company_name: "Visa", status: "available",
+      if (path.startsWith("/api/research/companies/")) reports.add(path);
+      const first = answer.companies[0];
+      if (path === `/api/research/companies/${first.ticker}`) return reply({
+        ...report, ticker: first.ticker, company_name: first.name, status: "available",
       });
       if (path === "/api/research/companies/MA") return reply({
         ticker: "MA", company_name: "Mastercard", status: "unavailable", period: "ttm",
@@ -94,11 +99,112 @@ test("mobile idea research stays private, survives a report visit, and can be sa
     await page.goto("/research/ideas");
     return page;
   }
+  return { openIdeas, submissions, saves, reports };
+}
 
+test("a typed company question survives reload and save without a second company", browserTest, async t => {
+  const answer = {
+    question: "How does Apple make money from its services?",
+    title: "How Apple earns service fees",
+    explanation: "Apple earns fees when customers buy apps and pay for subscriptions.",
+    counterpoint: "Developers can reach customers through other channels.",
+    mode: "generated",
+    companies: [{
+      ticker: "AAPL", name: "Apple Inc.", role: "App distribution",
+      connection: "Developers sell apps through the App Store.", check: "How much revenue comes from services?",
+    }],
+  };
+  const { openIdeas, submissions, saves, reports } = await ideaBrowser(t, answer);
+  const page = await openIdeas(true);
+  const field = page.getByRole("textbox");
+  await field.fill(answer.question);
+  await field.press("Enter");
+
+  async function checkAnswer() {
+    await page.getByText(answer.explanation).waitFor();
+    await page.locator('a[href="/research/AAPL"]').first().waitFor();
+    await page.getByText("$42M", { exact: true }).first().waitFor();
+    assert.equal(await page.locator('a[href*="compare="]').count(), 0);
+    assert.deepEqual([...reports], ["/api/research/companies/AAPL"]);
+    assert.deepEqual(submissions, [{ question: answer.question }]);
+  }
+  await checkAnswer();
+  await page.reload();
+  await checkAnswer();
+  await page.getByRole("button", { name: "Save idea", exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get("id") === id, { timeout: 8000 });
+  await page.getByRole("button", { name: "Remove idea" }).waitFor({ timeout: 8000 });
+  assert.deepEqual(saves, [{ body: { idea: answer }, auth: "Bearer test-session" }]);
+  await page.reload();
+  await checkAnswer();
+
+  await page.getByRole("button", { name: "Follow idea" }).click();
+  const dialog = page.getByRole("dialog", { name: "Follow this idea" });
+  await dialog.getByLabel("Figure for Apple Inc.").waitFor({ timeout: 8000 });
+  assert.equal(await dialog.getByRole("combobox").count(), 1);
+  assert.equal(await dialog.getByRole("button", { name: "Start following" }).isEnabled(), true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("button", { name: "Refine question" }).click();
+  const refined = "How does Apple earn App Store fees?";
+  await field.fill(refined);
+  await field.press("Enter");
+  await page.waitForURL(url => url.searchParams.has("draft"), { timeout: 8000 });
+  await page.locator("p").filter({ hasText: refined }).waitFor({ timeout: 8000 });
+  await page.goBack();
+  await page.getByText(answer.question, { exact: true }).waitFor({ timeout: 8000 });
+  assert.deepEqual(submissions, [{ question: answer.question }, { question: refined }]);
+});
+
+test("an unsuccessful question keeps the wording and can be corrected in place", browserTest, async t => {
+  const { openIdeas, submissions } = await ideaBrowser(t);
+  const page = await openIdeas(false);
+  const message = "We couldn’t verify the company against SEC records. Try its full name or US ticker.";
+  await page.route("**/api/research/ideas/explore", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({ status: 422, json: { detail: message }, headers: {
+      "access-control-allow-origin": new URL(baseURL).origin,
+      "access-control-allow-credentials": "true",
+    } });
+  });
+  const field = page.getByRole("textbox", { name: "Your question" });
+  const original = "Who makes money from XYZ payments?";
+  await field.fill(original);
+  await field.press("Enter");
+  await page.getByRole("alert").filter({ hasText: message }).waitFor({ timeout: 8000 });
+  assert.equal(await field.inputValue(), original);
+  await page.unroute("**/api/research/ideas/explore");
+  await field.fill(example);
+  await field.press("Enter");
+  await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
+  assert.deepEqual(submissions, [{ question: example }]);
+});
+
+test("the default Research lookup sends questions privately, not to ticker search", browserTest, async t => {
+  const { openIdeas, submissions } = await ideaBrowser(t);
+  const page = await openIdeas(false);
+  const urls = [];
+  page.on("request", req => urls.push(req.url()));
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill(example);
+  await input.press("Enter");
+  await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
+  assert.deepEqual(submissions, [{ question: example }]);
+  assert.ok(!urls.some(url => url.includes("/portfolio/search") || decodeURIComponent(url).includes(example)));
+  await page.goto("/research");
+  await input.fill("Visa");
+  await input.press("Enter");
+  await page.waitForURL(url => url.pathname === "/research/V", { timeout: 8000 });
+  assert.deepEqual(submissions, [{ question: example }]);
+});
+
+test("mobile idea research stays private, survives a report visit, and can be saved and reopened", browserTest, async t => {
+  const { openIdeas, submissions, saves } = await ideaBrowser(t);
   const guest = await openIdeas(false);
   const question = "How does the card fee at my private-shop-782 work?";
-  await guest.getByRole("textbox", { name: "Your idea" }).fill(question);
-  await guest.getByRole("button", { name: "Explore idea" }).click();
+  await guest.getByRole("textbox", { name: "Your question" }).fill(question);
+  await guest.getByRole("button", { name: "Ask", exact: true }).click();
   for (const text of [idea.title, idea.explanation, idea.counterpoint, ...idea.companies.flatMap(c => [c.role, c.connection, c.check])]) {
     await guest.getByText(text).first().waitFor();
   }

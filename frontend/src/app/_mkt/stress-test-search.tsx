@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
-import { directSymbol, instantCompany, rankMatches, searchExamples, type TickerResult } from "@/lib/ticker-matches";
+import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchExamples, type TickerResult } from "@/lib/ticker-matches";
+import { useResearchQuestion } from "@/components/research/idea-search";
 import { startResearch } from "@/lib/research-timing";
 import { prepareReport } from "@/lib/report-request";
 import { recordVisit } from "@/lib/activation";
@@ -32,6 +33,8 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [index, setIndex] = useState(-1);
   const [open, setOpen] = useState(false);
+  const { explore, working, error, clearError } = useResearchQuestion();
+  const asking = !onSelect && isResearchQuestion(query);
   const show = open && Boolean(query.trim());
   const direct = !onSelect && !matches.length && (status === "done" || status === "error") ? directSymbol(query) : null;
 
@@ -62,6 +65,12 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
     clearTimeout(timer.current);
     setIndex(-1);
     setMatches([]);
+    clearError();
+    if (!onSelect && isResearchQuestion(term)) {
+      setOpen(false);
+      setStatus("idle");
+      return;
+    }
     setOpen(Boolean(term));
     setStatus(term ? "loading" : "idle");
     if (!term) return;
@@ -94,6 +103,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
     const term = query.trim().toUpperCase();
     const example = instantCompany(term);
     if (!term) field.current?.focus();
+    else if (asking) void explore(query);
     else if (matches[index]) go(matches[index].ticker);
     else if (example) go(example.ticker);
     else if (matches.length) go(matches[0].ticker);
@@ -106,7 +116,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
       onKeyDown={e => { if (e.key === "Escape") { close(); field.current?.focus(); } }}>
       <Search aria-hidden size={23} strokeWidth={1.6} />
-      <input id="company-search" ref={field} disabled={disabled} role="combobox" aria-label="Search for a company or ticker"
+      <input id="company-search" ref={field} disabled={disabled} readOnly={working} role="combobox" aria-label="Search for a company or ticker"
         aria-expanded={show} aria-controls={show ? "company-matches" : undefined} aria-autocomplete="list"
         aria-activedescendant={show && index >= 0 ? "match-" + index : undefined}
         placeholder="Search a company or ticker" autoComplete="off" autoCapitalize="none" spellCheck={false}
@@ -121,10 +131,10 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
           setIndex(next);
           document.getElementById("match-" + next)?.scrollIntoView({ block: "nearest" });
         }} />
-      {query && <button type="button" disabled={disabled} className={styles.clear} aria-label="Clear search"
+      {query && <button type="button" disabled={disabled || working} className={styles.clear} aria-label="Clear search"
         onClick={() => { field.current?.focus(); setQuery(""); lookup(""); }}><X size={18} /></button>}
-      <button type="submit" disabled={disabled} className={styles.submit} aria-label="Search" onMouseDown={e => e.preventDefault()}>
-        <span>Search</span>{show && status === "loading" ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
+      <button type="submit" disabled={disabled || working} className={styles.submit} aria-label={asking ? "Ask" : "Search"} onMouseDown={e => e.preventDefault()}>
+        <span>{asking ? "Ask" : "Search"}</span>{working || (show && status === "loading") ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
       </button>
       {show && <div className={styles.dropdown}>
         <div role="status" className={matches.length ? "sr-only" : styles.message}>
@@ -142,6 +152,8 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
         </ul>
       </div>}
     </form>
+    {working && <p role="status" className="mt-3 text-sm">Researching your question…</p>}
+    {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
     {showExamples && <SearchExamples />}
   </div>;
 }

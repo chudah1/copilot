@@ -33,10 +33,26 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
   assert.equal(takeIdeaSave("wrong-id"), false);
   assert.ok(takeIdeaSave(id));
   assert.equal(takeIdeaSave(id), false);
+  const single: ResearchIdea = { ...idea, mode: "generated", companies: idea.companies.slice(0, 1) };
+  const singleId = rememberIdea(single);
+  assert.ok(requestIdeaSave(singleId));
+  assert.deepEqual(ideaSavePreview(draftPath(singleId) + "&save=1&configure=1"), { ...single, configure: true });
   const now = Date.now();
   t.mock.method(Date, "now", () => now + 3_600_000);
   assert.equal(readIdea(id), null);
   assert.equal(requestIdeaSave(id), false);
+});
+
+test("a single company opens its report, not an empty comparison", () => {
+  assert.equal(comparisonPath(idea.companies.slice(0, 1)), "/research/CEG");
+  assert.equal(comparisonPath(idea.companies.slice(0, 2)), "/research/CEG?compare=ETN&measure=revenue_growth#compare");
+});
+
+test("drafts still require at least one company and at most three", t => {
+  t.after(clearIdeaDrafts);
+  for (const companies of [[], [...idea.companies, { ...idea.companies[0], ticker: "EXTRA" }]]) {
+    assert.equal(readIdea(rememberIdea({ ...idea, companies })), null);
+  }
 });
 
 test("blocked storage still allows research, and signing out clears local drafts", () => {

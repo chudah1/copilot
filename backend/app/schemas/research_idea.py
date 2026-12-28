@@ -43,7 +43,7 @@ class ResearchIdea(ResearchIdeaQuestion):
     title: str = Field(min_length=1, max_length=120)
     explanation: str = Field(min_length=1, max_length=500)
     counterpoint: str = Field(min_length=1, max_length=500)
-    companies: Annotated[list[ResearchIdeaCompany], AfterValidator(_distinct_tickers)] = Field(min_length=2, max_length=3)
+    companies: Annotated[list[ResearchIdeaCompany], AfterValidator(_distinct_tickers)] = Field(min_length=1, max_length=3)
     mode: Literal["guide", "generated"]
 
 

@@ -33,6 +33,12 @@ export const ideaPath = "/research/ideas";
 export const savedIdeaPath = (id: string) => ideaPath + "?id=" + encodeURIComponent(id);
 export const draftPath = (id: string) => ideaPath + "?draft=" + encodeURIComponent(id);
 
+// Only the client-side workspace selection changes. Replace the draft in
+// history so Back doesn't reopen a copy of an idea the user just saved.
+export function showSavedIdea(id: string, configure = false) {
+  window.history.replaceState(null, "", savedIdeaPath(id) + (configure ? "&configure=1" : ""));
+}
+
 export function hasIdeaChange(track: IdeaTrack) {
   return Boolean(track.latest && track.latest.value !== track.reviewed.value);
 }
@@ -75,6 +81,7 @@ export const examples = [
 
 export function comparisonPath(companies: IdeaCompany[]) {
   const [first, ...others] = companies.map(company => encodeURIComponent(company.ticker));
+  if (!others.length) return "/research/" + first;
   return "/research/" + first + "?compare=" + others.join(",") + "&measure=revenue_growth#compare";
 }
 
@@ -120,7 +127,7 @@ export function rememberIdea(idea: ResearchIdea) {
 export function readIdea(id: string) {
   const idea = drafts().find(draft => draft.id === id)?.idea;
   if (!idea || ![idea.question, idea.title, idea.explanation, idea.counterpoint].every(value => typeof value === "string")
-      || !Array.isArray(idea.companies) || idea.companies.length < 2 || idea.companies.length > 3
+      || !Array.isArray(idea.companies) || idea.companies.length < 1 || idea.companies.length > 3
       || !idea.companies.every(c => c && [c.ticker, c.name, c.role, c.check, c.connection, c.filing_url ?? ""]
         .every(value => typeof value === "string") && /^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(c.ticker))) return null;
   return idea;

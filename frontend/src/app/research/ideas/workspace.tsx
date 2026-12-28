@@ -15,7 +15,7 @@ import { IdeaCase } from "./idea-case";
 import { metricValue } from "@/lib/research-intent";
 import {
   comparisonPath, draftPath, ideaFigure, ideaPath, ideasEndpoint, readIdea, requestIdeaSave,
-  savedIdeaPath, takeIdeaSave, type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea,
+  savedIdeaPath, showSavedIdea, takeIdeaSave, type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea,
 } from "@/lib/research-ideas";
 import styles from "./ideas.module.css";
 
@@ -39,13 +39,15 @@ function CompanyFigure({ ticker, report }: { ticker: string; report: IdeaReport 
   </div>;
 }
 
-function Business({ company, report, track }: { company: IdeaCompany; report: IdeaReport; track?: IdeaTrack }) {
+function Business({ company, report, track, single }: {
+  company: IdeaCompany; report: IdeaReport; track?: IdeaTrack; single: boolean;
+}) {
   const { ticker, name, connection, role, check, filing_url } = company;
   return <article id={"company-" + ticker} className={styles.company}>
     <div>
-      <h3><Link href={"/research/" + encodeURIComponent(ticker)} prefetch={false}>
+      <h3>{single ? name : <Link href={"/research/" + encodeURIComponent(ticker)} prefetch={false}>
         {name} <ArrowRight size={17} />
-      </Link></h3>
+      </Link>}</h3>
       <span className={styles.note}>{ticker}</span>
     </div>
     <div>
@@ -79,12 +81,12 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
     try {
       const row = await api.post<SavedIdea>(ideasEndpoint, { idea });
       void mutate([ideasEndpoint, sessionVersion]);
-      router.replace(savedIdeaPath(row.id) + (configure && !row.tracks?.length ? "&configure=1" : ""), { scroll: false });
+      showSavedIdea(row.id, configure && !row.tracks?.length);
     } catch {
       setError("We couldn’t save your idea. Try again.");
       setBusy(false);
     }
-  }, [configure, idea, mutate, router, sessionVersion]);
+  }, [configure, idea, mutate, sessionVersion]);
 
   useEffect(() => {
     if (!resume || !isAuthenticated || isLoading || saved) return;
@@ -134,11 +136,11 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
   const { isLoading } = useAuth();
   const configure = useSearchParams().get("configure") === "1";
   const following = Boolean(saved?.tracks?.length);
-  // An outline always contains two or three businesses. Reuse the same snapshots
-  // for the page, example and figure picker, including retries.
+  const single = idea.companies.length === 1;
+  // Keep hook order stable. Missing tickers disable their requests.
   const reports = [
     useIdeaReport(idea.companies[0].ticker),
-    useIdeaReport(idea.companies[1].ticker),
+    useIdeaReport(idea.companies[1]?.ticker),
     useIdeaReport(idea.companies[2]?.ticker),
   ];
   const follow = !isLoading && <IdeaFollow idea={idea} reports={reports} draft={draft} saved={saved}
@@ -158,7 +160,7 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
         </button>
       </div>
       {editing && <IdeaSearch initial={idea.question} compact />}
-      {following ? follow : <div className={styles.index}>
+      {following ? follow : !single && <div className={styles.index}>
         {idea.companies.map(c => <a key={c.ticker} href={"#company-" + c.ticker}>{c.name}</a>)}
       </div>}
       <p className={styles.lead}>{idea.explanation}</p>
@@ -167,15 +169,17 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
     </header>
     <section aria-labelledby="businesses">
       <div className={styles.toolbar}>
-        <h2 id="businesses">Companies to research</h2>
+        <h2 id="businesses">{single ? "Company details" : "Companies to research"}</h2>
         <Link prefetch={false} className={styles.link} href={comparisonPath(idea.companies)}>
-          Compare figures <ArrowRight size={16} />
+          {single ? "Open company report" : "Compare figures"} <ArrowRight size={16} />
         </Link>
       </div>
-      <p className={styles.note}>Figures cover each whole company. They don’t show how much it earns from this idea.</p>
-      {idea.mode === "generated" && <p className={styles.note}>Check the connections against the filings. They’re suggestions for research, not verified findings.</p>}
+      {single ? <p className={styles.note}>Sales cover the whole company. Check the explanation above against its filings.</p> : <>
+        <p className={styles.note}>Figures cover each whole company. They don’t show how much it earns from this idea.</p>
+        {idea.mode === "generated" && <p className={styles.note}>Check the connections against the filings. They’re suggestions for research, not verified findings.</p>}
+      </>}
       <div className={styles.companies}>
-        {idea.companies.map((company, i) => <Business key={company.ticker} company={company} report={reports[i]}
+        {idea.companies.map((company, i) => <Business key={company.ticker} company={company} report={reports[i]} single={single}
           track={saved?.tracks?.find(item => item.ticker === company.ticker)} />)}
       </div>
     </section>
@@ -205,7 +209,7 @@ function WorkspaceContent({ id, draft }: { id: string; draft: string }) {
   return <div className={styles.intro}>
     {draft && <p role="alert">This unsaved idea is no longer available in this tab.</p>}
     <h1>What are you curious about?</h1>
-    <p>Describe a trend or ask how something works. See who gets paid, what could go wrong and where to check the numbers.</p>
+    <p>Ask about a company or a trend. See who gets paid, what could go wrong and where to check the numbers.</p>
     <IdeaSearch />
   </div>;
 }

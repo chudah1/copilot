@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directSymbol, instantCompany, rankMatches, searchExamples } from "../src/lib/ticker-matches.ts";
+import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchExamples } from "../src/lib/ticker-matches.ts";
+
+test("questions bypass ticker suggestions but ordinary names and symbols still use lookup", () => {
+  for (const term of ["How does Apple make money?", "why does Costco charge a fee", "Explain Apple's services",
+    "Apple vs Meta?", "What's Apple's revenue", "How’s Apple doing"]) {
+    assert.equal(isResearchQuestion(term), true, term);
+  }
+  for (const term of ["", "HOW", "AAPL", "BRK.B", "Walt Disney Co", "Best Buy", "The Coca-Cola Company", "DO & CO AG"]) {
+    assert.equal(isResearchQuestion(term), false, term);
+  }
+});
 
 test("exact names and symbols open locally without guessing incomplete or ambiguous names", () => {
   for (const row of searchExamples) {

@@ -43,10 +43,8 @@ class BrowserMilestone(BaseModel):
 async def research_idea(request: Request, body: ResearchIdeaQuestion):
     try:
         return await explore_idea(body.question)
-    except UnsupportedIdea:
-        raise HTTPException(
-            422, "We couldn’t match that to a business comparison. Try asking how a product, service or trend affects companies.",
-        ) from None
+    except UnsupportedIdea as exc:
+        raise HTTPException(422, str(exc)) from None
     except Exception as exc:
         # SDK and validation errors can include the question or generated text.
         logger.warning("Idea research unavailable (%s)", type(exc).__name__)
