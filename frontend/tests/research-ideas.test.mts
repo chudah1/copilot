@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  clearIdeaDrafts, comparisonPath, draftPath, ideaFigure, ideaSavePreview, readIdea, rememberIdea,
+  clearIdeaDrafts, comparisonPath, differentSnapshot, draftPath, findIdeaDraft, ideaFigure, ideaSavePreview, readIdea, rememberIdea,
   ideaFeed, requestIdeaSave, takeIdeaSave, trackOptions, type ResearchIdea, type IdeaTrack,
 } from "../src/lib/research-ideas.ts";
 import type { ResearchSnapshot } from "../src/lib/research-report.ts";
@@ -23,6 +23,8 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
   } });
   t.after(() => { clearIdeaDrafts(); Reflect.deleteProperty(globalThis, "sessionStorage"); });
   const id = rememberIdea(idea);
+  assert.equal(findIdeaDraft(idea.question), id);
+  assert.equal(findIdeaDraft(idea.question + " in the UK"), null);
   const next = draftPath(id) + "&save=1";
   assert.doesNotMatch(next, /AI|power|CEG/);
   assert.deepEqual(readIdea(id), idea);
@@ -40,12 +42,60 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
   const now = Date.now();
   t.mock.method(Date, "now", () => now + 3_600_000);
   assert.equal(readIdea(id), null);
+  assert.equal(findIdeaDraft(idea.question), null);
   assert.equal(requestIdeaSave(id), false);
 });
 
 test("a single company opens its report, not an empty comparison", () => {
   assert.equal(comparisonPath(idea.companies.slice(0, 1)), "/research/CEG");
   assert.equal(comparisonPath(idea.companies.slice(0, 2)), "/research/CEG?compare=ETN&measure=revenue_growth#compare");
+});
+
+const news = {
+  ...idea, mode: "web", checked_on: "2026-12-28",
+  sources: [{ title: "Power demand", url: "https://news.example.org/reports/energy" }],
+} as const satisfies ResearchIdea;
+const filing = {
+  ...idea, mode: "filing", checked_on: "2026-12-28",
+  sources: [{ title: "Annual report", url: "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/0000000001-26-000001-index.htm" }],
+} as const satisfies ResearchIdea;
+const market = {
+  ...idea, mode: "market", checked_on: "2026-12-28",
+  sources: [{ title: "Alpha Vantage daily prices", url: "https://www.alphavantage.co/documentation/#dailyadj" }],
+} as const satisfies ResearchIdea;
+
+test("a fresh ask never reuses dated answers, but drafts still reopen with their sources", t => {
+  t.after(clearIdeaDrafts);
+  for (const item of [news, filing, market]) {
+    const answer = { ...item, receipt: "opaque.receipt-" + item.mode };
+    const id = rememberIdea(answer);
+    assert.deepEqual(readIdea(id), answer);
+    assert.equal(findIdeaDraft(answer.question), null);
+    assert.equal(differentSnapshot(answer, structuredClone(answer)), false);
+    assert.equal(differentSnapshot(answer, { ...answer, checked_on: "2026-12-27" }), true);
+    assert.equal(differentSnapshot(answer, { ...answer, explanation: "Earlier results" }), true);
+    assert.equal(differentSnapshot(answer, idea), true);
+  }
+});
+
+test("malformed or unsafe citations in a stored answer cannot be opened", t => {
+  t.after(clearIdeaDrafts);
+  const link = (url: string) => [{ url, title: "Announcement" }];
+  for (const answer of [
+    { ...news, checked_on: "2026-02-30" }, { ...news, sources: [] },
+    { ...news, sources: Array(7).fill(news.sources[0]) },
+    { ...filing, sources: news.sources },
+    { ...market, sources: news.sources },
+    { ...market, sources: [...market.sources, ...market.sources] },
+    { ...market, sources: link(market.sources[0].url + "extra") },
+    { ...filing, sources: link(filing.sources[0].url.replace(".gov", ".gov.example.org")) },
+    ...["javascript:alert(1)", "http://example.org", "https://127.0.0.1/", "https://test.localhost/",
+      "https://www.sec.gov@evil.example.org/secret", "https://site.test:8000/path"].map(url => ({ ...news, sources: link(url) })),
+  ]) {
+    const id = rememberIdea(answer);
+    assert.equal(readIdea(id), null);
+    assert.equal(requestIdeaSave(id), false);
+  }
 });
 
 test("drafts still require at least one company and at most three", t => {
@@ -57,9 +107,11 @@ test("drafts still require at least one company and at most three", t => {
 
 test("blocked storage still allows research, and signing out clears local drafts", () => {
   const id = rememberIdea(idea);
+  assert.equal(findIdeaDraft(idea.question), id);
   assert.deepEqual(readIdea(id), idea);
   assert.equal(requestIdeaSave(id), false);
   clearIdeaDrafts();
+  assert.equal(findIdeaDraft(idea.question), null);
   assert.equal(readIdea(id), null);
   assert.equal(comparisonPath(idea.companies), "/research/CEG?compare=ETN,VRT&measure=revenue_growth#compare");
 });

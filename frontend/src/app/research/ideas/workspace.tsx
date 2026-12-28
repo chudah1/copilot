@@ -10,14 +10,19 @@ import { IdeaSearch } from "@/components/research/idea-search";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { IdeaFollow, useIdeaReport, type IdeaReport } from "./idea-follow";
+import { IdeaFollow, PreviousAnswer, useIdeaReport, type IdeaReport } from "./idea-follow";
 import { IdeaCase } from "./idea-case";
 import { metricValue } from "@/lib/research-intent";
 import {
-  comparisonPath, draftPath, ideaFigure, ideaPath, ideasEndpoint, readIdea, requestIdeaSave,
-  savedIdeaPath, showSavedIdea, takeIdeaSave, type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea,
+  comparisonPath, differentSnapshot, draftPath, ideaFigure, ideaPath, ideasEndpoint, readIdea, requestIdeaSave,
+  savedIdeaPath, showSavedIdea, takeIdeaSave, validIdea, type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea,
 } from "@/lib/research-ideas";
 import styles from "./ideas.module.css";
+
+const answerLabel = {
+  guide: "Research guide", generated: "AI-generated research outline",
+  web: "AI news summary", filing: "SEC filings", market: "Last reported close",
+};
 
 function CompanyFigure({ ticker, report }: { ticker: string; report: IdeaReport }) {
   const { data, error, isLoading } = report;
@@ -71,6 +76,7 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [previous, setPrevious] = useState<SavedIdea>();
   const params = useSearchParams();
   const resume = params.get("save") === "1";
   const configure = params.get("configure") === "1";
@@ -81,6 +87,11 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
     try {
       const row = await api.post<SavedIdea>(ideasEndpoint, { idea });
       void mutate([ideasEndpoint, sessionVersion]);
+      if (differentSnapshot(idea, row.idea)) {
+        setPrevious(row);
+        setBusy(false);
+        return;
+      }
       showSavedIdea(row.id, configure && !row.tracks?.length);
     } catch {
       setError("We couldn’t save your idea. Try again.");
@@ -110,6 +121,7 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
   }
 
   if (isLoading) return null;
+  if (previous) return <PreviousAnswer row={previous} />;
   const next = encodeURIComponent(draftPath(draft) + "&save=1");
   return <div className={styles.actions}>
     {saved ? confirm ? <>
@@ -148,7 +160,10 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
   return <>
     <header className={styles.header}>
       <div className={styles.toolbar}>
-        <span className={styles.note}>{idea.mode === "guide" ? "Research guide" : "AI-generated research outline"}</span>
+        <span className={styles.note}>
+          {answerLabel[idea.mode]}
+          {idea.checked_on && <> · Checked <time dateTime={idea.checked_on}>{dateLabel(idea.checked_on)}</time></>}
+        </span>
         {saved ? <span className={styles.saved}><Check size={14} /> Saved {dateLabel(saved.created_at.slice(0, 10))}</span>
           : <SaveAction idea={idea} draft={draft} />}
       </div>
@@ -159,12 +174,23 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
           {editing ? "Cancel" : "Refine question"}
         </button>
       </div>
-      {editing && <IdeaSearch initial={idea.question} compact />}
+      {editing && <IdeaSearch initial={idea.question} compact onUnchanged={idea.checked_on ? undefined : () => setEditing(false)} />}
       {following ? follow : !single && <div className={styles.index}>
         {idea.companies.map(c => <a key={c.ticker} href={"#company-" + c.ticker}>{c.name}</a>)}
       </div>}
       <p className={styles.lead}>{idea.explanation}</p>
-      <aside><h2>What could go wrong?</h2><p>{idea.counterpoint}</p></aside>
+      {idea.sources && <ul className={styles.citations} aria-label="Sources for this answer">
+        {idea.sources.map(({ title, url }) => <li key={url}>
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            <span>{new URL(url).hostname.replace(/^www\./, "")}</span>
+            <span>{title}</span><ArrowUpRight aria-hidden size={15} />
+          </a>
+        </li>)}
+      </ul>}
+      <aside>
+        <h2>{idea.mode === "filing" || idea.mode === "market" ? "What this measures" : idea.mode === "web" ? "What to keep in mind" : "What could go wrong?"}</h2>
+        <p>{idea.counterpoint}</p>
+      </aside>
       {!following && follow}
     </header>
     <section aria-labelledby="businesses">
@@ -174,7 +200,8 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
           {single ? "Open company report" : "Compare figures"} <ArrowRight size={16} />
         </Link>
       </div>
-      {single ? <p className={styles.note}>Sales cover the whole company. Check the explanation above against its filings.</p> : <>
+      {idea.checked_on ? <p className={styles.note}>Sales below are company-wide and may cover a different period.</p>
+        : single ? <p className={styles.note}>Sales cover the whole company. Check the explanation above against its filings.</p> : <>
         <p className={styles.note}>Figures cover each whole company. They don’t show how much it earns from this idea.</p>
         {idea.mode === "generated" && <p className={styles.note}>Check the connections against the filings. They’re suggestions for research, not verified findings.</p>}
       </>}
@@ -201,7 +228,7 @@ function WorkspaceContent({ id, draft }: { id: string; draft: string }) {
     if (!isAuthenticated) return <Link className={styles.link} href={"/login?next=" + encodeURIComponent(savedIdeaPath(id))}>
       Sign in to open this saved idea <ArrowRight size={16} />
     </Link>;
-    if (error) return <p role="alert">We couldn’t open this idea for your account. <button className={styles.link} onClick={() => void mutate()}>Retry</button></p>;
+    if (error || (data && !validIdea(data.idea))) return <p role="alert">We couldn’t open this idea for your account. <button className={styles.link} onClick={() => void mutate()}>Retry</button></p>;
     return data ? <Outline saved={data} idea={data.idea} /> : loading;
   }
   if (draft && local.isLoading) return loading;
@@ -209,7 +236,7 @@ function WorkspaceContent({ id, draft }: { id: string; draft: string }) {
   return <div className={styles.intro}>
     {draft && <p role="alert">This unsaved idea is no longer available in this tab.</p>}
     <h1>What are you curious about?</h1>
-    <p>Ask about a company or a trend. See who gets paid, what could go wrong and where to check the numbers.</p>
+    <p>Ask how a company makes money, what it reported or why a story is in the news.</p>
     <IdeaSearch />
   </div>;
 }

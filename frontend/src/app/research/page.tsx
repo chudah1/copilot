@@ -50,10 +50,9 @@ export default function ResearchLandingPage() {
     <header className={returning ? styles.compact : styles.intro}>
       <div>
         <h1>{returning ? "Research" : "Understand the business before you invest."}</h1>
-        {returning ? <Link className={styles.ideaLink} href="/research/ideas">Ask a question →</Link>
-          : <p>Look up a company’s results or ask about a business or trend.</p>}
+        {!returning && <p>Look up a company’s results or ask what’s behind the news.</p>}
       </div>
-      {returning ? <StressTestSearch showExamples={false} /> : <ResearchStart><StressTestSearch /></ResearchStart>}
+      <ResearchStart><StressTestSearch showExamples={!returning} /></ResearchStart>
     </header>
     <Suspense><ResearchLibrary /></Suspense>
     <StoryShelf />

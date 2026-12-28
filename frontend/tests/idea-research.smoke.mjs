@@ -79,7 +79,7 @@ async function ideaBrowser(t, answer = idea) {
       }
       if (path === "/api/research/ideas" && request.method() === "POST") {
         saves.push({ body: request.postDataJSON(), auth: request.headers().authorization });
-        saved = { id, idea: saves.at(-1).body.idea, created_at: "2026-06-01T12:00:00Z" };
+        saved ??= { id, idea: saves.at(-1).body.idea, created_at: "2026-06-01T12:00:00Z" };
         return reply(saved);
       }
       if (path === "/api/research/ideas") return reply(saved ? [saved] : []);
@@ -101,6 +101,99 @@ async function ideaBrowser(t, answer = idea) {
   }
   return { openIdeas, submissions, saves, reports };
 }
+
+test("a dated news answer cites sources, rechecks on demand and never overwrites the first snapshot", browserTest, async t => {
+  const question = "Why is everyone suddenly interested in nuclear energy?";
+  const source = { title: "Power demand and new reactor projects", url: "https://www.energy.gov/example" };
+  const answer = {
+    ...idea, question, mode: "web", checked_on: "2026-06-01", title: "New reactor projects", receipt: "web.receipt",
+    explanation: "Power demand has grown.", companies: [{ ...idea.companies[0], ticker: "CEG", name: "Constellation" }],
+    sources: [source, { title: "Grid constraints", url: "https://www.eia.gov/example" }],
+  };
+  const { openIdeas, submissions, saves } = await ideaBrowser(t, answer);
+  const page = await openIdeas(true);
+  page.setDefaultTimeout(8000);
+  const ask = () => page.getByRole("button", { name: question }).click();
+  const sources = page.getByRole("list", { name: "Sources for this answer" });
+  const verify = async () => {
+    await page.getByText(/Checked 1 Jun 2026/).first().waitFor();
+    const link = sources.getByRole("link", { name: /energy.gov Power demand/ });
+    assert.equal(await link.getAttribute("href"), source.url);
+    assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await sources.getByRole("link").count(), 2);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  };
+  await ask();
+  await verify();
+  await page.getByRole("button", { name: "Save idea", exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get("id") === id);
+  await verify();
+  assert.deepEqual(saves[0].body, { idea: answer });
+  await page.getByRole("link", { name: "New idea" }).click();
+  answer.checked_on = "2026-06-02";
+  answer.explanation = "The utility has announced a new project.";
+  await ask();
+  await page.getByText(answer.explanation).waitFor();
+  assert.deepEqual(submissions, [{ question }, { question }]);
+  await page.getByRole("button", { name: "Save idea", exact: true }).click();
+  await page.getByText(/You saved a different answer/).waitFor();
+  await page.getByText(answer.explanation).waitFor();
+  assert.ok(new URL(page.url()).searchParams.has("draft"));
+  await page.getByRole("button", { name: "Follow idea" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Start following" }).click();
+  await dialog.getByText(/You saved a different answer/).waitFor();
+  await dialog.getByRole("link", { name: "Open saved answer" }).click();
+  await verify();
+  await page.getByText("Power demand has grown.").waitFor();
+  assert.equal(submissions.length, 2);
+});
+
+test("financial answers show SEC citations and malformed links leave the question editable", browserTest, async t => {
+  const question = "What was Apple’s latest annual revenue?";
+  const answer = {
+    ...idea, question, mode: "filing", checked_on: "2026-06-01", title: "Apple’s annual revenue",
+    explanation: "Apple reported $42M in revenue for the year to 31 December 2025.",
+    companies: [{ ...idea.companies[0], ticker: "AAPL", name: "Apple" }],
+    sources: [{ title: "Apple annual report", url: "https://www.sec.gov.example.org/fake" }],
+  };
+  const { openIdeas } = await ideaBrowser(t, answer);
+  const page = await openIdeas(false);
+  page.setDefaultTimeout(8000);
+  await page.getByRole("button", { name: question }).click();
+  await page.getByRole("alert").filter({ hasText: "check the sources" }).waitFor();
+  const field = page.getByRole("textbox", { name: "Your question" });
+  assert.equal(await field.inputValue(), question);
+  answer.sources[0].url = archive;
+  await field.press("Enter");
+  await page.getByText(answer.explanation).waitFor();
+  await page.getByRole("heading", { name: "What this measures" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: /sec.gov Apple annual report/ }).getAttribute("href"), archive);
+});
+
+test("a closing price shows its date and source and preserves its receipt when saved", browserTest, async t => {
+  const answer = {
+    ...idea, question: "What was Apple's last closing price?", title: "Apple closing price",
+    mode: "market", checked_on: "2026-06-01", receipt: "opaque.market-receipt",
+    explanation: "AAPL closed at $123.45 on 29 May 2026.", counterpoint: "This is not a live price.",
+    companies: [{ ...idea.companies[0], ticker: "AAPL", name: "Apple" }],
+    sources: [{ title: "Daily prices", url: "https://www.alphavantage.co/documentation/#dailyadj" }],
+  };
+  const { openIdeas, saves } = await ideaBrowser(t, answer);
+  const page = await openIdeas(true);
+  page.setDefaultTimeout(8000);
+  const field = page.getByRole("textbox", { name: "Your question" });
+  await field.fill(answer.question);
+  await field.press("Enter");
+  await page.getByText("Last reported close · Checked 1 Jun 2026").waitFor();
+  await page.getByText(answer.explanation).waitFor();
+  assert.equal(await page.getByRole("link", { name: /alphavantage.co Daily prices/ }).getAttribute("href"), answer.sources[0].url);
+  await page.getByRole("button", { name: "Save idea", exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get("id") === id);
+  await page.getByText(answer.explanation).waitFor();
+  assert.deepEqual(saves[0].body, { idea: answer });
+  assert.doesNotMatch(page.url(), /receipt/);
+});
 
 test("a typed company question survives reload and save without a second company", browserTest, async t => {
   const answer = {
@@ -129,6 +222,10 @@ test("a typed company question survives reload and save without a second company
     assert.deepEqual(submissions, [{ question: answer.question }]);
   }
   await checkAnswer();
+  await page.getByRole("button", { name: "Refine question" }).click();
+  await field.press("Enter");
+  await field.waitFor({ state: "hidden", timeout: 2500 });
+  assert.deepEqual(submissions, [{ question: answer.question }]);
   await page.reload();
   await checkAnswer();
   await page.getByRole("button", { name: "Save idea", exact: true }).click();
@@ -192,6 +289,11 @@ test("the default Research lookup sends questions privately, not to ticker searc
   await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
   assert.deepEqual(submissions, [{ question: example }]);
   assert.ok(!urls.some(url => url.includes("/portfolio/search") || decodeURIComponent(url).includes(example)));
+  await page.goto("/research");
+  await input.fill(example);
+  await input.press("Enter");
+  await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
+  assert.deepEqual(submissions, [{ question: example }], "Reopening the same question should reuse its tab draft");
   await page.goto("/research");
   await input.fill("Visa");
   await input.press("Enter");

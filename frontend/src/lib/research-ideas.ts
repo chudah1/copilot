@@ -10,14 +10,18 @@ export type IdeaCompany = {
   filing_url?: string;
 };
 
+type IdeaSource = { title: string; url: string };
+
 export type ResearchIdea = {
   question: string;
   title: string;
   explanation: string;
   counterpoint: string;
   companies: IdeaCompany[];
-  mode: "guide" | "generated";
-};
+} & (
+  | { mode: "guide" | "generated"; checked_on?: never; sources?: never }
+  | { mode: "web" | "filing" | "market"; checked_on: string; sources: IdeaSource[]; receipt?: string }
+);
 
 export type IdeaTrack = {
   ticker: string;
@@ -74,9 +78,10 @@ export function trackOptions(ticker: string, report?: ResearchSnapshot, track?: 
 }
 
 export const examples = [
+  "Why is everyone suddenly interested in nuclear energy?",
   "Who supplies the electricity and equipment AI data centres need?",
   "Who earns money when I pay by card?",
-  "Why do some companies charge a membership fee?",
+  "What was Apple’s latest annual revenue?",
 ];
 
 export function comparisonPath(companies: IdeaCompany[]) {
@@ -124,13 +129,55 @@ export function rememberIdea(idea: ResearchIdea) {
   return id;
 }
 
-export function readIdea(id: string) {
-  const idea = drafts().find(draft => draft.id === id)?.idea;
+// Stored drafts are editable in the browser. Only link to public HTTPS hosts,
+// and never accept an arbitrary website as an SEC filing.
+function validSource(source: IdeaSource, mode: ResearchIdea["mode"]) {
+  if (!source || typeof source.title !== "string" || !source.title.trim() || source.title.length > 300
+      || typeof source.url !== "string" || source.url.length > 2048 || /[\s\\\p{Cc}]/u.test(source.url)) return false;
+  if (mode === "market") return source.url === "https://www.alphavantage.co/documentation/#dailyadj";
+  if (mode === "filing") return /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d{1,10}\/\d{18}\/[\w.-]+\.html?$/.test(source.url);
+  if (!/^https:\/\/(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?=[/?#]|$)/.test(source.url)) return false;
+  try {
+    return !/\.(?:localhost|local|internal|lan|home|invalid)$/.test(new URL(source.url).hostname);
+  } catch { return false; }
+}
+
+export function validIdea(idea: ResearchIdea) {
   if (!idea || ![idea.question, idea.title, idea.explanation, idea.counterpoint].every(value => typeof value === "string")
       || !Array.isArray(idea.companies) || idea.companies.length < 1 || idea.companies.length > 3
       || !idea.companies.every(c => c && [c.ticker, c.name, c.role, c.check, c.connection, c.filing_url ?? ""]
-        .every(value => typeof value === "string") && /^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(c.ticker))) return null;
-  return idea;
+        .every(value => typeof value === "string") && /^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(c.ticker))) return false;
+  if (idea.mode === "guide" || idea.mode === "generated") return !idea.sources && !idea.checked_on;
+  const day = idea.checked_on;
+  return (idea.mode === "web" || idea.mode === "filing" || idea.mode === "market")
+    && (idea.receipt === undefined || typeof idea.receipt === "string")
+    && typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)
+    && Array.isArray(idea.sources) && idea.sources.length >= 1 && idea.sources.length <= (idea.mode === "market" ? 1 : 6)
+    && idea.sources.every(source => validSource(source, idea.mode));
+}
+
+export function readIdea(id: string) {
+  const idea = drafts().find(draft => draft.id === id)?.idea;
+  return idea && validIdea(idea) ? idea : null;
+}
+
+// Back and sign-in restore the snapshot. Submitting a dated question again
+// always checks the sources afresh, including within the same tab.
+export function findIdeaDraft(question: string) {
+  const match = drafts().find(draft => draft.idea?.question === question);
+  return match && !match.idea.checked_on && typeof match.id === "string" && readIdea(match.id)?.question === question ? match.id : null;
+}
+
+// The API preserves the first saved answer for a question, even if today's
+// answer has changed. Don't replace the visible result or its watches.
+export function differentSnapshot(current: ResearchIdea, saved: ResearchIdea) {
+  if (!current.checked_on && !saved.checked_on) return false;
+  const snapshot = (idea: ResearchIdea) => JSON.stringify([
+    idea.mode, idea.checked_on, idea.title, idea.explanation, idea.counterpoint,
+    idea.sources?.map(s => [s.title, s.url]), idea.companies.map(c => [c.ticker, c.role, c.connection, c.check]),
+  ]);
+  return snapshot(current) !== snapshot(saved);
 }
 
 export function requestIdeaSave(id: string) {

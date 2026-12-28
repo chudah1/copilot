@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     # OpenAI is the primary reasoning path. Luna handles frequent, narrow
     # checks; Terra handles thesis writing and alert-grade judgments.
     openai_fast_model: str = "gpt-5.6-luna"
+    research_web_search_enabled: bool = True
     openai_reasoning_model: str = "gpt-5.6-terra"
     gemini_api_key: str = ""
     resend_api_key: str = ""

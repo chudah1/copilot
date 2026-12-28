@@ -44,6 +44,17 @@
 .index a { color: var(--pine); padding: 8px 0; font-size: 15px; font-weight: 500; text-decoration: underline; text-decoration-color: #8ea498; text-underline-offset: 4px; }
 .index a:hover { text-decoration-color: currentColor; }
 .lead { max-width: 800px; font-size: clamp(17px, 1.5vw, 19px); margin: 12px 0 24px; }
+.citations { max-width: 800px; margin: -10px 0 24px; }
+.citations a {
+  display: grid; grid-template-columns: minmax(110px, 22%) 1fr auto;
+  gap: 2px 16px; align-items: baseline; padding: 10px 0; min-height: 44px;
+  border-top: 1px solid var(--border); color: var(--pine); font-size: 14px;
+}
+.citations li:last-child { border-bottom: 1px solid var(--border); }
+.citations span:first-child { font-size: 13px; color: var(--subtle); }
+.citations span + span { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #a4b3a0; }
+.citations a:hover span { text-decoration-color: currentColor; }
+.citations svg { align-self: center; }
 .header aside { border-left: 3px solid #98733c; padding: 4px 0 4px 20px; max-width: 790px; }
 .header aside h2 { font-size: 16px; letter-spacing: 0; margin-bottom: 4px; }
 .header aside p, .check { font-size: 15px; color: #515749; }
@@ -64,6 +75,8 @@
 .figure summary { cursor: pointer; color: var(--pine); padding-block: 8px; }
 .figure a { padding-block: 5px; font-size: 13px; color: var(--pine); }
 @media (max-width: 820px) {
+  .citations a { grid-template-columns: 1fr auto; }
+  .citations svg { grid-area: 1 / 2 / 3 / 3; }
   .page { width: calc(100% - 36px); margin-top: 12px; }
   .company { grid-template-columns: 1fr; gap: 14px; }
   .company > div:first-child { display: flex; gap: 12px; align-items: baseline; }

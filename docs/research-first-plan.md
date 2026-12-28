@@ -479,8 +479,43 @@ It shares SEC requests across all users and ideas but keeps review history separ
 A later reporting date alone does not create an idea update. Failed checks retain the
 last verified data and show a gap. The existing opt-in filing alert groups changes in
 one email; sending it never marks anything reviewed. The [weekly decision queue](stickiness-phases.md) is separate.
-Custom questions use the existing OpenAI fast model with Anthropic fallback; neither
-the examples nor daily comparisons need a model call.
+
+### How public questions are answered
+
+Anyone can ask without signing in (six requests per minute, twenty per hour).
+Saving and following require an account. The three prepared guides need no model
+call. Other questions use the OpenAI fast model (Luna by default) with one extra
+attempt for a correction or Anthropic fallback. The app loads the SEC issuer
+directory in the background at startup and retries on demand. It checks the
+identity of each example company, not the truth of every generated sentence.
+
+- **How a business works:** explain the business or trend, even without a ticker.
+  Show one to three relevant listed companies and questions to check in their reports.
+- **News and events:** use OpenAI Responses web search with the existing
+  `OPENAI_API_KEY`. Return a dated paragraph with clickable provider citations.
+  Don't fall back to an unsourced explanation if the search fails. A check date
+  tells you when the search ran, not when the event happened. Set
+  `RESEARCH_WEB_SEARCH_ENABLED=false` to disable the paid search calls.
+- **Reported figures:** use SEC company facts and the financial report calculations.
+  Match one company-wide metric for the latest annual, quarterly or trailing period,
+  or a specified annual period. Don't substitute a company total for a product or
+  region, or a different period when a filing is missing.
+- **Share prices:** only the last available unadjusted close for a verified single
+  US listing. Leave `RESEARCH_QUOTES_ENABLED=false` unless the required market-data
+  rights and `ALPHA_VANTAGE_API_KEY` are in place. Web search isn't a quote feed.
+
+Back and sign-in restore the same draft (up to five drafts in this tab for an
+hour). Resubmitting a dated question checks again. Saving retains the first
+answer for that question and any existing watches. A server signature covers
+the text, companies, date and citations of a dated answer. There is no shared
+cache of user questions. Daily filing comparisons don't use a model.
+
+This does not change Gemini/Google Search monitoring. From `backend`, run
+`python -m scripts.search_comparison` to preview three public cases offline.
+Add `--live` for paid OpenAI searches or `--live --case ceg` for just one.
+Compare the claims and periods manually with the reference filings; a matching
+URL alone doesn't show the answer is correct. Review coverage, response time
+and cost against the existing alert workflow before changing providers.
 
 ### Testing an idea before the next filing
 

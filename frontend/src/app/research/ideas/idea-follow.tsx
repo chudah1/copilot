@@ -14,7 +14,7 @@ import { comparedValues } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { fetchReport } from "@/lib/report-request";
 import {
-  draftPath, hasIdeaChange, ideasEndpoint, requestIdeaSave, showSavedIdea, trackOptions,
+  differentSnapshot, draftPath, hasIdeaChange, ideasEndpoint, requestIdeaSave, savedIdeaPath, showSavedIdea, trackOptions,
   type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea, type Selection,
 } from "@/lib/research-ideas";
 import { metricValue, type ResearchQuestion } from "@/lib/research-intent";
@@ -48,6 +48,13 @@ function EmailStatus() {
 }
 
 const optionId = (q: ResearchQuestion) => q.period + ":" + q.key;
+
+export function PreviousAnswer({ row }: { row: SavedIdea }) {
+  return <p role="status" className={styles.help}>
+    You saved a different answer on {dateLabel(row.created_at.slice(0, 10))}. Your saved idea hasn’t changed.{" "}
+    <Link className="underline underline-offset-4" href={savedIdeaPath(row.id)}>Open saved answer</Link>
+  </p>;
+}
 
 function Picker({ company, track, report, options, selected, value, change, optional }: {
   company: IdeaCompany; track?: IdeaTrack; report: IdeaReport;
@@ -83,6 +90,7 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [stopping, setStopping] = useState(false);
+  const [previous, setPrevious] = useState<SavedIdea>();
   const [error, setError] = useState("");
   const email = useEmailStatus();
   const tracks = saved?.tracks ?? [];
@@ -112,6 +120,10 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
     try {
       if (!row) {
         row = await api.post<SavedIdea>(ideasEndpoint, { idea });
+        if (differentSnapshot(idea, row.idea)) {
+          setPrevious(row);
+          return;
+        }
         // A repeat question returns the original snapshot. Never overwrite its watches.
         if (row.tracks?.length || row.idea.companies.map(c => c.ticker).join() !== companies.map(c => c.ticker).join()) {
           apply(row);
@@ -145,11 +157,12 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
         {!!selections.length && email && " Your email alerts will include these changes."}</p>
     </>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {previous && <PreviousAnswer row={previous} />}
     <div className={styles.buttons}>
       {editing && !stopping && <button disabled={busy} className={styles.stop} onClick={() => { setError(""); setStopping(true); }}>Stop following</button>}
       <Button variant="ghost" disabled={busy} onClick={() => stopping ? setStopping(false) : close()}>Cancel</Button>
       <Button loading={busy} variant={stopping ? "destructive" : "default"} onClick={submit}
-        disabled={!stopping && (!changed || loading || selections.length === 0)}>
+        disabled={!!previous || (!stopping && (!changed || loading || selections.length === 0))}>
         {stopping ? "Stop following" : editing ? "Save changes" : "Start following"}
       </Button>
     </div>

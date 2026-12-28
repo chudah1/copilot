@@ -19,6 +19,14 @@ EQUITY_TAG = ("StockholdersEquity",)
 _replay_prices = TTLCache(ttl_seconds=_CACHE_TTL_LONG, max_items=48)
 
 
+def single_us_listing(profile: dict | None, symbol: str) -> bool:
+    return bool(
+        profile
+        and profile.get("listed_symbols") == [canonical_ticker(symbol)]
+        and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
+    )
+
+
 def _positive(value: Any) -> float | None:
     try:
         number = float(value)
@@ -27,7 +35,7 @@ def _positive(value: Any) -> float | None:
         return None
 
 
-def _raw_quote(payload: dict, cutoff: date, shares_date: date) -> dict | None:
+def _raw_quote(payload: dict, cutoff: date, shares_date: date | None) -> dict | None:
     """An as-traded close, with a bounded age and checked share split basis.
 
     Alpha Vantage Daily Adjusted supplies both raw close and split coefficients.
@@ -55,7 +63,7 @@ def _raw_quote(payload: dict, cutoff: date, shares_date: date) -> dict | None:
     # Missing coverage or a split between the reported share count and price
     # means the denominator's share basis cannot be trusted.
     split_basis_verified = bool(
-        rows[0][0] <= shares_date <= day
+        shares_date is not None and rows[0][0] <= shares_date <= day
         and all(_positive(row.get("8. split coefficient")) == 1 for when, row in rows if shares_date <= when <= day)
         and all((later[0] - earlier[0]).days <= 7 for earlier, later in zip(rows, rows[1:]) if later[0] >= shares_date)
     )
@@ -94,7 +102,8 @@ async def _daily_series(ticker: str, *, full: bool = False) -> dict | None:
         return None
 
 
-async def fetch_research_quote(ticker: str, cutoff: date, shares_date: date) -> dict | None:
+async def fetch_research_quote(ticker: str, cutoff: date, shares_date: date | None = None) -> dict | None:
+    """Omit shares_date for a close alone; this never verifies a valuation multiple."""
     payload = await _daily_series(ticker)
     return _raw_quote(payload, cutoff, shares_date) if payload else None
 

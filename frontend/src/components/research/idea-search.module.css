@@ -1,10 +1,15 @@
 .start { width: 100%; }
 .modes { display: flex; justify-content: center; gap: 25px; margin: 0 auto 16px; }
-.modes button {
-  min-height: 42px; border-bottom: 2px solid transparent;
+.modes label {
+  position: relative; display: flex; align-items: center;
+  min-height: 44px; border-bottom: 2px solid transparent;
   font-size: 15px; font-weight: 500; color: #5f6359;
 }
-.modes button[aria-pressed=true] { border-color: #174e37; color: #174e37; }
+.modes input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.modes label:has(:checked) { border-color: #174e37; color: #174e37; }
+.modes label:has(:focus-visible) { outline: 2px solid #174e37; outline-offset: 4px; }
+.modes:has([value=company]:checked) ~ .questionPanel,
+.modes:has([value=question]:checked) ~ .companyPanel { display: none; }
 .search { max-width: 680px; margin: auto; text-align: left; }
 .search form {
   background: #fffefa; border: 1px solid #b8beae; padding: 18px; border-radius: 14px;
@@ -33,7 +38,7 @@
   width: 100%; justify-content: space-between; text-align: left; padding: 14px 0;
   color: #174e37; font-size: 15px; border-top: 1px solid var(--border);
 }
-.examples button:hover, .modes button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.examples button:hover, .modes label:hover { text-decoration: underline; text-underline-offset: 3px; }
 .examples svg { flex-shrink: 0; }
 .start .search { max-width: 620px; }
 .examples:has(a) { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 0 20px; margin-top: 4px; }

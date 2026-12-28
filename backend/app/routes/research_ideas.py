@@ -17,6 +17,7 @@ from app.schemas.research_idea import (
 )
 from app.services.edgar import get_company_facts
 from app.services.research_follows import company_cik, idea_changed, latest_figures
+from app.services.research_receipt import valid_receipt
 
 
 async def _no_store(response: Response):
@@ -44,6 +45,8 @@ async def save_idea(
     db: AsyncSession = Depends(get_db),
 ):
     # Keep the first snapshot intact, including its original wording and save date.
+    if not valid_receipt(body.idea):
+        raise HTTPException(422, "We couldn’t verify this answer. Ask the question again before saving it.")
     normalized = " ".join(body.idea.question.casefold().split())
     key = sha256(normalized.encode()).hexdigest()
     lookup = select(SavedResearchIdea).where(

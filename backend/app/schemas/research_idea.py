@@ -1,8 +1,10 @@
-from datetime import datetime
+from datetime import date, datetime, timezone
+import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 Ticker = Annotated[str, Field(pattern=r"^[A-Z0-9][A-Z0-9._-]{0,19}$")]
@@ -39,12 +41,48 @@ class ResearchIdeaCompany(ResearchIdeaCompanyDraft):
     )
 
 
+class ResearchSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=300)
+    url: str = Field(max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def public_url(cls, value: str) -> str:
+        link = urlsplit(value)
+        if (not value.startswith("https://") or re.search(r"[\s\\\x00-\x1f\x7f]", value)
+                or not re.fullmatch(r"(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}", link.netloc)
+                or link.hostname.endswith((".localhost", ".local", ".internal", ".lan", ".home", ".invalid"))):
+            raise ValueError("Expected a public HTTPS source.")
+        return value
+
+
 class ResearchIdea(ResearchIdeaQuestion):
     title: str = Field(min_length=1, max_length=120)
     explanation: str = Field(min_length=1, max_length=500)
     counterpoint: str = Field(min_length=1, max_length=500)
     companies: Annotated[list[ResearchIdeaCompany], AfterValidator(_distinct_tickers)] = Field(min_length=1, max_length=3)
-    mode: Literal["guide", "generated"]
+    mode: Literal["guide", "generated", "web", "filing", "market"]
+    checked_on: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    sources: list[ResearchSource] | None = Field(default=None, min_length=1, max_length=6)
+    receipt: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def dated_sources(self):
+        if self.mode in ("guide", "generated"):
+            if self.sources or self.checked_on or self.receipt:
+                raise ValueError("Only sourced answers can include citations.")
+            return self
+        if not self.sources or not self.checked_on or date.fromisoformat(self.checked_on) > datetime.now(timezone.utc).date():
+            raise ValueError("A sourced answer needs a check date and citations.")
+        if self.mode == "filing" and any(not re.fullmatch(
+            r"https://www\.sec\.gov/Archives/edgar/data/\d{1,10}/\d{18}/[\w.-]+\.html?", source.url
+        ) for source in self.sources):
+            raise ValueError("Expected an SEC filing.")
+        if self.mode == "market" and [s.url for s in self.sources] != ["https://www.alphavantage.co/documentation/#dailyadj"]:
+            raise ValueError("Expected the daily market data source.")
+        return self
 
 
 class SaveResearchIdea(BaseModel):

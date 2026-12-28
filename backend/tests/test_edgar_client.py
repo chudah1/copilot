@@ -41,6 +41,35 @@ def clear_edgar_caches(monkeypatch):
 _DOCUMENT = "https://www.sec.gov/Archives/edgar/data/123/456/report.htm"
 
 
+async def test_issuer_warmup_and_first_question_share_the_directory(monkeypatch):
+    monkeypatch.setattr(edgar, "_ticker_names", {})
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def download(url):
+        started.set()
+        await release.wait()
+        return {"0": {"ticker": "AAPL", "cik_str": 123, "title": "Apple Inc."}}
+
+    with patch.object(edgar, "_request_json", side_effect=download) as request:
+        warmup = asyncio.create_task(edgar.warm_issuer_directory())
+        await asyncio.wait_for(started.wait(), 1)
+        lookup = asyncio.create_task(edgar.get_sec_issuer("AAPL"))
+        await asyncio.sleep(0)
+        release.set()
+        await warmup
+        assert await lookup == ("123", "Apple Inc.")
+        request.assert_awaited_once_with(edgar.TICKERS_URL)
+
+
+async def test_issuer_warmup_failure_allows_on_demand_retry(monkeypatch):
+    monkeypatch.setattr(edgar, "_ticker_names", {})
+    directory = {"0": {"ticker": "AAPL", "cik_str": 123, "title": "Apple Inc."}}
+    with patch.object(edgar, "_request_json", side_effect=[TimeoutError(), directory]) as request:
+        await edgar.warm_issuer_directory()
+        assert await edgar.get_sec_issuer("AAPL") == ("123", "Apple Inc.")
+        assert request.await_count == 2
+
+
 async def test_shared_document_fetch_survives_one_cancelled_reader_and_reuses_only_public_text():
     started, release = asyncio.Event(), asyncio.Event()
 

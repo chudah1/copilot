@@ -20,14 +20,16 @@ from app.schemas.research_idea import ResearchIdea, ResearchIdeaQuestion
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts, get_company_profile
 from app.services.idea_research import UnsupportedIdea, explore_idea
-from app.services.research_valuation import attach_market_quote, build_valuation_inputs, fetch_research_quote, replay_return
+from app.services.research_receipt import with_receipt
+from app.services.research_valuation import (
+    attach_market_quote, build_valuation_inputs, fetch_research_quote, replay_return, single_us_listing,
+)
 from app.services.time_machine import archive_for, stage
 from app.config import settings
 from app.limiter import limiter
 from app.schemas.thesis import StressTestRequest, StressTestResponse
 from app.services.stress_test import run_stress_test
 from app.services.market_data import company_description, fetch_company_data, detect_native_currency
-from app.services.trading212 import canonical_ticker
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ class BrowserMilestone(BaseModel):
 @limiter.limit("6/minute;20/hour")
 async def research_idea(request: Request, body: ResearchIdeaQuestion):
     try:
-        return await explore_idea(body.question)
+        return with_receipt(await explore_idea(body.question))
     except UnsupportedIdea as exc:
         raise HTTPException(422, str(exc)) from None
     except Exception as exc:
@@ -183,14 +185,6 @@ async def company_profile(request: Request, ticker: str):
         raise HTTPException(503, "Company profile temporarily unavailable.") from None
 
 
-def _single_listing(profile: dict | None, symbol: str) -> bool:
-    return bool(
-        profile
-        and profile.get("listed_symbols") == [canonical_ticker(symbol)]
-        and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
-    )
-
-
 @router.get("/companies/{ticker}/replay")
 @limiter.limit("30/minute")
 async def company_replay(request: Request, ticker: str, step: Literal["opening", "next", "final", "return"] = "opening",
@@ -215,7 +209,7 @@ async def company_replay(request: Request, ticker: str, step: Literal["opening",
         raise HTTPException(404, "That starting report is unavailable. Choose another year.")
     if step == "return":
         try:
-            if _single_listing(await get_company_profile(symbol), symbol):
+            if single_us_listing(await get_company_profile(symbol), symbol):
                 return await replay_return(symbol, replay.opening.revenue.filed, replay.final.revenue.filed)
         except Exception:
             logger.warning("Time Machine price history unavailable for %s", symbol)
@@ -250,7 +244,7 @@ async def company_valuation(request: Request, ticker: str, as_of: date | None = 
                 profile = await get_company_profile(symbol)
             except Exception:
                 logger.warning("Could not verify listing for %s", symbol)
-        single_class = _single_listing(profile, symbol)
+        single_class = single_us_listing(profile, symbol)
         inputs = build_valuation_inputs(symbol, cik, data, cutoff, single_class=single_class)
         inputs["quote_mode"] = "manual"
         if single_class and inputs["shares_date"] and inputs["status"] == "available":

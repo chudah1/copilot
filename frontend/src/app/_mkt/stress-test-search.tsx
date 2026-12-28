@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchExamples, type TickerResult } from "@/lib/ticker-matches";
-import { useResearchQuestion } from "@/components/research/idea-search";
+import { useResearchField, useResearchQuestion } from "@/components/research/idea-search";
 import { startResearch } from "@/lib/research-timing";
 import { prepareReport } from "@/lib/report-request";
 import { recordVisit } from "@/lib/activation";
@@ -24,11 +24,10 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
   disabled?: boolean;
 } = {}) {
   const router = useRouter();
-  const field = useRef<HTMLInputElement>(null);
+  const { field, attach, ready, value: query, setText: setQuery } = useResearchField<HTMLInputElement>();
   const request = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const submitPending = useRef(false);
-  const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<TickerResult[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [index, setIndex] = useState(-1);
@@ -116,7 +115,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
       onKeyDown={e => { if (e.key === "Escape") { close(); field.current?.focus(); } }}>
       <Search aria-hidden size={23} strokeWidth={1.6} />
-      <input id="company-search" ref={field} disabled={disabled} readOnly={working} role="combobox" aria-label="Search for a company or ticker"
+      <input id="company-search" ref={attach} disabled={disabled} readOnly={working} role="combobox" aria-label="Search for a company or ticker"
         aria-expanded={show} aria-controls={show ? "company-matches" : undefined} aria-autocomplete="list"
         aria-activedescendant={show && index >= 0 ? "match-" + index : undefined}
         placeholder="Search a company or ticker" autoComplete="off" autoCapitalize="none" spellCheck={false}
@@ -133,7 +132,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
         }} />
       {query && <button type="button" disabled={disabled || working} className={styles.clear} aria-label="Clear search"
         onClick={() => { field.current?.focus(); setQuery(""); lookup(""); }}><X size={18} /></button>}
-      <button type="submit" disabled={disabled || working} className={styles.submit} aria-label={asking ? "Ask" : "Search"} onMouseDown={e => e.preventDefault()}>
+      <button type="submit" disabled={!ready || disabled || working} className={styles.submit} aria-label={asking ? "Ask" : "Search"} onMouseDown={e => e.preventDefault()}>
         <span>{asking ? "Ask" : "Search"}</span>{working || (show && status === "loading") ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
       </button>
       {show && <div className={styles.dropdown}>
@@ -152,7 +151,7 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
         </ul>
       </div>}
     </form>
-    {working && <p role="status" className="mt-3 text-sm">Researching your question…</p>}
+    {working && <p role="status" className="mt-3 text-sm">Working on your answer…</p>}
     {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
     {showExamples && <SearchExamples />}
   </div>;

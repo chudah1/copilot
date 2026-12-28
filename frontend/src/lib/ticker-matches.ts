@@ -41,8 +41,11 @@ export function directSymbol(query: string) {
 export function isResearchQuestion(query: string) {
   const term = query.trim();
   return term.endsWith("?") || /^(?:how|why|what|where|when|who|which)(?:['’](?:s|re|d))?\s/i.test(term)
-    || /^(?:explain|compare|describe|tell me)\s/i.test(term)
-    || /^(?:is|are|can|do|does|did|should|would|could|will)\s+(?!&)\S+\s/i.test(term);
+    || /^(?:explain|compare|describe|tell me|show me|latest|recent|news (?:on|about|for))\s/i.test(term)
+    || /^(?:is|are|can|do|does|did|has|have|was|were|should|would|could|will)\s+(?!&)\S+\s/i.test(term)
+    || /\s(?:today|yesterday|this week|last quarter)$/i.test(term)
+    || /\s(?:closing price|last close|stock price|share price)$/i.test(term)
+    || /\s(?:earnings|revenue|net income|profit|(?:gross|operating|profit) margin|sales growth|cash flow|news|current ratio)(?:\s|$)/i.test(term);
 }
 
 function getSearchPriority(query: string, result: TickerResult) {

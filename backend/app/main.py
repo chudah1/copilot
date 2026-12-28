@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import re
 from urllib.parse import urlparse
@@ -32,7 +33,7 @@ from app.models import (  # noqa: F401
     onboarding_draft,
 )
 from app.jobs.scheduler import setup_scheduler, shutdown_scheduler
-from app.services.edgar import close_edgar_client
+from app.services.edgar import close_edgar_client, warm_issuer_directory
 
 
 def _cors_origins() -> list[str]:
@@ -81,10 +82,18 @@ async def lifespan(app: FastAPI):
     if settings.enable_scheduler:
         setup_scheduler()
         scheduler_started = True
-    yield
-    if scheduler_started:
-        shutdown_scheduler()
-    await close_edgar_client()
+    warmup = None
+    if settings.openai_api_key or settings.anthropic_api_key:
+        warmup = asyncio.create_task(warm_issuer_directory())
+    try:
+        yield
+    finally:
+        if scheduler_started:
+            shutdown_scheduler()
+        if warmup is not None:
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
+        await close_edgar_client()
 
 
 app = FastAPI(title="penKeep", version="0.1.0", lifespan=lifespan)

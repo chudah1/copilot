@@ -4,7 +4,11 @@ import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchEx
 
 test("questions bypass ticker suggestions but ordinary names and symbols still use lookup", () => {
   for (const term of ["How does Apple make money?", "why does Costco charge a fee", "Explain Apple's services",
-    "Apple vs Meta?", "What's Apple's revenue", "How’s Apple doing"]) {
+    "Apple vs Meta?", "What's Apple's revenue", "How’s Apple doing", "Nvidia yesterday", "Apple revenue",
+    "Latest earnings for Costco", "News about data centres", "Why is everyone suddenly interested in nuclear energy",
+    "Has Microsoft reported earnings", "Tesla this week", "What was Apple’s latest annual revenue?",
+    "NVDA gross margin in 2025", "AAPL revenue for FY 2025", "NVDA news last month", "AAPL last close",
+    "Apple closing price", "Apple stock price"]) {
     assert.equal(isResearchQuestion(term), true, term);
   }
   for (const term of ["", "HOW", "AAPL", "BRK.B", "Walt Disney Co", "Best Buy", "The Coca-Cola Company", "DO & CO AG"]) {

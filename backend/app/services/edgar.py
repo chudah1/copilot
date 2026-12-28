@@ -299,6 +299,14 @@ async def _load_ticker_cik_map() -> dict[str, str]:
         return _ticker_cik_cache
 
 
+async def warm_issuer_directory() -> None:
+    """Populate the shared public ticker map without delaying app startup."""
+    try:
+        await _load_ticker_cik_map()
+    except Exception as exc:
+        logger.warning("SEC directory warmup failed (%s); will retry on demand", type(exc).__name__)
+
+
 async def get_sec_issuer(symbol: str) -> tuple[str, str] | None:
     """Exact SEC ticker to (CIK, registered name), without broker aliases or a submissions fetch."""
     mapping = await _load_ticker_cik_map()

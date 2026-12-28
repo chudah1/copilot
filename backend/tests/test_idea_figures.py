@@ -1,0 +1,188 @@
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.schemas.research_idea import ResearchIdeaCompany
+from app.services import idea_figures as figures
+
+
+def company(ticker, name):
+    return ResearchIdeaCompany(ticker=ticker, name=name, role="Devices", connection="Sells devices.",
+                               check="Are customers renewing?")
+
+
+APPLE = company("AAPL", "Apple Inc.")
+MICROSOFT = company("MSFT", "Microsoft Corp")
+
+
+def _fact(value, year, *, q1=False):
+    return {
+        "fy": year, "fp": "Q1" if q1 else "FY",
+        "val": value, "start": f"{year}-01-01", "end": f"{year}-03-31" if q1 else f"{year}-12-31",
+        "filed": f"{year}-04-30" if q1 else f"{year + 1}-02-01",
+        "accn": f"0000000001-{year % 100:02}-00000{2 if q1 else 1}", "form": "10-Q" if q1 else "10-K",
+    }
+
+
+@pytest.fixture
+def facts(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=timezone.utc):
+            return cls(2025, 6, 20, tzinfo=tz)
+
+    monkeypatch.setattr(figures, "datetime", Clock)
+    payload = {
+        "cik": 1, "facts": {"us-gaap": {
+            "Revenues": {"units": {"USD": [_fact(100, 2023), _fact(120, 2024), _fact(1_200_000_000, 2025, q1=True),
+                                           _fact(900, 2025)]}},
+            "NetIncomeLoss": {"units": {"USD": [_fact(-5, 2024), _fact(0, 2025, q1=True)]}},
+        }},
+    }
+    lookup = AsyncMock(return_value=("0000000001", payload))
+    monkeypatch.setattr(figures, "get_company_facts", lookup)
+    return lookup
+
+
+async def ask(question, *companies):
+    request = figures.figure_request(question)
+    assert request
+    return await figures.filing_idea(question, request, list(companies or (APPLE,)))
+
+
+@pytest.mark.parametrize("question", [
+    "How do Apple and Microsoft make money?",
+    "What is revenue growth?",
+    "What is an operating margin?",
+    "How do streaming services generate revenue?",
+    "What is the difference between revenue and net income?",
+    "What is a company's operating cash flow?",
+    "What does revenue growth mean for banks?",
+    "Why did Apple's revenue fall today?",
+    "How does the iPhone affect Apple's revenue?",
+    "What are the drivers of revenue growth at Apple?",
+    "Why is everyone suddenly interested in nuclear power?",
+    "Will Apple's revenue grow next quarter?",
+    "What is the forecast for MSFT operating margin?",
+])
+def test_background_news_or_forecasts_are_not_metric_lookups(question):
+    assert figures.figure_request(question) is None
+
+
+async def test_quarterly_answer_uses_filed_facts_and_sources_only(facts):
+    idea = await ask("What was Apple's latest quarterly revenue?")
+    assert idea.mode == "filing" and str(idea.checked_on) == "2025-06-20"
+    assert idea.companies == [APPLE]
+    assert "$1.2 billion" in idea.explanation and "quarter ended 31 Mar 2025" in idea.explanation
+    assert len(idea.sources) == 1
+    source = idea.sources[0]
+    assert "30 Apr 2025" in source.title and "AAPL" in source.title
+    assert source.url == "https://www.sec.gov/Archives/edgar/data/1/000000000125000002/0000000001-25-000002-index.htm"
+    facts.assert_awaited_once_with("AAPL")
+
+
+async def test_comparisons_include_each_issuer_and_every_growth_input(facts):
+    _, data = facts.return_value
+    facts.side_effect = [("1", data), ("2", {**data, "cik": 2})]
+    idea = await ask("Compare Apple and Microsoft revenue growth", APPLE, MICROSOFT)
+    assert "AAPL" in idea.explanation and "MSFT" in idea.explanation
+    assert idea.explanation.count("20.00%") == 2
+    assert len({s.url for s in idea.sources}) == 4
+    assert "31 Dec 2024" in idea.explanation
+
+
+@pytest.mark.parametrize(("question", "amount", "end"), [
+    ("How much net income did Apple report last year?", "-$5", "31 Dec 2024"),
+    ("What was AAPL net income last quarter?", "$0", "31 Mar 2025"),
+    ("What was Apple’s revenue for FY2023?", "$100", "31 Dec 2023"),
+    ("AAPL annual revenue", "$120", "31 Dec 2024"),
+])
+async def test_requested_fiscal_period_not_today_or_a_future_filing(facts, question, amount, end):
+    result = await ask(question)
+    assert amount in result.explanation and end in result.explanation
+    assert "$900" not in result.explanation
+
+
+@pytest.mark.parametrize("question", ["AAPL revenue YoY", "Apple year-over-year sales", "Apple sales year on year"])
+async def test_year_over_year_requests_return_growth_not_totals(facts, question):
+    answer = await ask(question)
+    assert "20.00%" in answer.explanation and "$120" not in answer.explanation
+
+
+async def test_issuer_fiscal_label_takes_priority_over_calendar_year_and_comparatives(facts):
+    tags = facts.return_value[1]["facts"]["us-gaap"]
+    current = {**_fact(150, 2024), "start": "2024-02-01", "end": "2025-01-31", "filed": "2025-03-10"}
+    prior = {**current, "start": "2023-02-01", "end": "2024-01-31", "val": 125}
+    tags["Revenues"]["units"]["USD"] = [current, prior]
+    answer = await ask("Apple FY2024 revenue")
+    assert "$150" in answer.explanation and "31 Jan 2025" in answer.explanation
+    # A comparative row alone cannot identify this issuer's fiscal year.
+    tags["Revenues"]["units"]["USD"] = [prior]
+    with pytest.raises(figures.FigureUnavailable):
+        await ask("Apple fiscal year 2024 revenue")
+
+
+@pytest.mark.parametrize("question", [
+    "What was Apple's iPhone revenue?", "Apple revenue in the UK?", "What was Apple revenue Q2 2024?",
+    "Compare Apple and Microsoft revenue", "What was Apple's adjusted net income?",
+    "What was Microsoft's revenue?", "What was Apple's quarterly revenue in 2020?",
+    "Apple revenue and free cash flow", "Apple revenue in 2032?", "Apple revenue per share?",
+    "Apple net income YoY", "Apple revenue as a percentage",
+])
+async def test_unsupported_scope_does_not_silently_become_a_company_total(facts, question):
+    with pytest.raises(figures.FigureUnavailable, match="We couldn’t"):
+        await ask(question)
+    facts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("question", [
+    "What was Apple's revenue in 1999?", "What's Apple's latest operating margin?",
+    "What is Apple's trailing 12 months revenue?",
+])
+async def test_missing_figures_never_become_a_different_period_or_zero(facts, question):
+    with pytest.raises(figures.FigureUnavailable):
+        await ask(question)
+
+
+async def test_wrong_cik_or_missing_second_company_does_not_return_a_partial_answer(facts):
+    record = facts.return_value
+    for wrong in [None, ("2", record[1])]:
+        facts.side_effect = [record, wrong]
+        with pytest.raises(figures.FigureUnavailable):
+            await ask("Compare Apple and Microsoft revenue", APPLE, MICROSOFT)
+
+
+async def test_generic_name_fragment_cannot_establish_company_identity(facts):
+    with pytest.raises(figures.FigureUnavailable):
+        await ask("What is the latest energy revenue?", company("ABC", "Example Energy Inc"))
+    facts.assert_not_awaited()
+
+
+async def test_latest_lookup_does_not_accept_stale_results_but_explicit_history_does(facts):
+    rows = facts.return_value[1]["facts"]["us-gaap"]
+    rows["Revenues"]["units"]["USD"] = [_fact(100, 2022)]
+    rows.pop("NetIncomeLoss")
+    with pytest.raises(figures.FigureUnavailable, match="recent"):
+        await ask("What is Apple's latest revenue?")
+    assert "$100" in (await ask("What was Apple's 2022 revenue?")).explanation
+
+
+async def test_four_quarters_include_all_sec_sources(facts):
+    rows = facts.return_value[1]["facts"]["us-gaap"]
+    quarters = [
+        {**_fact(100, 2024, q1=True), "start": f"2024-{start}", "end": f"2024-{end}",
+         "filed": "2025-02-01", "accn": f"0000000001-24-00000{n}"}
+        for n, (start, end) in enumerate([("04-01", "06-30"), ("07-01", "09-30"), ("10-01", "12-31")])
+    ]
+    rows["Revenues"]["units"]["USD"] = [*quarters, _fact(200, 2025, q1=True)]
+    idea = await ask("What was Apple's trailing 12 months revenue?")
+    assert "$500" in idea.explanation and "12 months ended 31 Mar 2025" in idea.explanation
+    assert len(idea.sources) == 4
+
+
+async def test_sec_outage_has_no_provider_or_user_details(facts):
+    facts.side_effect = TimeoutError("private provider error")
+    with pytest.raises(figures.FigureUnavailable, match="We couldn’t reach") as caught:
+        await ask("What was Apple's revenue?")
+    assert "private" not in str(caught.value)

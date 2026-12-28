@@ -1,0 +1,131 @@
+from datetime import date, datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.config import settings
+from app.schemas.research_idea import ResearchIdeaCompany
+from app.services import idea_quotes as quotes, research_valuation
+from app.services.idea_figures import FigureUnavailable
+
+
+APPLE = ResearchIdeaCompany(ticker="AAPL", name="Apple Inc.", role="Devices",
+                            connection="Customers buy devices.", check="Are services growing?")
+QUESTION = "What was Apple's last closing price?"
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    class Clock(datetime):
+        hour_utc = 22
+
+        @classmethod
+        def now(cls, tz=timezone.utc):
+            return cls(2025, 5, 5, cls.hour_utc, tzinfo=tz)
+
+    monkeypatch.setattr(quotes, "datetime", Clock)
+    monkeypatch.setattr(settings, "research_quotes_enabled", True)
+    monkeypatch.setattr(settings, "alpha_vantage_api_key", "test")
+    profile = AsyncMock(return_value={"listed_symbols": ["AAPL"], "exchange": "Nasdaq"})
+    monkeypatch.setattr(quotes, "get_company_profile", profile)
+    lookup = AsyncMock(return_value={
+        "Meta Data": {"2. Symbol": "AAPL"},
+        "Time Series (Daily)": {
+            "2025-05-05": {"4. close": "142.25", "5. adjusted close": "91"},
+            "2025-05-02": {"4. close": "141.01", "5. adjusted close": "89"},
+        },
+    })
+    monkeypatch.setattr(research_valuation, "_cached_request", lookup)
+    return profile, lookup
+
+
+@pytest.mark.parametrize("question", [
+    QUESTION, "AAPL price", "What's Apple's stock price?", "What did AAPL close at?",
+    "How much is Apple stock?", "What was the price of Apple shares last year?",
+    "What was AAPL trading at yesterday?", "AAPL closing price today", "What's Apple's latest share price?",
+    "How much does Apple stock cost?", "What is AAPL’s price?",
+])
+def test_direct_price_lookups_include_historical_requests_to_reject(question):
+    assert quotes.quote_request(question)
+
+
+@pytest.mark.parametrize("question", [
+    "Why did Nvidia fall yesterday?", "Why did Nvidia's share price tumble today?",
+    "What caused Apple's stock price to move?", "Why is Apple trading at a premium?",
+    "How does Apple price its devices?", "What is the price of an iPhone?",
+    "What is the current price of an iPhone?", "Is Nvidia trading at a premium?",
+    "How much of Apple's revenue comes from the App Store?", "What was Apple's revenue last year?",
+    "Will the share price double?", "What is a stock price target?",
+])
+def test_not_a_quote_request(question):
+    assert not quotes.quote_request(question)
+
+
+@pytest.mark.parametrize(("enabled", "key"), [(True, ""), (False, "test")])
+async def test_disabled_gate_prevents_profile_and_quote_lookup(provider, monkeypatch, enabled, key):
+    monkeypatch.setattr(settings, "research_quotes_enabled", enabled)
+    monkeypatch.setattr(settings, "alpha_vantage_api_key", key)
+    with pytest.raises(FigureUnavailable, match="We couldn’t"):
+        await quotes.quote_idea(QUESTION, [APPLE])
+    for lookup in provider:
+        lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("profile", [
+    None, {"listed_symbols": ["AAPL", "AAPL-B"], "exchange": "Nasdaq"},
+    {"listed_symbols": ["MSFT"], "exchange": "NYSE"}, {"listed_symbols": ["AAPL"], "exchange": "LSE"},
+])
+async def test_unknown_multiclass_foreign_or_wrong_listing_never_calls_price_provider(provider, profile):
+    provider[0].return_value = profile
+    with pytest.raises(FigureUnavailable, match="We couldn’t"):
+        await quotes.quote_idea(QUESTION, [APPLE])
+    provider[1].assert_not_awaited()
+
+
+@pytest.mark.parametrize("question", [
+    "What was Apple's stock price in 2024?", "What's the latest MSFT stock price?",
+    "What is Apple's after-hours share price?", "Apple vs Tesla share price",
+    "What was Apple's closing price yesterday?", "What’s the Apple share price in euros?",
+])
+async def test_unsupported_qualifiers_do_not_silently_get_latest_close(provider, question):
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea(question, [APPLE])
+    provider[0].assert_not_awaited()
+
+
+async def test_close_is_unadjusted_dated_and_not_an_intraday_quote(provider):
+    answer = await quotes.quote_idea(QUESTION, [APPLE])
+    assert answer.mode == "market" and answer.checked_on == "2025-05-05"
+    assert "$142.25" in answer.explanation and "05 May 2025" in answer.explanation
+    assert "not a live" in answer.counterpoint
+    assert answer.sources[0].url == "https://www.alphavantage.co/documentation/#dailyadj"
+    assert provider[1].await_args.kwargs["symbol"] == "AAPL"
+    quote = await research_valuation.fetch_research_quote("AAPL", date(2025, 5, 5))
+    assert not quote["split_basis_verified"]
+
+
+async def test_before_close_skips_partial_session_and_rejects_today(provider):
+    quotes.datetime.hour_utc = 17
+    answer = await quotes.quote_idea("What is AAPL trading at?", [APPLE])
+    assert "$141.01" in answer.explanation and "02 May 2025" in answer.explanation
+    with pytest.raises(FigureUnavailable, match="today"):
+        await quotes.quote_idea("What's AAPL's closing price today?", [APPLE])
+
+
+@pytest.mark.parametrize(("symbol", "day", "close"), [
+    ("MSFT", "2025-05-05", "142"), ("AAPL", "2025-05-10", "142"), ("AAPL", "2025-05-04", "142"),
+    ("AAPL", "2025-04-30", "142"), ("AAPL", "2025-05-05", "NaN"), ("AAPL", "2025-05-05", "0"),
+])
+async def test_wrong_listing_stale_invalid_or_future_price_is_not_shown(provider, symbol, day, close):
+    payload = provider[1].return_value
+    payload["Meta Data"]["2. Symbol"] = symbol
+    payload["Time Series (Daily)"] = {day: {"4. close": close}}
+    with pytest.raises(FigureUnavailable, match="We couldn’t verify"):
+        await quotes.quote_idea(QUESTION, [APPLE])
+
+
+async def test_provider_failure_exposes_no_private_error_details(provider):
+    provider[0].side_effect = TimeoutError("private error")
+    with pytest.raises(FigureUnavailable, match="We couldn’t") as caught:
+        await quotes.quote_idea(QUESTION, [APPLE])
+    assert "private" not in str(caught.value)
