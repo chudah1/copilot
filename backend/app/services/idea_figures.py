@@ -16,6 +16,10 @@ class FigureUnavailable(Exception):
         super().__init__(message)
 
 
+class IssuerMismatch(FigureUnavailable):
+    """No proposed issuer matched the subject. No financial data was requested."""
+
+
 @dataclass(frozen=True)
 class FigureRequest:
     key: str
@@ -159,11 +163,16 @@ def _subjects(question: str, companies: list[ResearchIdeaCompany], request: Figu
     for company in companies:
         if "-" in company.ticker or "." in company.ticker:
             question = re.sub(listing_pattern(company.ticker), _listing_token(company.ticker), question, flags=re.I)
-    if len(companies) > 1:
+    return figure_subjects(question, len(companies), request)
+
+
+def figure_subjects(question: str, count: int, request: FigureRequest) -> list[str]:
+    """Extract whole subjects, not just a word that happens to match a ticker."""
+    if count > 1:
         question = re.sub(r",(?!\s*(?:Inc|Corp|Ltd|Co|plc)\b)", " vs ", question, flags=re.I)
         question = question.replace("&", " _and_ ")
     text = _figure_words(question)
-    if not companies or (len(companies) == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
+    if not count or (count == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
         raise FigureUnavailable("We couldn’t match both companies. Try using their US tickers.")
     remaining = _YEAR.sub(" ", _TRAILING.sub(" ", _METRIC.sub(" ", text, count=1)), count=1)
     if request.key == "revenue_growth":
@@ -171,9 +180,9 @@ def _subjects(question: str, companies: list[ResearchIdeaCompany], request: Figu
         remaining = re.sub(r"\b(?:percent|percentage)\b", " ", remaining)
     if request.period == "quarterly":
         remaining = re.sub(r"\bquarter(?:ly)?\b", " ", remaining, count=1)
-    parts = re.split(r"\b(?:vs|versus|against|and|with)\b", remaining) if len(companies) > 1 else [remaining]
+    parts = re.split(r"\b(?:vs|versus|against|and|with)\b", remaining) if count > 1 else [remaining]
     subjects = [subject.casefold() for part in parts if (subject := _subject(part.replace("_and_", "and"), _FILLER))]
-    if len(subjects) != len(companies):
+    if len(subjects) != count:
         raise FigureUnavailable("We couldn’t match each company. Try using their US tickers.")
     return subjects
 
@@ -207,7 +216,9 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
             historical.append(subject)
     for subject in historical:
         verified = await asyncio.gather(*(history.matches(c.ticker, c.cik, c.name, subject) for c in unmatched))
-        if sum(verified) != 1:
+        if not any(verified):
+            raise IssuerMismatch("We couldn’t match that figure to a company. Try its full name or US ticker.")
+        if sum(verified) > 1:
             raise FigureUnavailable("We couldn’t match that figure to a company. Try its full name or US ticker.")
         company = unmatched.pop(verified.index(True))
         # A former corporate name may still refer to a product or division.
@@ -297,6 +308,7 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
     sources = {}
     measures = set()
     period = {"annual": "fiscal year", "quarterly": "quarter", "ttm": "12 months"}[request.period]
+    cards = []
     for company, record in zip(companies, records, strict=True):
         cik = company_cik(record)
         if not cik or (company.cik and cik != company.cik):
@@ -319,6 +331,11 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
         if not year and (today - end).days > (548 if request.period == "annual" else 183):
             raise FigureUnavailable("We couldn’t find a recent filing for that figure. Try a specific fiscal year.")
         measures.add((metric["label"], metric["definition"]))
+        cards.append(company.model_copy(update={
+            "role": metric["label"],
+            "connection": f"{company.ticker} · {period.capitalize()} ended {end:%d %b %Y}",
+            "check": metric["question"],
+        }))
         when = "on" if request.key == "current_ratio" else f"for the {period} ended"
         sentences.append(f"{company.ticker}: {metric['label'].lower()} was {_amount(metric['value'], metric['unit'])} "
                          f"{when} {end:%d %b %Y}.")
@@ -328,7 +345,7 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
         raise FigureUnavailable("We couldn’t verify a comparable figure for every company. Try one company at a time.")
     label, definition = measures.pop()
     return ResearchIdea(
-        question=question, mode="filing", checked_on=today.isoformat(), companies=companies,
+        question=question, mode="filing", checked_on=today.isoformat(), companies=cards,
         title=label + " · " + ", ".join(c.ticker for c in companies),
         explanation=" ".join(sentences), counterpoint=definition,
         sources=[{"title": title, "url": url} for url, title in sources.items()],

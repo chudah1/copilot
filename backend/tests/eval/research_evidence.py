@@ -74,6 +74,14 @@ async def _daily_series(ticker: str) -> dict | None:
     return None
 
 
+async def _name_index() -> bytes:
+    # Same SEC fixture identities as submissions, supplied as the public
+    # bulk index would be. Include unrelated rows and an inactive issuer.
+    rows = [f"{label}:{cik:010d}:" for cik, (_, name, former) in _ISSUERS.items()
+            for label in (name, former) if label]
+    return ("\n".join([*rows, "Old filing agent:0000999999:"]) + "\n").encode()
+
+
 async def _news(question: str, *, retry: bool = False) -> SearchResult:
     title, text, path = {
         "Did Fastenal miss revenue expectations?": (
@@ -97,6 +105,7 @@ def fixed_evidence():
                        research_web_search_enabled=True),
         patch.multiple(
             edgar, _request_json=_sec_json, _ticker_cik_cache=None, _ticker_names={},
+            _fetch_name_index=_name_index, _name_index=None,
             _ticker_directory_expires=0.0, _ticker_retry_after=0.0, _search_warmup=None,
             _current_name_owners={}, _word_owners={}, _ticker_cik_lock=asyncio.Lock(),
             _submissions_cache={}, _submissions_inflight={}, _submissions_lock=asyncio.Lock(),

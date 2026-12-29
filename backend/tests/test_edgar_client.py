@@ -25,6 +25,8 @@ def _empty_submissions() -> dict:
 @pytest.fixture(autouse=True)
 def clear_edgar_caches(monkeypatch):
     monkeypatch.setattr(edgar, "_ticker_cik_cache", None)
+    monkeypatch.setattr(edgar, "_ticker_retry_after", 0.0)
+    monkeypatch.setattr(edgar, "_name_index", None)
     monkeypatch.setattr(edgar, "_document_cache", {})
     monkeypatch.setattr(edgar, "_document_inflight", {})
     edgar._submissions_cache.clear()
@@ -39,6 +41,118 @@ def clear_edgar_caches(monkeypatch):
 
 
 _DOCUMENT = "https://www.sec.gov/Archives/edgar/data/123/456/report.htm"
+
+
+@pytest.fixture
+def listings(monkeypatch):
+    directory = {
+        "0": {"ticker": "ABC", "title": "New Brand Inc", "cik_str": 123},
+        "1": {"ticker": "OTHER", "title": "Other Brand Inc", "cik_str": 456},
+        "2": {"ticker": "DUAL-A", "title": "Split Co", "cik_str": 789},
+        "3": {"ticker": "DUAL-B", "title": "Split Co", "cik_str": 789},
+    }
+    monkeypatch.setattr(edgar, "_request_json", AsyncMock(return_value=directory))
+    return directory
+
+
+async def test_name_index_uses_active_unique_issuers_not_similarity_or_stale_names(listings):
+    data = (
+        b"OLD: BRAND, INC.:0000000123:\r\nOLD: BRAND, INC.:0000000123:\n"
+        b"OLD BRAND:0000987654:\nOTHER BRAND:0000000123:\nOTHER:0000000123:\n"
+        b"SHARED INC:0000000123:\nSHARED CO:0000000456:\nSPLIT OLD:0000000789:\n"
+        b"OLD ACQUISITION CORP:0000000123:\nBAD ROW:123:\nTRUNCATED:0000000123"
+    )
+    with patch.object(edgar, "_request", return_value=httpx.Response(200, content=data)) as request:
+        assert await edgar.former_listing_candidates("Old Brand Corp.") == ["ABC"]
+        assert await edgar.former_listing_candidates("Split Old") == ["DUAL-A", "DUAL-B"]
+        for subject in ("Brand", "Other Brand", "Other", "Shared Co",
+                        "Old Acquisition", "Bad row", "Truncated"):
+            assert await edgar.former_listing_candidates(subject) == []
+        request.assert_awaited_once_with("https://www.sec.gov/Archives/edgar/cik-lookup-data.txt", stream=True)
+
+
+async def test_name_index_shared_even_when_first_reader_cancels(listings):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch():
+        started.set()
+        await release.wait()
+        return b"ALPHA:0000000123:\nBETA:0000000456:\n"
+
+    with patch.object(edgar, "_fetch_name_index", side_effect=fetch) as request:
+        first = asyncio.create_task(edgar.former_listing_candidates("Alpha"))
+        await asyncio.wait_for(started.wait(), 1)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(edgar.former_listing_candidates("Beta"))
+        release.set()
+        assert await second == ["OTHER"]
+        assert await edgar.former_listing_candidates("Alpha") == ["ABC"]
+        request.assert_awaited_once()
+        assert edgar._name_index.task is None
+
+
+async def test_name_index_cools_down_after_failure_and_expires_with_directory(listings, monkeypatch):
+    clock = MagicMock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(edgar, "time", clock)
+    data = b"ALPHA:0000000123:\nBETA:0000000456:\n"
+    with patch.object(edgar, "_fetch_name_index", side_effect=[TimeoutError(), data, data]) as request:
+        assert await edgar.former_listing_candidates("Alpha") == []
+        assert await edgar.former_listing_candidates("Beta") == []
+        request.assert_awaited_once()
+        clock.monotonic.return_value += 61
+        assert await edgar.former_listing_candidates("Alpha") == ["ABC"]
+        listings["0"]["cik_str"] = 987
+        clock.monotonic.return_value += 86401
+        assert await edgar.former_listing_candidates("Alpha") == []
+        assert await edgar.former_listing_candidates("Beta") == ["OTHER"]
+        assert request.await_count == 3
+
+
+async def test_name_index_refuses_oversized_download_and_closes_stream(listings, monkeypatch):
+    monkeypatch.setattr(edgar, "_NAME_INDEX_MAX_BYTES", 12)
+    response = httpx.Response(200, stream=httpx.ByteStream(b"ALPHA:0000000123:\n"))
+    with patch.object(edgar, "_request", return_value=response):
+        assert await edgar.former_listing_candidates("Alpha") == []
+        assert response.is_closed
+
+
+async def test_name_index_closes_retry_response_and_uses_shared_sec_request_budget(listings):
+    responses = [
+        httpx.Response(429, headers={"Retry-After": "0"}, stream=httpx.ByteStream(b"rate limit")),
+        httpx.Response(200, stream=httpx.ByteStream(b"ALPHA:0000000123:\n")),
+    ]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: responses.pop(0)))
+    first, second = responses
+    with (
+        patch.object(edgar, "_get_http_client", return_value=client),
+        patch.object(edgar, "_wait_for_request_slot") as slot,
+    ):
+        async with client:
+            assert await edgar.former_listing_candidates("Alpha") == ["ABC"]
+        assert first.is_closed and second.is_closed
+        assert slot.await_count == 2
+
+
+async def test_new_directory_supersedes_pending_old_name_lookup(listings, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch():
+        started.set()
+        await release.wait()
+        return b"ALPHA:0000000123:\nBETA:0000000456:\n"
+
+    with patch.object(edgar, "_fetch_name_index", side_effect=fetch):
+        first = asyncio.create_task(edgar.former_listing_candidates("Alpha"))
+        await asyncio.wait_for(started.wait(), 1)
+        listings["0"]["cik_str"] = 987
+        monkeypatch.setattr(edgar, "_ticker_directory_expires", 0.0)
+        await edgar.sec_listing_directory()
+        release.set()
+        assert await first == []
+        assert await edgar.former_listing_candidates("Alpha") == []
 
 
 async def test_issuer_warmup_and_first_question_share_the_directory(monkeypatch):

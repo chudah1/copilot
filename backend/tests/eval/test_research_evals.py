@@ -79,6 +79,25 @@ async def test_live_requires_key_and_skips_synthetic_cases(monkeypatch):
         await runner.run([_CASES["explicit-class"]], live=True)
 
 
+@pytest.mark.parametrize(("case_id", "proposal"), [
+    ("taser-legal", None),
+    ("facebook-consolidated", {"ticker": "NASDAQ_META", "name": "Facebook Inc."}),
+    ("square-legal", {"ticker": "NYSE", "name": "Square Inc."}),
+    ("square-legal", {"ticker": "WAT", "name": "Waters Corp"}),
+    ("axon-receipts", None),
+    ("fast-ticker", {"ticker": None, "name": "Fastenal"}),
+])
+async def test_live_lookup_recovers_from_missing_or_invalid_symbols(monkeypatch, case_id, proposal):
+    monkeypatch.setattr(settings, "openai_api_key", "test")
+    response = idea_research._Envelope.model_validate({
+        "intent": {"kind": "filing", "metric": "revenue"},
+        "idea": {"companies": [proposal]} if proposal else None,
+    })
+    monkeypatch.setattr(idea_research, "_openai", AsyncMock(return_value=response))
+    result = await runner.evaluate(_CASES[case_id], live=True)
+    assert result["attempts"] == 1 and result["errors"] == [], result
+
+
 async def test_live_grades_first_intent_separately_from_corrections(monkeypatch):
     case = _CASES["axon-sales"]
     monkeypatch.setattr(settings, "openai_api_key", "test")

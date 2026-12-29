@@ -182,7 +182,10 @@ async def test_filing_rechecks_metric_period_and_issuer_before_getting_facts(
 async def test_quarterly_answer_uses_filed_facts_and_sources_only(facts):
     idea = await ask("What was Apple's latest quarterly revenue?")
     assert idea.mode == "filing" and str(idea.checked_on) == "2025-06-20"
-    assert idea.companies == [APPLE]
+    assert idea.companies == [APPLE.model_copy(update={
+        "role": "Revenue", "connection": "AAPL · Quarter ended 31 Mar 2025",
+        "check": "How much does the business sell?",
+    })]
     assert "$1.2 billion" in idea.explanation and "quarter ended 31 Mar 2025" in idea.explanation
     assert len(idea.sources) == 1
     source = idea.sources[0]

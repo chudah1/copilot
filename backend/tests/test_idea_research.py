@@ -308,13 +308,17 @@ async def test_trading_instructions_stay_blocked(client, model, draft, text):
     assert model[1].await_count <= 2
 
 
-@pytest.mark.parametrize("problem", ["unverified", "unsafe", "malformed"])
+@pytest.mark.parametrize("problem", ["unverified", "unsafe", "malformed", "blank", "oversized"])
 async def test_invalid_answer_gets_one_bounded_retry(client, model, draft, problem):
     _, create, message = model
     valid = create.return_value
     draft["companies"][0]["name"] = "Unrelated Co" if problem == "unverified" else "Netflix"
     if problem == "unsafe":
         draft["explanation"] = "Revenue grew 15%."
+    if problem == "blank":
+        draft["title"] = "  "
+    if problem == "oversized":
+        draft["counterpoint"] = "x" * 501
     invalid = "{}" if problem == "malformed" else _reply(draft)
     create.side_effect = [SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=invalid))]), valid]
     response = await client.post(_URL, json={"question": _QUESTION})
@@ -1035,6 +1039,131 @@ async def test_implicit_filing_question_needs_no_web_search(
     renamed_company[1].assert_awaited_once_with("NFLX")
     renamed_company[2].assert_not_awaited()
     web[0].assert_not_awaited()
+
+
+@pytest.mark.parametrize(("question", "kind", "metric", "mode"), [
+    ("What was Netflix's revenue in 2024?", "filing", "revenue", "filing"),
+    ("How much did Netflix bring in during 2024?", "filing", "revenue", "filing"),
+    ("Netflix stock price", "quote", None, "market"),
+    ("What happened to Netflix?", "event", None, "web"),
+])
+async def test_sourced_questions_only_need_identity_not_prose(
+    client, model, web, renamed_company, question, kind, metric, mode,
+):
+    lookup = {"companies": [{"ticker": "NFLX", "name": "Netflix"}]}
+    model[2].content = _reply(lookup, kind, metric)
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["mode"] == mode and answer["receipt"] and answer["sources"]
+    company = answer["companies"][0]
+    assert company["cik"] == "1" and company["name"] == "NETFLIX INC"
+    assert company["role"] and company["connection"] and company["check"].endswith("?")
+    assert "2024" not in company["check"]
+    model[1].assert_awaited_once()
+    assert web[0].await_count == (mode == "web")
+
+
+async def test_identity_alone_cannot_answer_a_business_question(client, model, web):
+    model[2].content = _reply({"companies": [{"ticker": "NFLX", "name": "Netflix"}]})
+    response = await client.post(_URL, json={"question": "Why do people pay for Netflix?"})
+    assert response.status_code == 422
+    assert model[1].await_count == 2
+    web[0].assert_not_awaited()
+
+
+@pytest.mark.parametrize("title", [
+    "Netflix revenue in 2024", "NFLX FY2024 revenue", "Netflix 2024 revenue",
+])
+async def test_requested_filing_year_is_not_an_unverified_amount(client, model, draft, renamed_company, title):
+    draft.update(title=title, explanation="The company reported revenue for the year ended in 2024.")
+    draft["companies"][0]["connection"] = "See the annual report for 2024."
+    model[2].content = _reply(draft, "filing", "revenue")
+    response = await client.post(_URL, json={"question": "What was Netflix revenue in 2024?"})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["mode"] == "filing" and "$135" in answer["explanation"]
+    assert title != answer["title"] and "See the annual report" not in response.text
+    model[1].assert_awaited_once()
+
+
+@pytest.mark.parametrize("claim", [
+    "Revenue in 2023", "Revenue in 2024 rose 9%", "Revenue was $2024.", "Sales were 2024.5.",
+    "Revenue was 2024 dollars.", "FY2024 revenue was 12 million.", "Buy NFLX in 2024.",
+])
+async def test_year_exception_does_not_allow_financial_claims_or_advice(
+    client, model, draft, renamed_company, claim,
+):
+    draft["explanation"] = claim
+    model[2].content = _reply(draft, "filing", "revenue")
+    response = await client.post(_URL, json={"question": "Netflix FY2024 revenue"})
+    assert response.status_code == 422 and claim not in response.text
+    renamed_company[1].assert_not_awaited()
+
+
+@pytest.mark.parametrize("proposal", [
+    None,
+    {"companies": [{"ticker": None, "name": "Old Studio Inc."}]},
+    {"companies": [{"ticker": "NYSE", "name": "Old Studio Inc."}]},
+    {"companies": [{"ticker": "NASDAQ:OLD", "name": "Old Studio Inc."}]},
+    {"companies": [{"ticker": "OLD", "name": "Old Studio Inc."}]},
+])
+async def test_lookup_can_start_from_a_prior_name_without_a_model_ticker(
+    client, model, renamed_company, proposal, monkeypatch,
+):
+    candidates = AsyncMock(return_value=["NFLX"])
+    monkeypatch.setattr(edgar, "former_listing_candidates", candidates, raising=False)
+    model[2].content = _reply(proposal, "filing", "revenue")
+    response = await client.post(_URL, json={"question": "What was Old Studio Inc.'s revenue in 2024?"})
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["ticker"] == "NFLX"
+    assert response.json()["companies"][0]["cik"] == "1"
+    assert "$135" in response.json()["explanation"]
+    candidates.assert_awaited_once()
+    renamed_company[0].assert_awaited_once_with("1")
+    renamed_company[1].assert_awaited_once_with("NFLX")
+    model[1].assert_awaited_once()
+
+
+@pytest.mark.parametrize(("question", "candidates"), [
+    ("Old Studio revenue in 2024", ["NFLX"]),
+    ("Old Studio Inc. revenue in 2024", ["AAPL"]),
+    ("Old Studio Inc. revenue in 2024", ["AAPL", "NFLX"]),
+    ("Old Studio Inc. UK revenue in 2024", ["NFLX"]),
+])
+async def test_directory_hint_is_not_proof_of_scope_or_identity(
+    client, model, renamed_company, monkeypatch, question, candidates,
+):
+    monkeypatch.setattr(edgar, "former_listing_candidates", AsyncMock(return_value=candidates), raising=False)
+    model[2].content = _reply({"companies": [{"ticker": None, "name": "Old Studio Inc."}]}, "filing", "revenue")
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 422
+    renamed_company[1].assert_not_awaited()
+
+
+async def test_unavailable_ticker_does_not_override_model_refusal(client, model, isolated):
+    model[2].content = _reply(None, "unsupported")
+    response = await client.post(_URL, json={"question": "What was Old Studio Inc.'s revenue in 2024?"})
+    assert response.status_code == 422
+    isolated.assert_not_awaited()
+
+
+async def test_former_name_can_identify_one_issuer_but_not_one_price(
+    client, model, renamed_company, monkeypatch, isolated,
+):
+    isolated.return_value["4"] = {"ticker": "NFLXX", "title": "Netflix Inc", "cik_str": 1}
+    renamed_company[0].return_value.update(tickers=["NFLX", "NFLXX"], exchanges=["Nasdaq", "Nasdaq"])
+    monkeypatch.setattr(edgar, "_fetch_name_index", AsyncMock(return_value=b"OLD STUDIO INC:0000000001:\n"))
+    proposal = {"companies": [{"ticker": None, "name": "Old Studio Inc."}]}
+    model[2].content = _reply(proposal, "filing", "revenue")
+    result = await client.post(_URL, json={"question": "Old Studio Inc. revenue in 2024"})
+    assert result.status_code == 200, result.text
+    assert result.json()["companies"][0]["cik"] == "1"
+    renamed_company[1].assert_awaited_once_with("NFLX")
+    model[2].content = _reply(proposal, "quote")
+    price = await client.post(_URL, json={"question": "Old Studio Inc. closing price"})
+    assert price.status_code == 422 and "listing" in price.json()["detail"]
+    renamed_company[2].assert_not_awaited()
 
 
 @pytest.mark.parametrize("model_name", ["Old Studio", "Netflix"])

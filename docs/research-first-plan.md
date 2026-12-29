@@ -489,6 +489,21 @@ attempt for a correction or Anthropic fallback. The app loads the SEC issuer
 directory in the background at startup and retries on demand. It checks the
 identity of each example company, not the truth of every generated sentence.
 
+For a filing, quote or news question, the model can return just the source
+type, metric and companies. The source supplies the answer. For a filing, a
+requested year such as FY2024 is a period, not permission to invent a figure.
+Only business explanations need a full written draft.
+
+For figures and quotes, an unusable ticker can be recovered from the original
+question. Check the current SEC directory first. If necessary, consult the
+[SEC historical company name index](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+and verify the match against the current issuer’s filings. The index is downloaded
+on demand and shared until the directory refreshes. No user text is sent to
+the index. If a former name maps to one issuer with several listings, its
+filings can still answer a company-wide question. For a share price, ask
+which ticker the user means. A brand name alone doesn't establish that the user wants the parent
+company's totals. Ask for a clearer name or ticker when the match is uncertain.
+
 - **How a business works:** explain the business or trend, even without a ticker.
   Show one to three relevant listed companies and questions to check in their reports.
 - **News and events:** use OpenAI Responses web search with the existing
@@ -531,7 +546,8 @@ phrasing, ambiguity and safety. A failed answer or provider error exits nonzero.
   uses the configured OpenAI fast model and requires `OPENAI_API_KEY`. Omit
   `--case` to run all eligible public questions. Synthetic issuers and injected
   bad replies are excluded. Each question can incur up to two model calls.
-  No fallback provider, live search or market data is used.
+  No fallback provider, live search or market data is used. The SEC name index
+  and the submission records are built from the same fixed fixture issuers.
 
 `overall` scores the final result. Check the source type, current company name,
 ticker and SEC identifier, and, for sourced answers, the dated text and citations.

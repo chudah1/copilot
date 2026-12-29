@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from io import BytesIO
 from typing import Any
 
 import httpx
@@ -40,6 +41,8 @@ _MIN_REQUEST_INTERVAL_SECONDS = 1 / _REQUESTS_PER_SECOND
 _MAX_REQUEST_ATTEMPTS = 4
 _TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 _MAX_RETRY_AFTER_SECONDS = 60.0
+_NAME_INDEX_MAX_BYTES = 192 * 1024 * 1024
+_NAME_INDEX_MAX_KEYS = 150_000
 
 # 8-K items that are investment-relevant
 MATERIAL_8K_ITEMS: dict[str, str] = {
@@ -67,6 +70,7 @@ _current_name_owners: dict[str, set[str]] = {}
 _word_owners: dict[str, set[str]] = {}
 _ticker_cik_lock = asyncio.Lock()
 _search_warmup: asyncio.Task[None] | None = None
+_name_index: _NameIndex | None = None
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _submissions_lock = asyncio.Lock()
@@ -115,7 +119,11 @@ async def _get_http_client() -> httpx.AsyncClient:
 
 async def close_edgar_client() -> None:
     """Close the shared SEC connection pool during application shutdown."""
-    global _http_client, _search_warmup
+    global _http_client, _search_warmup, _name_index
+    if _name_index and (task := _name_index.task):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    _name_index = None
     if _search_warmup is not None:
         _search_warmup.cancel()
         await asyncio.gather(_search_warmup, return_exceptions=True)
@@ -156,14 +164,17 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float:
     return min((2 ** attempt) + random.uniform(0, 0.25), _MAX_RETRY_AFTER_SECONDS)
 
 
-async def _request(url: str) -> httpx.Response:
+async def _request(url: str, *, stream: bool = False) -> httpx.Response:
     """Fetch one SEC URL with global throttling and transient-error retries."""
     client = await _get_http_client()
     response: httpx.Response | None = None
     for attempt in range(_MAX_REQUEST_ATTEMPTS):
         await _wait_for_request_slot()
         try:
-            response = await client.get(url)
+            if stream:
+                response = await client.send(client.build_request("GET", url), stream=True)
+            else:
+                response = await client.get(url)
         except httpx.TransportError as exc:
             if attempt == _MAX_REQUEST_ATTEMPTS - 1:
                 raise
@@ -178,6 +189,8 @@ async def _request(url: str) -> httpx.Response:
             await asyncio.sleep(delay)
             continue
 
+        if stream and not response.is_success:
+            await response.aclose()
         if response.status_code not in _TRANSIENT_STATUS_CODES:
             response.raise_for_status()
             return response
@@ -449,6 +462,94 @@ async def _named_predecessor(cik: str, recent: dict, proposed: str) -> bool:
 def _historical_match(name: str, proposed: str) -> bool:
     # A shell's CIK can outlive the shell; its name isn't the operating business.
     return not _SHELL_NAME.search(name) and issuer_name_key(name) == proposed
+
+
+async def _fetch_name_index() -> bytes:
+    # Download a public directory, never send a user's words to a listing provider.
+    response = await _request(f"{SEC_BASE}/Archives/edgar/cik-lookup-data.txt", stream=True)
+    try:
+        with BytesIO() as body:
+            async for chunk in response.aiter_bytes(65536):
+                if body.tell() + len(chunk) > _NAME_INDEX_MAX_BYTES:
+                    raise ValueError("Oversized SEC name directory")
+                body.write(chunk)
+            return body.getvalue()
+    finally:
+        await response.aclose()
+
+
+def _index_names(data: bytes, directory: ListingDirectory) -> dict[str, str]:
+    # Company facts belong to a CIK. Several symbols for the same CIK
+    # are not competing issuers, but two active CIKs remain ambiguous.
+    listings = {cik.zfill(10).encode(): cik for cik in directory.ciks.values()}
+    names = {}
+    with BytesIO(data) as lines:
+        while row := lines.readline(1024):
+            if len(row) == 1024:
+                raise ValueError("Invalid SEC name directory row")
+            # Work from the fixed :0000000000: suffix; names can contain
+            # colons. Only decode and normalise rows for listed companies.
+            row = row.rstrip(b"\r\n")
+            if not row.endswith(b":") or row[-12:-11] != b":":
+                continue
+            cik = listings.get(row[-11:-1])
+            if cik is None:
+                continue
+            name = row[:-12].decode("utf-8", errors="replace")
+            if "\ufffd" in name or _SHELL_NAME.search(name):
+                continue
+            key = issuer_name_key(name)
+            if key:
+                names[key] = cik if names.get(key, cik) == cik else ""
+            if len(names) > _NAME_INDEX_MAX_KEYS:
+                raise ValueError("Too many active SEC names")
+    if not names:
+        raise ValueError("Empty SEC name directory")
+    for name in directory.names.values():
+        names.pop(issuer_name_key(name), None)
+    for symbol in directory.ciks:
+        names.pop(issuer_name_key(symbol), None)
+    return names
+
+
+@dataclass
+class _NameIndex:
+    directory: ListingDirectory
+    names: dict[str, str] | None = None
+    task: asyncio.Task[None] | None = None
+    retry_after: float = 0
+
+    async def load(self) -> None:
+        try:
+            async with asyncio.timeout(45):
+                data = await _fetch_name_index()
+                self.names = await asyncio.to_thread(_index_names, data, self.directory)
+        except Exception as exc:
+            logger.warning("SEC name directory unavailable (%s)", type(exc).__name__)
+            self.retry_after = time.monotonic() + 60
+        finally:
+            self.task = None
+
+
+async def former_listing_candidates(subject: str) -> list[str]:
+    """Suggest listings for one issuer only. The caller must verify its name history."""
+    global _name_index
+    key = issuer_name_key(subject)
+    if not key:
+        return []
+    directory = await sec_listing_directory()
+    # Directory refresh always replaces the maps, even when their contents match.
+    if _name_index is None or _name_index.directory.ciks is not directory.ciks:
+        _name_index = _NameIndex(directory)
+    index = _name_index
+    if index.names is None and time.monotonic() >= index.retry_after:
+        if not index.task:
+            index.task = asyncio.create_task(index.load())
+        await asyncio.shield(index.task)
+    if directory.ciks is not _ticker_cik_cache or time.monotonic() >= _ticker_directory_expires:
+        return []
+    cik = index.names and index.names.get(key)
+    return [symbol for symbol, owner in directory.ciks.items() if owner == cik] if cik else []
 
 
 async def verify_sec_previous_name(symbol: str, cik: str, issuer: str, proposed: str) -> bool:

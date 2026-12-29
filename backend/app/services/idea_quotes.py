@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany
 from app.services.edgar import IssuerNames, current_issuer_name, get_company_profile, listing_pattern
-from app.services.idea_figures import FigureUnavailable, _subject, _words
+from app.services.idea_figures import FigureUnavailable, IssuerMismatch, _subject, _words
 from app.services.research_valuation import fetch_research_quote, verified_us_listing
 
 
@@ -51,6 +51,10 @@ def simple_quote(question: str) -> bool:
     return quote_request(question) and len(set(_words(question).split()) - _FILLER) == 1
 
 
+def quote_subject(question: str) -> str:
+    return _subject(_words(question), _FILLER) if quote_request(question, proposed=True) else ""
+
+
 def _listing_subject(question: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
     # "a share" must not be read as an explicit request for ticker A.
     flags = 0 if company.ticker.lower() in _FILLER or len(company.ticker) == 1 else re.I
@@ -73,7 +77,7 @@ async def _explicit_listing(question: str, company: ResearchIdeaCompany, history
     if (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject):
         return explicit
     if not await history.matches(company.ticker, company.cik, company.name, subject):
-        raise FigureUnavailable(_UNSUPPORTED)
+        raise IssuerMismatch(_UNSUPPORTED)
     return explicit
 
 
@@ -108,7 +112,12 @@ async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
         raise FigureUnavailable("We couldn’t verify today’s close yet. Ask for the last available closing price.")
     amount = format(quote["price"], ",.2f" if quote["price"] >= 1 else ",.4f")
     return ResearchIdea(
-        question=question, mode="market", checked_on=now.date().isoformat(), companies=companies,
+        question=question, mode="market", checked_on=now.date().isoformat(),
+        companies=[company.model_copy(update={
+            "role": "Share price",
+            "connection": f"{ticker} · US closing price on {quote['date']:%d %b %Y}",
+            "check": "How have sales and earnings changed since the previous report?",
+        })],
         title=f"{ticker} · Last available close",
         explanation=f"{ticker} closed at US$" + amount + f" per share on {quote['date']:%d %b %Y}.",
         counterpoint="This is a closing price, not a live quote. It isn’t adjusted for later splits or dividends.",
