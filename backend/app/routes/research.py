@@ -47,7 +47,7 @@ class BrowserMilestone(BaseModel):
 @limiter.limit("60/minute")
 async def company_search(request: Request, body: CompanySearchRequest):
     try:
-        return await search_companies(body.query)
+        return await search_companies(body.query, directory_only=body.directory_only)
     except ListingSearchUnavailable:
         raise HTTPException(503, "Company search is temporarily unavailable. Try again.") from None
 

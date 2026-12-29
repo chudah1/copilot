@@ -158,3 +158,14 @@ async def test_invalid_input_never_reaches_providers(client, directory):
         assert (await lookup(client, term))["matches"] == []
     directory.assert_not_called()
     company_search.search_listings.assert_not_called()
+
+
+async def test_private_autocomplete_never_sends_question_fragments_to_the_provider(client, directory):
+    for term, ticker in [("Cubby Warehouse", "CAB"), ("Which fund owns", None)]:
+        response = await client.post("/api/research/search", json={"query": term, "directory_only": True})
+        assert response.status_code == 200 and response.json()["exact_ticker"] == ticker
+    edgar._ticker_directory_expires = 0
+    directory.side_effect = TimeoutError()
+    response = await client.post("/api/research/search", json={"query": "Private idea", "directory_only": True})
+    assert response.status_code == 503
+    company_search.search_listings.assert_not_called()

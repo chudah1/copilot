@@ -65,9 +65,82 @@ async def ask(question, *companies):
     "Why is everyone suddenly interested in nuclear power?",
     "Will Apple's revenue grow next quarter?",
     "What is the forecast for MSFT operating margin?",
+    "Did Netflix miss revenue expectations?",
+    "Was Netflix revenue above consensus?",
 ])
 def test_background_news_or_forecasts_are_not_metric_lookups(question):
     assert figures.figure_request(question) is None
+
+
+@pytest.mark.parametrize(("question", "metric", "period", "year", "amount"), [
+    ("How much did AAPL bring in during FY2024?", "revenue", "annual", 2024, "$120"),
+    ("How much has Apple brought in last quarter?", "revenue", "quarterly", None, "$1.2 billion"),
+    ("How did AAPL revenue grow?", "revenue_growth", "annual", None, "20.00%"),
+    ("How did Apple's sales change in 2024?", "revenue_growth", "annual", 2024, "20.00%"),
+])
+async def test_proposed_figure_uses_original_words_and_filed_sources(facts, question, metric, period, year, amount):
+    assert figures.figure_request(question) is None
+    request = figures.checked_figure_request(question, metric)
+    assert request == figures.FigureRequest(metric, period, year)
+    idea = await figures.filing_idea(question, request, [APPLE])
+    assert idea.question == question and idea.mode == "filing"
+    assert amount in idea.explanation
+    assert all(source.url.startswith("https://www.sec.gov/Archives/") for source in idea.sources)
+    facts.assert_awaited_once_with("AAPL")
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("How much did Apple bring in?", "net_income"),
+    ("How did AAPL revenue grow?", "revenue"),
+    ("What did Apple earn last quarter?", "net_income"),
+    ("What was Apple worth?", "revenue"),
+    ("Apple", "revenue"),
+    ("How much did Apple make?", "revenue"),
+    ("What is revenue?", "revenue"),
+    ("What does Apple's revenue mean?", "revenue"),
+    ("Did Netflix miss revenue expectations?", "revenue"),
+    ("Was Netflix revenue above consensus?", "revenue"),
+    ("Why did Apple's revenue grow?", "revenue_growth"),
+    ("How did AAPL revenue grow according to forecasts?", "revenue_growth"),
+    ("How much will Apple bring in next year?", "revenue"),
+    ("Apple revenue growth YoY", "revenue"),
+    ("Apple revenue and net income", "net_income"),
+    ("Apple revenue and net income", "revenue"),
+    ("AAPL revenue in Q1", "revenue"),
+    ("Apple first quarter revenue", "revenue"),
+    ("Apple quarterly revenue for 2024", "revenue"),
+    ("Apple revenue in 2024 and 2023", "revenue"),
+    ("Apple annual and quarterly revenue", "revenue"),
+    ("Apple last quarter revenue TTM", "revenue"),
+    ("Apple TTM revenue for FY2024", "revenue"),
+    ("How much did Apple bring in over 6 months?", "revenue"),
+    ("How much did Apple bring in this quarter?", "revenue"),
+    ("AAPL YTD revenue", "revenue"),
+    ("Apple revenue FY2099", "revenue"),
+])
+def test_model_cannot_resolve_ambiguous_metrics_or_periods_by_guessing(question, metric):
+    with pytest.raises(figures.FigureUnavailable):
+        figures.checked_figure_request(question, metric)
+
+
+@pytest.mark.parametrize(("question", "request_key", "period", "year"), [
+    ("Apple 2024 revenue", "net_income", "annual", 2024),
+    ("Apple 2024 revenue", "revenue", "annual", 2023),
+    ("Apple 2024 revenue", "revenue", "annual", None),
+    ("AAPL annual revenue", "revenue", "quarterly", None),
+    ("AAPL TTM revenue", "revenue", "annual", None),
+    ("Apple", "net_income", "annual", None),
+    ("How much did Apple Services bring in?", "revenue", "annual", None),
+    ("How much did Apple bring in from China?", "revenue", "annual", None),
+    ("How did Apple iPhone revenue grow?", "revenue_growth", "annual", None),
+    ("How much did MSFT bring in during FY2024?", "revenue", "annual", 2024),
+])
+async def test_filing_rechecks_metric_period_and_issuer_before_getting_facts(
+    facts, question, request_key, period, year,
+):
+    with pytest.raises(figures.FigureUnavailable):
+        await figures.filing_idea(question, figures.FigureRequest(request_key, period, year), [APPLE])
+    facts.assert_not_awaited()
 
 
 async def test_quarterly_answer_uses_filed_facts_and_sources_only(facts):

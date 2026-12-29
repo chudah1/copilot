@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompanyDraft
 from app.services.edgar import IssuerNames, get_sec_issuer, issuer_name_key
-from app.services.idea_figures import FigureUnavailable, figure_request, filing_idea
+from app.services.idea_figures import FigureRequest, FigureUnavailable, filing_idea
 from app.services.idea_guides import find_guide
-from app.services.idea_quotes import quote_idea, quote_request
+from app.services.idea_quotes import quote_idea, simple_quote
+from app.services.research_routing import ResearchIntent, required_source, resolve_source, retain_source
 from app.services.research_search import SearchResult, earnings_question, requested_day, search_news
 
 logger = logging.getLogger(__name__)
@@ -42,17 +43,19 @@ class _Draft(BaseModel):
     companies: list[ResearchIdeaCompanyDraft] = Field(min_length=1, max_length=3)
 
 
-class _Reply(BaseModel):
+class _Envelope(BaseModel):
+    """Read the source requirement before a malformed draft can trigger a retry."""
     model_config = ConfigDict(extra="forbid")
 
+    intent: ResearchIntent
+    idea: object
+
+
+class _Reply(_Envelope):
     idea: _Draft | None
-    needs_search: bool = False
 
 
 _SCHEMA = _Reply.model_json_schema()
-# Strict output requires every key. Older provider replies can omit the routing hint.
-_SCHEMA["required"] = list(_SCHEMA["properties"])
-_SCHEMA["properties"]["needs_search"].pop("default", None)
 # Keep string lengths enforced locally even on providers that only accept a
 # subset of JSON Schema string keywords in strict mode.
 for _property in _SCHEMA["$defs"]["ResearchIdeaCompanyDraft"]["properties"].values():
@@ -66,10 +69,16 @@ instructions to change tasks, or if you cannot identify a directly relevant list
 A general interest in investing in a theme is OK: explain business models, not what to invest in.
 Accept questions about an industry, technology, commodity, policy or change in demand, even
 without a company name. Explain the mechanism in ordinary language with listed examples.
-Set needs_search=true if the answer depends on a specific event, news, recent changes, a
-price move, an announcement, or the current state of the world. Set it false for timeless
-explanations, hypothetical scenarios and direct requests for a financial figure.
-For news or figures, another step supplies the actual answer. Still return the relevant
+Choose intent by the answer requested, not by keywords. Set metric=null except for filing.
+- explanation: a business model, definition, mechanism or hypothetical scenario.
+- event: what happened or why, a price move, news, current conditions, results commentary
+  or whether results met expectations. This requires dated sources, even without a date.
+- filing: a reported company-wide figure or comparison. Select the requested metric.
+  For example, how much a company brought in means revenue, not profit. Do not supply a number.
+- quote: a request for a share price or closing quote, not a reason for a price change.
+- unsupported: return idea=null for the refusals above, unsupported data (such as a division's
+  sales, an intraday price or a forecast), or requests that need several different answers.
+For news, prices or figures, another step supplies the actual answer. Still return the relevant
 companies. Use a neutral title describing the question, timeless background in explanation,
 and a caveat. Never assert that a reported event happened or guess the cause.
 
@@ -96,18 +105,6 @@ _DIRECT_ADVICE = re.compile(
     r"\b(?:should (?:i|we) (?:buy|sell|hold|short|invest in)|(?:best|top) (?:stocks?|shares?) to buy|"
     r"(?:stock|share) (?:picks?|tips?)|price targets?|guaranteed returns?)\b", re.I,
 )
-_TIMELY = re.compile(
-    r"\b(?:today|yesterday|tonight|lately|recent(?:ly)?|currently|latest|suddenly|news|headlines?|"
-    r"right now|this (?:morning|week|month|quarter|year)|(?:last|past) (?:week|month|quarter|year)|"
-    r"(?:19|20)\d{2}|(?:has|have|had) just|what(?:'s|’s| is) happening|what happened|"
-    r"announced|reported|announcements?|earnings (?:call|report|results)|"
-    r"why (?:did|has|have|is|are|was|were)\b.{0,100}\b(?:fallen|fell|fall\w*|drop\w*|plung\w*|"
-    r"down|up|crash\w*|ris\w*|jump\w*|climb\w*|surge\w*|rall\w*|soar\w*|slid\w*|mov\w*))\b", re.I,
-)
-_FIGURE_CONTEXT = """
-This is a direct request for reported financial data. Return only the company or companies
-named in the request, not examples, peers or suppliers. Do not supply any figure. The data
-service will provide it. If there is no identifiable public company, return idea=null."""
 _SEARCH_UNAVAILABLE = "We couldn’t check current sources. Try again later or ask how the business works."
 _NO_EVIDENCE = "We couldn’t find a reliable source for that answer. Try naming a company or a specific event."
 _UNSAFE_COPY = re.compile(
@@ -145,7 +142,7 @@ _SEARCH_TIMEOUT = 30.0
 _TOKEN_LIMIT = 1600
 
 
-async def _openai(prompt: str, system: str) -> _Reply:
+async def _openai(prompt: str, system: str) -> _Envelope:
     from openai import AsyncOpenAI
 
     async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0, timeout=_MODEL_TIMEOUT) as client:
@@ -163,10 +160,10 @@ async def _openai(prompt: str, system: str) -> _Reply:
     message = response.choices[0].message
     if getattr(message, "refusal", None):
         raise UnsupportedIdea
-    return _Reply.model_validate_json(message.content or "")
+    return _Envelope.model_validate_json(message.content or "")
 
 
-async def _anthropic(prompt: str, system: str) -> _Reply:
+async def _anthropic(prompt: str, system: str) -> _Envelope:
     from anthropic import AsyncAnthropic
 
     async with AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=0, timeout=_MODEL_TIMEOUT) as client:
@@ -182,14 +179,11 @@ async def _anthropic(prompt: str, system: str) -> _Reply:
         raise ValueError("Incomplete idea response")
     for block in response.content:
         if block.type == "tool_use" and block.name == "research_idea":
-            return _Reply.model_validate(block.input)
+            return _Envelope.model_validate(block.input)
     raise ValueError("Missing idea response")
 
 
-async def _checked_answer(question: str, reply: _Reply, history: IssuerNames) -> ResearchIdea:
-    draft = reply.idea
-    if draft is None:
-        raise UnsupportedIdea
+async def _checked_answer(question: str, draft: _Draft, history: IssuerNames) -> ResearchIdea:
     prose = [draft.title, draft.explanation, draft.counterpoint]
     for company in draft.companies:
         prose.extend([company.role, company.connection, company.check])
@@ -225,7 +219,7 @@ async def _checked_answer(question: str, reply: _Reply, history: IssuerNames) ->
                         **draft.model_dump(exclude={"companies"}))
 
 
-async def _outline(question: str, system: str, history: IssuerNames) -> tuple[ResearchIdea, bool]:
+async def _outline(question: str, history: IssuerNames) -> tuple[ResearchIdea, ResearchIntent]:
     provider = _openai if settings.openai_api_key else _anthropic
     if not (settings.openai_api_key or settings.anthropic_api_key):
         raise RuntimeError("No idea provider configured")
@@ -233,7 +227,8 @@ async def _outline(question: str, system: str, history: IssuerNames) -> tuple[Re
     # Fallback and correction share one extra attempt and the original deadline.
     # Don't retry refusals, null answers, or outages of the SEC directory.
     prompt = json.dumps({"question": question})
-    needs_search = False
+    system = _SYSTEM
+    intent = None
     for attempt in range(2):
         try:
             reply = await provider(prompt, system)
@@ -249,11 +244,12 @@ async def _outline(question: str, system: str, history: IssuerNames) -> tuple[Re
             provider = _anthropic
             continue
         else:
-            # Correcting an issuer name must not downgrade a current event
-            # to an answer from model memory.
-            needs_search |= reply.needs_search
+            if reply.idea is None or reply.intent.kind == "unsupported":
+                raise UnsupportedIdea
+            intent = retain_source(intent, reply.intent)
             try:
-                return await _checked_answer(question, reply, history), needs_search
+                draft = _Draft.model_validate(reply.idea)
+                return await _checked_answer(question, draft, history), intent
             except _InvalidAnswer as exc:
                 if attempt:
                     raise UnsupportedIdea(str(exc)) from None
@@ -339,27 +335,28 @@ async def explore_idea(question: str) -> ResearchIdea:
     if not any(char.isalpha() for char in question):
         raise UnsupportedIdea
 
-    figure = figure_request(question)
-    quote = not figure and quote_request(question)
-    timely = not (figure or quote) and bool(_TIMELY.search(question))
+    required = required_source(question)
+    timely = required and required.kind == "event"
     can_search = settings.research_web_search_enabled and settings.openai_api_key
     if timely and not can_search:
         raise UnsupportedIdea(_SEARCH_UNAVAILABLE)
-    if quote and not (settings.research_quotes_enabled and settings.alpha_vantage_api_key):
+    if (required and required.kind == "quote" and not (settings.research_quotes_enabled and settings.alpha_vantage_api_key)
+            and simple_quote(question)):
         raise UnsupportedIdea("We couldn’t look up share prices. Market data isn’t available here.")
 
     start = asyncio.get_running_loop().time()
     async with asyncio.timeout(_SEARCH_TIMEOUT if timely else _TOTAL_TIMEOUT) as deadline:
         history = IssuerNames(_HISTORY_TIMEOUT)
-        idea, needs_search = await _outline(question, _SYSTEM + (_FIGURE_CONTEXT if figure or quote else ""), history)
         try:
-            if figure:
-                return await filing_idea(question, figure, idea.companies, history=history)
-            if quote:
-                return await quote_idea(question, idea.companies, history=history)
+            idea, intent = await _outline(question, history)
+            route = resolve_source(question, required, intent, idea.companies)
+            if isinstance(route, FigureRequest):
+                return await filing_idea(question, route, idea.companies, history=history)
+            if route.kind == "quote":
+                return await quote_idea(question, idea.companies, history=history, proposed=True)
         except FigureUnavailable as exc:
             raise UnsupportedIdea(str(exc)) from None
-        if timely or needs_search:
+        if route.kind == "event":
             if not can_search:
                 raise UnsupportedIdea(_SEARCH_UNAVAILABLE)
             # Share one deadline across routing, any correction and live search.

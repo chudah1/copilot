@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directSymbol, selectedTicker, isResearchQuestion, rankMatches } from "../src/lib/ticker-matches.ts";
+import { directSymbol, selectedTicker, isResearchQuestion, rankMatches, searchMode } from "../src/lib/ticker-matches.ts";
 
 test("questions bypass ticker suggestions but ordinary names and symbols still use lookup", () => {
   for (const term of ["How does Apple make money?", "why does Costco charge a fee", "Explain Apple's services",
@@ -14,6 +14,22 @@ test("questions bypass ticker suggestions but ordinary names and symbols still u
   for (const term of ["", "HOW", "AAPL", "BRK.B", "Walt Disney Co", "Best Buy", "The Coca-Cola Company", "DO & CO AG"]) {
     assert.equal(isResearchQuestion(term), false, term);
   }
+});
+
+test("uncertain wording stays in the directory until the user chooses a route", () => {
+  for (const input of ["NVDA FCF", "Eaton Corporation plc", "DO & CO AG", "Sales mix by region", " a\tb "]) {
+    assert.equal(searchMode(input), "directory", input);
+    assert.equal(searchMode(input, true), "listings", input);
+  }
+  for (const input of ["Visa", "BRK.B", " 0700.HK "]) assert.equal(searchMode(input), "listings", input);
+  assert.equal(searchMode("  "), "empty");
+  assert.equal(searchMode("Will Apple"), "question");
+  assert.equal(searchMode("Will Apple", true), "invalid");
+  const phrase = "x ".repeat(250) + "y";
+  assert.equal(searchMode(phrase.slice(0, 99)), "directory");
+  assert.equal(searchMode(phrase.slice(0, 101)), "ask-only");
+  assert.equal(searchMode(phrase.slice(0, 101), true), "invalid");
+  assert.equal(searchMode(phrase), "invalid");
 });
 
 test("enter respects a manual choice, otherwise only an exact listing in the results", () => {

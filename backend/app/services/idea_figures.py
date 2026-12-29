@@ -39,6 +39,7 @@ _METRIC = re.compile(r"\b(?:" + "|".join(f"(?P<{k}>{v})" for k, v in _METRICS.it
 _EXPLANATION = re.compile(
     r"\b(?:why|explain|define|means?|meaning|definition|affects?|impact|drives?|drivers|sources|"
     r"depends?|from where|forecast\w*|predict\w*|expects?|expected|projected|guidance|estimates?|"
+    r"expectations?|consensus|beat(?:s|ing|en)?|miss(?:ed|es|ing)?|surprises?|outlook|"
     r"will|would|could|should|relationship|difference|companies|businesses|news|headlines?|"
     r"say|said|announc\w*|comment\w*|discuss\w*|earnings call|happening|behind)\b"
     r"|^(?:how (?!much|fast|large|high|big)|where |which |who |when |what (?:does|do|makes|causes|happened) )"
@@ -46,6 +47,13 @@ _EXPLANATION = re.compile(
 _TRAILING = re.compile(r"\b(?:ttm|(?:trailing|last|past) (?:12|twelve) months|(?:last|past) (?:four|4) quarters)\b")
 _YEAR = re.compile(r"\b(?:fy ?)?((?:19|20)\d{2})\b")
 _YOY = re.compile(r"\b(?:yoy|year (?:over|on) year)\b")
+_RECEIPTS = re.compile(r"^how much (?:did|has|have) .+ (?:bring|brought) in\b")
+_UNSUPPORTED_PERIOD = re.compile(
+    r"\b(?:q[1-4]|(?:first|second|third|fourth|1st|2nd|3rd|4th) quarter|"
+    r"(?:this|next|current) (?:fiscal )?(?:year|quarter)|ytd|year to date|"
+    r"(?:this|last|past|next|previous) (?:month|week|day))\b"
+)
+_ANNUAL = re.compile(r"\b(?:annual|yearly|(?:fiscal|financial|last|previous|full) year)\b")
 
 
 def _words(text: str) -> str:
@@ -70,9 +78,24 @@ _GENERIC = {"technologies", "technology", "bank", "financial", "group", "holding
 
 
 def figure_request(question: str) -> FigureRequest | None:
-    text = _words(question)
+    """Strong, local routing signal. A model can propose other wording, not a number."""
+    return _parse_request(_words(question), proposed=False)
+
+
+def _parse_request(text: str, *, proposed: bool) -> FigureRequest | None:
     metric = _METRIC.search(text)
-    if not metric or _EXPLANATION.search(text):
+    if metric:
+        key = metric.lastgroup
+    elif proposed and _RECEIPTS.search(text):
+        key = "revenue"
+    else:
+        return None
+    if key == "revenue" and _YOY.search(text):
+        key = "revenue_growth"
+    # "How did sales grow?" can ask for a rate. A cause, event or outlook
+    # still isn't a request for the number, even if the model suggests one.
+    context = text.removeprefix("how did ") if proposed and key == "revenue_growth" else text
+    if _EXPLANATION.search(context):
         return None
     # Definitions ("What is revenue growth?") have no named company.
     rest = _YEAR.sub(" ", _TRAILING.sub(" ", _METRIC.sub(" ", text)))
@@ -81,17 +104,31 @@ def figure_request(question: str) -> FigureRequest | None:
     quarterly = re.search(r"\b(?:quarter(?:ly)?|q[1-4])\b", text)
     period = "ttm" if _TRAILING.search(text) else "quarterly" if quarterly else "annual"
     year = _YEAR.search(text)
-    key = metric.lastgroup
-    if key == "revenue" and _YOY.search(text):
-        key = "revenue_growth"
     return FigureRequest(key, period, int(year[1]) if year else None)
+
+
+def checked_figure_request(question: str, metric: str) -> FigureRequest:
+    """Bind the proposed metric and reporting period to the user's original words."""
+    text = _words(question)
+    request = _parse_request(text, proposed=True)
+    if (not request or request.key != metric or len(_METRIC.findall(text)) > 1
+            or (_YOY.search(text) and metric != "revenue_growth")):
+        raise FigureUnavailable("We couldn’t match one reported figure. Ask for one metric at a time.")
+    remaining = _YEAR.sub(" ", _TRAILING.sub(" ", text, count=1), count=1)
+    if (_UNSUPPORTED_PERIOD.search(remaining) or _YEAR.search(remaining) or re.search(r"\b\d+\b", remaining)
+            or (request.period != "annual" and (request.year or _ANNUAL.search(text)))
+            or (request.period == "ttm" and re.search(r"\bquarter(?:ly)?\b", remaining))
+            or (request.year and request.year > datetime.now(timezone.utc).year)
+            or (request.year and re.search(r"\b(?:last|previous) year\b", text))):
+        raise FigureUnavailable("We couldn’t match that period. Try the latest quarter or a full fiscal year.")
+    return request
 
 
 def _listing_token(ticker: str) -> str:
     return ticker.lower().replace("-", "_").replace(".", "_")
 
 
-async def _check_scope(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest, history: IssuerNames):
+def _subjects(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest) -> list[str]:
     # Preserve punctuation that would otherwise turn a class into a word
     # ("A"), or turn part of a company name into a comparison separator.
     for company in companies:
@@ -103,8 +140,6 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
     text = _words(question)
     if not companies or (len(companies) == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
         raise FigureUnavailable("We couldn’t match both companies. Try using their US tickers.")
-    if request.period != "annual" and (request.year or re.search(r"\b(?:annual|yearly|fiscal year|last year)\b", text)):
-        raise FigureUnavailable("We couldn’t match that period. Try the latest quarter or a full fiscal year.")
     remaining = _YEAR.sub(" ", _TRAILING.sub(" ", _METRIC.sub(" ", text, count=1)), count=1)
     if request.key == "revenue_growth":
         remaining = _YOY.sub(" ", remaining)
@@ -115,6 +150,23 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
     subjects = [subject for part in parts if (subject := _subject(part.replace("_and_", "and"), _FILLER))]
     if len(subjects) != len(companies):
         raise FigureUnavailable("We couldn’t match each company. Try using their US tickers.")
+    return subjects
+
+
+def direct_figure(question: str, companies: list[ResearchIdeaCompany]) -> bool:
+    """A metric mentioned in a longer event question isn't a direct lookup."""
+    request = figure_request(question)
+    if not request:
+        return False
+    try:
+        subjects = _subjects(question, companies, request)
+    except FigureUnavailable:
+        return False
+    return all(any(_current_name(subject, company) for company in companies) for subject in subjects)
+
+
+async def _check_scope(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest, history: IssuerNames):
+    subjects = _subjects(question, companies, request)
 
     # Resolve unambiguous current names and listings first, regardless of model
     # order. Reserve SEC history lookups for the remaining complete names.
@@ -135,7 +187,7 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
         company = unmatched.pop(verified.index(True))
         # A former corporate name may still refer to a product or division.
         if not (re.search(r"\b(?:inc|incorporated|corp|corporation|limited|ltd|plc)$", subject)
-                or re.search(r"\b(?:company wide|consolidated)\b", text)):
+                or re.search(r"\b(?:company wide|consolidated)\b", _words(question))):
             raise FigureUnavailable(
                 f"We couldn’t tell if you meant the whole company. For {company.name}, ask using {company.ticker}."
             )
@@ -204,14 +256,14 @@ def _amount(number: float, unit: str) -> str:
 
 async def filing_idea(question: str, request: FigureRequest, companies: list[ResearchIdeaCompany], *,
                       history: IssuerNames | None = None) -> ResearchIdea:
+    if checked_figure_request(question, request.key) != request:
+        raise FigureUnavailable()
     today = datetime.now(timezone.utc).date()
     text = _words(question)
     await _check_scope(question, companies, request, history or IssuerNames())
     year = request.year
     if year is None and request.period == "annual" and re.search(r"\b(?:last|previous) year\b", text):
         year = today.year - 1
-    if year and year > today.year:
-        raise FigureUnavailable()
     try:
         records = await asyncio.gather(*(get_company_facts(c.ticker) for c in companies))
     except Exception:

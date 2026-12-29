@@ -37,6 +37,17 @@ export function isResearchQuestion(query: string) {
     || /\s(?:earnings|revenue|net income|profit|(?:gross|operating|profit) margin|sales growth|cash flow|news|current ratio)(?:\s|$)/i.test(term);
 }
 
+// A name and a short question can look identical. Check ambiguous input
+// against penKeep's own directory first; let the user choose what happens next.
+export function searchMode(query: string, companyOnly = false) {
+  const term = query.trim();
+  if (!term) return "empty";
+  if (isResearchQuestion(term)) return companyOnly ? "invalid" : "question";
+  const ambiguous = !companyOnly && /\s/.test(term);
+  if (term.length > 100) return ambiguous && term.length <= 500 ? "ask-only" : "invalid";
+  return ambiguous ? "directory" : "listings";
+}
+
 function getSearchPriority(query: string, result: TickerResult) {
   const normalizedQuery = query.trim().toUpperCase();
   const ticker = result.ticker.toUpperCase();

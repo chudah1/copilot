@@ -76,7 +76,7 @@ async function ideaBrowser(t, answer = idea, initialSaved) {
       if (path === "/api/research/search" && request.method() === "POST" && lookup) {
         const body = request.postDataJSON();
         searches.push(body);
-        return Promise.resolve(lookup(body.query)).then(reply);
+        return Promise.resolve(lookup(body.query, body.directory_only)).then(reply);
       }
       if (path === "/api/research/ideas/explore" && request.method() === "POST") {
         const body = request.postDataJSON();
@@ -351,7 +351,7 @@ test("an ambiguous company name waits for a choice even when Enter beats autocom
   await page.getByRole("option", { name: /BRK-B/ }).waitFor();
   await page.getByText("Choose a listing to continue.").waitFor();
   await input.press("Enter");
-  assert.deepEqual(searches, [{ query: "Berkshire Hathaway" }]);
+  assert.deepEqual(searches, [{ query: "Berkshire Hathaway", directory_only: true }]);
   assert.equal(new URL(page.url()).pathname, "/research");
   assert.equal(reports.size, 0);
   await input.press("ArrowDown");
@@ -372,7 +372,7 @@ test("Enter opens an exact company match outside the example list", browserTest,
   await input.fill(eaton.name);
   await input.press("Enter");
   await page.waitForURL(url => url.pathname === "/research/ETN", { timeout: 8000 });
-  assert.deepEqual(searches, [{ query: eaton.name }]);
+  assert.deepEqual(searches, [{ query: eaton.name, directory_only: true }]);
   assert.deepEqual(submissions, []);
 });
 
@@ -393,9 +393,61 @@ test("a late exact company match cannot open a report over a new question", brow
   await response?.finished(); // Aborted requests are safe too.
   await input.press("Enter");
   await page.getByText(idea.explanation).waitFor();
-  assert.deepEqual(searches, [{ query: eaton.name }]);
+  assert.deepEqual(searches, [{ query: eaton.name, directory_only: true }]);
   assert.deepEqual(submissions, [{ question: example }]);
   assert.ok(!reports.has("/api/research/companies/ETN"));
+});
+
+test("unfamiliar phrasing can be asked without sending it to a listing provider", browserTest, async t => {
+  const { openIdeas, submissions, searches } = await ideaBrowser(t);
+  const page = await openIdeas(false, () => ({ matches: [], exact_ticker: null }));
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  const query = "Retail margins by division";
+  await input.fill(query);
+  await input.press("Enter");
+  await page.getByRole("button", { name: /Search more listings/ }).waitFor();
+  assert.deepEqual(searches, [{ query, directory_only: true }]);
+  assert.deepEqual(submissions, []);
+  await page.getByRole("button", { name: "Ask as a question" }).press("Enter");
+  await page.getByText(idea.explanation).waitFor();
+  assert.deepEqual(submissions, [{ question: query }]);
+  assert.equal(searches.length, 1);
+  assert.ok(!decodeURIComponent(page.url()).includes(query));
+});
+
+test("long free text is askable but never triggers company search", browserTest, async t => {
+  const { openIdeas, submissions, searches } = await ideaBrowser(t);
+  const page = await openIdeas(false, () => ({ matches: [], exact_ticker: null }));
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const query = "Retail margins for a grocery chain that builds regional warehouses instead of relying on a nationwide distribution partner";
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill(query);
+  await input.press("Enter");
+  assert.deepEqual(submissions, []);
+  await page.getByRole("button", { name: "Ask as a question" }).click();
+  await page.getByText(idea.explanation).waitFor();
+  assert.deepEqual(submissions, [{ question: query }]);
+  assert.deepEqual(searches, []);
+});
+
+test("international company names can be sent to broader search explicitly", browserTest, async t => {
+  const { openIdeas, submissions, searches } = await ideaBrowser(t);
+  const company = { ticker: "0700.HK", name: "Tencent Holdings", exchange: "HK" };
+  const page = await openIdeas(false, (_, directoryOnly) => ({
+    matches: directoryOnly ? [] : [company], exact_ticker: null,
+  }));
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill(company.name);
+  await page.getByRole("button", { name: /Search more listings/ }).click();
+  await page.getByRole("option", { name: /0700.HK/ }).click();
+  await page.waitForURL(url => url.pathname === "/research/0700.HK");
+  assert.deepEqual(searches, [{ query: company.name, directory_only: true }, { query: company.name }]);
+  assert.deepEqual(submissions, []);
 });
 
 test("mobile idea research stays private, survives a report visit, and can be saved and reopened", browserTest, async t => {

@@ -108,6 +108,24 @@ async def test_unsupported_qualifiers_do_not_silently_get_latest_close(provider,
     provider[0].assert_not_awaited()
 
 
+@pytest.mark.parametrize("question", ["aapl quote", "Apple close", "Price of Apple"])
+async def test_model_can_identify_shorthand_for_a_verified_listing(provider, question):
+    assert not quotes.quote_request(question)
+    answer = await quotes.quote_idea(question, [APPLE], proposed=True)
+    assert answer.mode == "market" and "142.25" in answer.explanation
+
+
+@pytest.mark.parametrize("question", [
+    "Apple", "What is Apple?", "Why did Apple’s share price fall today?", "Apple price in 2024",
+    "Microsoft close", "iPhone price", "Apple after-hours quote", "Apple and Tesla price",
+])
+async def test_proposed_quote_cannot_invent_or_change_the_request(provider, question):
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea(question, [APPLE], proposed=True)
+    for lookup in provider:
+        lookup.assert_not_awaited()
+
+
 async def test_close_is_unadjusted_dated_and_not_an_intraday_quote(provider):
     answer = await quotes.quote_idea(QUESTION, [APPLE])
     assert answer.mode == "market" and answer.checked_on == "2025-05-05"

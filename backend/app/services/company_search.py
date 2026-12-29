@@ -69,7 +69,7 @@ def _directory_matches(term: str, directory: ListingDirectory) -> tuple[CompanyS
     return result, needs_provider
 
 
-async def search_companies(query: str) -> CompanySearchResponse:
+async def search_companies(query: str, *, directory_only: bool = False) -> CompanySearchResponse:
     term = " ".join(query.split())
     if not term or not any(c.isalnum() for c in term) or "?" in term:
         return CompanySearchResponse(matches=[])
@@ -82,8 +82,11 @@ async def search_companies(query: str) -> CompanySearchResponse:
     result = CompanySearchResponse(matches=[])
     if directory:
         result, needs_provider = _directory_matches(term, directory)
-        if not needs_provider:
+        if directory_only or not needs_provider:
             return result
+    elif directory_only:
+        # The mixed input might still be a partially typed private question.
+        raise ListingSearchUnavailable("Company directory unavailable")
 
     # Foreign listings, funds and brand names may only appear in provider search.
     # It can suggest a ticker, but cannot rename an issuer or verify an alias.

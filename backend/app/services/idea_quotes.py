@@ -26,41 +26,63 @@ _CONTEXT = re.compile(
 )
 _NO_QUOTE = "We couldn’t verify a recent closing price for this listing. Try again later."
 _UNSUPPORTED = "We couldn’t check that price. Ask for the latest closing price of one US stock."
+_FILLER = set("""
+    what how much where did is was the are were a one of for in per at me show tell please
+    close closed closing stock share shares price trading trade last latest most recent
+    available quote market today current us usd dollars previous does cost
+""".split())
 
 
-def quote_request(question: str) -> bool:
+def quote_request(question: str, *, proposed: bool = False) -> bool:
     """Intercept direct quote lookups, not explanations of moves or product pricing."""
     text = _words(question)
     if _CONTEXT.search(text):
         return False
+    # A model can identify terse requests such as "aapl quote". It cannot
+    # invent the price request, listing, date, currency or trading session.
+    if proposed and re.search(r"\b(?:close|closed|closing|price|quote|trading)\b", text):
+        return True
     return bool(_PRICE.search(text) or re.search(r"\b[A-Z]{2,5}(?:[.-][A-Z])?(?:['’]s)?\s+(?:price|quote)\b", question)
                 or re.search(r"\b(?:quote|price) (?:of|for) [A-Z]{2,5}\b", question))
+
+
+def simple_quote(question: str) -> bool:
+    """Before we know the issuer, only fast-fail an unambiguous single-name lookup."""
+    return quote_request(question) and len(set(_words(question).split()) - _FILLER) == 1
+
+
+def _listing_subject(question: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
+    # "a share" must not be read as an explicit request for ticker A.
+    flags = 0 if company.ticker.lower() in _FILLER or len(company.ticker) == 1 else re.I
+    without_ticker, explicit = re.subn(listing_pattern(company.ticker), " ", question, count=1, flags=flags)
+    return _subject(_words(without_ticker), _FILLER), bool(explicit)
+
+
+def direct_quote(question: str, companies: list[ResearchIdeaCompany]) -> bool:
+    if len(companies) != 1 or not quote_request(question):
+        return False
+    company = companies[0]
+    subject, explicit = _listing_subject(question, company)
+    return (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject)
 
 
 async def _explicit_listing(question: str, company: ResearchIdeaCompany, history: IssuerNames) -> bool:
     # A historical date, intraday qualifier, second company or other extra
     # term must not silently turn into a last-close lookup.
-    filler = set("""
-        what how much where did is was the are were a one of for in per at me show tell please
-        close closed closing stock share shares price trading trade last latest most recent
-        available quote market today current us usd dollars previous does cost
-    """.split())
-    # "a share" must not be read as an explicit request for ticker A.
-    flags = 0 if company.ticker.lower() in filler or len(company.ticker) == 1 else re.I
-    without_ticker, explicit = re.subn(listing_pattern(company.ticker), " ", question, count=1, flags=flags)
-    subject = _subject(_words(without_ticker), filler)
+    subject, explicit = _listing_subject(question, company)
     if (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject):
-        return bool(explicit)
+        return explicit
     if not await history.matches(company.ticker, company.cik, company.name, subject):
         raise FigureUnavailable(_UNSUPPORTED)
-    return bool(explicit)
+    return explicit
 
 
-async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *, history: IssuerNames | None = None) -> ResearchIdea:
+async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
+                     history: IssuerNames | None = None, proposed: bool = False) -> ResearchIdea:
     if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
         raise FigureUnavailable("We couldn’t look up share prices. Market data isn’t available here.")
     text = _words(question)
-    if len(companies) != 1 or not quote_request(question):
+    if len(companies) != 1 or not quote_request(question, proposed=proposed):
         raise FigureUnavailable(_UNSUPPORTED)
     company = companies[0]
     explicit = await _explicit_listing(question, company, history or IssuerNames())
