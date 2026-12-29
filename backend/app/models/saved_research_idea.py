@@ -5,6 +5,7 @@ from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base, TZDateTime, UUIDType
+from app.services.issuer_identity import saved_idea_cik
 
 
 class SavedResearchIdea(Base):
@@ -26,6 +27,15 @@ class SavedResearchIdea(Base):
         lazy="selectin", cascade="all, delete-orphan", order_by="IdeaTrack.ticker"
     )
 
+    @property
+    def verified_tracks(self) -> list["IdeaTrack"]:
+        # Older tracks could have been created after the ticker changed hands.
+        return [track for track in self.tracks if track.verified_cik(self.idea)]
+
+    @property
+    def unverified_tickers(self) -> list[str] | None:
+        return [track.ticker for track in self.tracks if not track.verified_cik(self.idea)] or None
+
 
 class IdeaTrack(Base):
     """One filing comparison per selected company, scoped to this idea alone."""
@@ -43,3 +53,9 @@ class IdeaTrack(Base):
     notified: Mapped[dict] = mapped_column(JSON)
     checked_at: Mapped[datetime] = mapped_column(TZDateTime())
     failed_at: Mapped[datetime | None] = mapped_column(TZDateTime())
+
+    def verified_cik(self, idea: dict) -> str | None:
+        try:
+            return saved_idea_cik(idea, self.ticker, self.cik)
+        except ValueError:
+            return None

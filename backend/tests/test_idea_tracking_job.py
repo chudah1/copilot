@@ -48,7 +48,7 @@ def job(monkeypatch, job_session_factory):
 async def test_follow_check_review_with_real_filing_extraction(
     client, auth_headers, job_session_factory, monkeypatch,
 ):
-    data = {ticker: annual_only() for ticker in ("SHIP", "SHOP")}
+    data = {c["ticker"]: {**annual_only(), "entityName": c["name"]} for c in IDEA["companies"]}
     fetch = AsyncMock(side_effect=lambda ticker: ("1", data[ticker]))
     send = AsyncMock(return_value=True)
     monkeypatch.setattr(research_ideas, "get_company_facts", fetch)
@@ -111,11 +111,61 @@ async def test_shared_reports_but_private_grouped_alerts(db, test_user, job):
     assert str(private.id) not in html and "company=SHIP" in html
     assert "A &amp; &lt;script&gt;" in html and "<script>" not in html
     assert "SHIP" in html and "SHOP" in html and "12.00% → 14.00%" in html
-    assert "Revised" in html and 'href="https://www.sec.gov/Archives/new"' in html
+    assert "Revised" in html and f'href="{figure()["sources"][0]["url"]}"' in html
     other_html = messages[other.email][1]
     assert str(private.id) in other_html and str(first.id) not in other_html and "company=SHIP" not in other_html
     await follows.refresh_follows()
     assert send.await_count == 2
+
+
+async def test_idea_email_does_not_include_a_previous_owner_of_the_same_ticker(db, test_user, job):
+    _, _, send = job
+    test_user.preferences = {"following_alerts": True}
+    old = follow(test_user, "SHIP", current=figure(14))
+    for item in [*old.questions, *old.reviewed, *old.latest]:
+        source = item["sources"][0]
+        source["url"] = source["url"].replace("/data/1/", "/data/2/")
+    db.add_all([old, saved(test_user, "SHIP")])
+    await db.commit()
+    await follows.refresh_follows()
+    await db.refresh(old)
+    assert old.notified is None and old.latest[0]["value"] == 14
+    send.assert_awaited_once()
+    message = send.await_args.args[3]
+    assert "Shipping costs" in message and "company=SHIP" not in message and "/data/2/" not in message
+
+
+async def test_legacy_track_conflicting_with_original_filing_is_quarantined(db, test_user, job, client, auth_headers):
+    _, _, send = job
+    test_user.preferences = {"following_alerts": True}
+    original = saved(test_user, "SHIP", title="Previous owner")
+    original.idea.update(mode="filing", checked_on="2025-05-15", sources=[
+        {"title": "SHIP · Filed 15 May 2025", "url": "https://www.sec.gov/Archives/edgar/data/2/000000000225000001/report.htm"},
+        {"title": "SHOP · Filed 15 May 2025", "url": "https://www.sec.gov/Archives/edgar/data/1/000000000125000001/report.htm"},
+    ])
+    track = original.tracks[0]
+    track.latest = figure(13)
+    db.add_all([original, follow(test_user, "SHIP", current=figure(14))])
+    await db.commit()
+    path = f"{URL}/{original.id}"
+    # Recheck at delivery even if the refresh is racing with another worker.
+    await follows._deliver_updates(test_user.id, {"SHIP": "1"})
+    assert "company=SHIP" in send.await_args.args[3] and "Previous owner" not in send.await_args.args[3]
+    await follows.refresh_follows()
+    await db.refresh(track)
+    assert track.failed_at and track.latest == figure(13) and track.notified == figure()
+    send.assert_awaited_once()
+    detail = (await client.get(path, headers=auth_headers)).json()
+    assert detail["tracks"] == [] and detail["unverified_tickers"] == ["SHIP"]
+    assert (await client.get(URL, headers=auth_headers)).json()[0] == detail
+    item = {"ticker": "SHIP", "checked_at": track.checked_at.isoformat()}
+    assert (await client.post(path + "/review", headers=auth_headers, json={"items": [item]})).status_code == 409
+    for key in ("operating_margin", "revenue"):
+        body = {"selections": [{"ticker": "SHIP", "key": key, "period": "ttm"}]}
+        assert (await client.put(path + "/follow", headers=auth_headers, json=body)).status_code == 422
+    stopped = await client.delete(path + "/follow", headers=auth_headers)
+    assert stopped.status_code == 200 and "unverified_tickers" not in stopped.json()
+    assert await db.scalar(select(IdeaTrack)) is None
 
 
 async def test_value_change_retries_without_marking_reviewed_or_alerting_on_dates(db, test_user, job):

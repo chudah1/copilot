@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.database import async_session
-from app.models.research_follow import ResearchFollow
+from app.models.research_follow import ResearchFollow, figures_cik
 from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.models.user import User
 from app.services.user_preferences import get_user_prefs
@@ -16,22 +16,9 @@ from app.schemas.research import CompanyResearchResponse, FollowRequest
 from app.services.case_research import research_metadata
 from app.services.company_research import build_company_research
 from app.services.edgar import get_company_facts
+from app.services.issuer_identity import company_cik
 
 logger = logging.getLogger(__name__)
-
-
-def company_cik(company) -> str | None:
-    """Check the ticker mapping against the issuer in the SEC response when present."""
-    if not company:
-        return None
-    cik, facts = company
-    digits = str(cik)
-    if not (1 <= len(digits) <= 10 and digits.isascii() and digits.isdecimal()):
-        return None
-    issuer = digits.lstrip("0")
-    if not issuer or str(facts.get("cik", cik)).lstrip("0") != issuer:
-        return None
-    return issuer
 
 
 def idea_changed(track: IdeaTrack, *, alerts=False) -> bool:
@@ -66,6 +53,9 @@ def latest_figures(ticker, company, period, reports):
 
 
 def compare_questions(ticker, company, questions, reports):
+    issuer = company_cik(company)
+    if not issuer or figures_cik(questions) != issuer:
+        return [None] * len(questions)
     latest = []
     for question in questions:
         figure = latest_figures(ticker, company, question["period"], reports).get(question["key"])
@@ -82,9 +72,9 @@ def _filing_order(figure):
     return figure["period_end"], max(s["filed_at"] for s in figure["sources"])
 
 
-def _check_idea(track: IdeaTrack, company, issuer: str, reports, now: datetime):
+def _check_idea(track: IdeaTrack, idea: dict, company, issuer: str, reports, now: datetime):
     latest = None
-    if issuer == track.cik.lstrip("0"):
+    if issuer == track.verified_cik(idea):
         [latest] = compare_questions(track.ticker, company, [track.reviewed], reports)
     # A stale feed can also undo an *unreviewed* period or a later amendment.
     if not latest or _filing_order(latest) < _filing_order(track.latest or track.reviewed):
@@ -102,6 +92,9 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
         raise HTTPException(503, "We couldn't load the filings. Try again shortly.") from None
     if not company:
         raise HTTPException(422, "We don’t have financial filings for this ticker.")
+    issuer = company_cik(company)
+    if not issuer:
+        raise HTTPException(409, "We couldn’t verify which company filed these figures.")
     reports = {}
     if body.research:
         metadata = await research_metadata(body.ticker, body.research, company=company)
@@ -114,6 +107,8 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
         questions = [figures[k] for k in ("revenue_growth", "net_income", "operating_cash_flow", "revenue") if k in figures][:3]
         if not questions:
             raise HTTPException(422, "There are no comparable figures to follow yet.")
+    if figures_cik(questions) != issuer:
+        raise HTTPException(409, "We couldn’t match these questions to the company’s filings.")
     latest = compare_questions(body.ticker, company, questions, reports)
     return ResearchFollow(
         user_id=user_id, ticker=body.ticker, company_name=(company[1].get("entityName") or body.ticker)[:255],
@@ -121,24 +116,27 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
     )
 
 
-async def _deliver_updates(user_id, tickers):
+async def _deliver_updates(user_id, issuers):
     async with async_session() as db:
         user = await db.get(User, user_id, with_for_update=True)
         if not user or not _alerts_enabled(user):
             return True
         # Re-read after refresh: a review, unfollow or second worker may have won.
         rows = await db.scalars(select(ResearchFollow).where(
-            ResearchFollow.user_id == user_id, ResearchFollow.ticker.in_(tickers)
+            ResearchFollow.user_id == user_id, ResearchFollow.ticker.in_(issuers.keys())
         ).order_by(ResearchFollow.ticker).with_for_update())
-        pending = [row for row in rows if changes(row, alerts=True)]
+        # An idea can qualify for an email even if the ordinary follow belongs
+        # to a previous owner of the same ticker (or vice versa).
+        pending = [row for row in rows if row.issuer_cik == issuers[row.ticker] and changes(row, alerts=True)]
         tracks = await db.execute(
-            select(IdeaTrack, SavedResearchIdea.idea["title"].as_string())
+            select(IdeaTrack, SavedResearchIdea.idea)
             .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
-            .where(SavedResearchIdea.user_id == user_id, IdeaTrack.ticker.in_(tickers))
+            .where(SavedResearchIdea.user_id == user_id, IdeaTrack.ticker.in_(issuers.keys()))
             .order_by(IdeaTrack.idea_id, IdeaTrack.ticker)
             .with_for_update(of=IdeaTrack)
         )
-        ideas = [(track, title) for track, title in tracks if idea_changed(track, alerts=True)]
+        ideas = [(track, idea["title"]) for track, idea in tracks
+                 if track.verified_cik(idea) == issuers[track.ticker] and idea_changed(track, alerts=True)]
         if not pending and not ideas:
             return True
         if not await send_following_alert(user, pending, ideas=ideas):
@@ -163,7 +161,7 @@ async def _refresh_ticker(ticker):
             User, User.id == ResearchFollow.user_id
         ).where(ResearchFollow.ticker == ticker).with_for_update(of=ResearchFollow))
         tracks = await db.execute(
-            select(IdeaTrack, User)
+            select(IdeaTrack, User, SavedResearchIdea.idea)
             .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
             .join(User, User.id == SavedResearchIdea.user_id)
             .where(IdeaTrack.ticker == ticker)
@@ -171,16 +169,19 @@ async def _refresh_ticker(ticker):
         )
         now = datetime.now(timezone.utc)
         for row, user in rows:
+            if row.issuer_cik != issuer or figures_cik(row.reviewed) != issuer:
+                # Keep the last good observation and timestamp, never rebind by ticker.
+                continue
             row.latest = compare_questions(ticker, company, row.reviewed, reports)
             row.checked_at = now
             if changes(row, alerts=True) and _alerts_enabled(user):
                 changed_users.add(row.user_id)
-        for track, user in tracks:
-            _check_idea(track, company, issuer, reports, now)
+        for track, user, idea in tracks:
+            _check_idea(track, idea, company, issuer, reports, now)
             if idea_changed(track, alerts=True) and _alerts_enabled(user):
                 changed_users.add(user.id)
         await db.commit()
-    return changed_users
+    return issuer, changed_users
 
 
 async def refresh_follows():
@@ -192,8 +193,9 @@ async def refresh_follows():
     for ticker in tickers:
         started = datetime.now(timezone.utc)
         try:
-            for user_id in await _refresh_ticker(ticker):
-                recipients.setdefault(user_id, []).append(ticker)
+            issuer, changed_users = await _refresh_ticker(ticker)
+            for user_id in changed_users:
+                recipients.setdefault(user_id, {})[ticker] = issuer
         except Exception:
             failures += 1
             logger.exception("Could not refresh followed company %s", ticker)
@@ -207,9 +209,9 @@ async def refresh_follows():
             except Exception:
                 logger.exception("Could not record failed idea check for %s", ticker)
     failed_emails = 0
-    for user_id, symbols in recipients.items():
+    for user_id, issuers in recipients.items():
         try:
-            if not await _deliver_updates(user_id, symbols):
+            if not await _deliver_updates(user_id, issuers):
                 failed_emails += 1
         except Exception:
             failed_emails += 1

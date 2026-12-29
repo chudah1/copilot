@@ -4,13 +4,75 @@ import pytest
 from sqlalchemy import select
 
 from app.models.holding import Holding
+from app.models.research_follow import ResearchFollow
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.services.auth import create_access_token
+from app.services.following_email import render_following
 from app.services.research_follows import refresh_follows
 from tests.test_quarterly_research import payload
 
 URL = "/api/research/following"
+
+
+async def test_follow_stays_with_original_issuer_when_ticker_is_reused(
+    client, auth_headers, db, test_user, job_session_factory,
+):
+    test_user.preferences = {"following_alerts": True}
+    await db.commit()
+    facts = payload()
+    with (patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("1", facts))) as load,
+          patch("app.services.research_follows.async_session", job_session_factory),
+          patch("app.services.research_follows.send_following_alert", AsyncMock(return_value=True)) as send):
+        original = (await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})).json()
+        # Identical name, ticker, figures and dates. Only the SEC issuer has changed.
+        load.return_value = ("2", facts)
+        await refresh_follows()
+        assert (await client.get(URL, headers=auth_headers)).json() == [original]
+        facts["facts"]["us-gaap"]["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]["USD"][3]["val"] += 10
+        await refresh_follows()
+        send.assert_not_awaited()
+        assert (await client.get(URL, headers=auth_headers)).json() == [original]
+
+        load.return_value = ("0000000001", {**facts, "cik": 1})
+        await refresh_follows()
+        send.assert_awaited_once()
+        assert (await client.get(URL, headers=auth_headers)).json()[0]["latest"] != original["latest"]
+
+
+async def test_follow_rejects_inconsistent_facts(client, auth_headers):
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("1", {**payload(), "cik": 2}))):
+        assert (await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})).status_code == 409
+    assert (await client.get(URL, headers=auth_headers)).json() == []
+
+
+async def test_legacy_follow_never_presents_or_reviews_a_different_issuer(client, auth_headers, db, test_user):
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("1", payload()))):
+        original = (await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})).json()
+    row = await db.get(ResearchFollow, (test_user.id, "TEST"))
+    first = row.latest[0]
+    other_source = {**first["sources"][0], "url": first["sources"][0]["url"].replace("/data/1/", "/data/2/")}
+    row.latest = [{**first, "value": 789, "sources": [*first["sources"], other_source]}, *row.latest[1:]]
+    await db.commit()
+    assert not any((await client.get(URL, headers=auth_headers)).json()[0]["latest"])
+    updated, _, digest = render_following([row])
+    assert updated == [] and "789" not in digest and "/data/2/" not in digest
+    result = await client.post(URL + "/TEST/review", headers=auth_headers, json={"checked_at": original["checked_at"]})
+    assert result.status_code == 409
+    await db.refresh(row)
+    assert row.reviewed == original["reviewed"]
+
+
+async def test_question_edit_cannot_repin_an_existing_ticker(client, auth_headers):
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("1", payload()))):
+        original = (await client.post(URL, headers=auth_headers, json={"ticker": "TEST"})).json()
+    q = original["questions"][0]
+    q2 = {**q, "sources": [{**s, "url": s["url"].replace("/data/1/", "/data/2/")} for s in q["sources"]]}
+    body = {"ticker": "TEST", "research": {"ticker": "TEST", "questions": [q2]}}
+    with patch("app.services.research_follows.get_company_facts", AsyncMock(return_value=("2", payload()))):
+        assert (await client.post(URL, headers=auth_headers, json=body)).status_code == 409
+        assert (await client.put(URL + "/TEST", headers=auth_headers, json=body)).status_code == 409
+    assert (await client.get(URL, headers=auth_headers)).json() == [original]
 
 
 async def test_no_position_or_thesis_required(client, auth_headers, db, job_session_factory):

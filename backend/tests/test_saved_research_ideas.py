@@ -7,7 +7,9 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select, text
 
 from app.models import Holding, MonitoringEvent, ResearchFollow, Thesis, User, UserNotification
+from app.schemas.research_idea import ResearchIdea
 from app.services.auth import create_access_token
+from app.services.research_receipt import with_receipt
 
 URL = "/api/research/ideas"
 IDEA = {
@@ -48,7 +50,9 @@ async def test_save_preserves_first_snapshot_without_following_or_monitoring(cli
     duplicate = await client.post(URL, headers=auth_headers, json={"idea": changed})
     assert duplicate.json() == saved
     new = {**IDEA, "mode": "generated", "question": "  What if shipping costs fall?  "}
-    second = (await client.post(URL, headers=auth_headers, json={"idea": new})).json()
+    new["companies"] = [{**company, "cik": str(i)} for i, company in enumerate(IDEA["companies"], 1)]
+    signed = with_receipt(ResearchIdea.model_validate(new)).model_dump(exclude_none=True)
+    second = (await client.post(URL, headers=auth_headers, json={"idea": signed})).json()
     assert second["idea"]["question"] == new["question"].strip()
     listing = await client.get(URL, headers=auth_headers)
     assert listing.json() == [second, saved]
@@ -85,7 +89,7 @@ async def test_save_validates_entire_snapshot(client, auth_headers):
     first, second = IDEA["companies"]
     for invalid in (
         {"question": "  abc  "}, {"question": "x" * 501}, {"title": " "}, {"mode": "live"},
-        {"companies": []}, {"companies": [first, first]},
+        {"companies": []}, {"companies": [first, first]}, {"mode": "generated"},
         {"companies": [first, {**second, "ticker": "../BAD"}]},
         {"companies": [first, {**second, "check": "x" * 351}]},
         {"user_id": str(uuid4())},

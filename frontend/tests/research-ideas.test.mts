@@ -37,6 +37,7 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
   assert.equal(takeIdeaSave(id), false);
   const single: ResearchIdea = { ...idea, mode: "generated", companies: idea.companies.slice(0, 1) };
   const singleId = rememberIdea(single);
+  assert.equal(findIdeaDraft(single.question), null, "don't reuse an unsigned outline for a fresh question");
   assert.ok(requestIdeaSave(singleId));
   assert.deepEqual(ideaSavePreview(draftPath(singleId) + "&save=1&configure=1"), { ...single, configure: true });
   const now = Date.now();
@@ -49,6 +50,19 @@ test("private drafts survive a round trip, but a link alone cannot authorise sav
 test("a single company opens its report, not an empty comparison", () => {
   assert.equal(comparisonPath(idea.companies.slice(0, 1)), "/research/CEG");
   assert.equal(comparisonPath(idea.companies.slice(0, 2)), "/research/CEG?compare=ETN&measure=revenue_growth#compare");
+});
+
+test("a repeated question cannot apply new selections to the old owner of a ticker", t => {
+  t.after(clearIdeaDrafts);
+  const answer = { ...idea, mode: "generated" as const, receipt: "signed",
+    companies: [{ ...idea.companies[0], cik: "123" }] };
+  const reassigned = { ...answer, companies: [{ ...answer.companies[0], cik: "456" }] };
+  assert.deepEqual(readIdea(rememberIdea(answer)), answer);
+  assert.ok(findIdeaDraft(answer.question));
+  assert.ok(differentSnapshot(answer, reassigned));
+  assert.ok(!differentSnapshot(answer, structuredClone(answer)));
+  const invalid = { ...answer, companies: [{ ...answer.companies[0], cik: "0" }] };
+  assert.equal(readIdea(rememberIdea(invalid)), null);
 });
 
 const news = {
@@ -149,6 +163,9 @@ test("idea updates come first, including unread changes from before a filing out
   const saved = (id: string, tracks: IdeaTrack[]) => ({ id, tracks, idea, created_at: checked_at });
   const rows = [saved("saved", []), saved("quiet", [same]), saved("gap", [gap]), saved("alert", [changed])];
   const feed = ideaFeed(rows);
+  const [paused] = ideaFeed([{ ...saved("paused", []), unverified_tickers: ["CEG"] }]);
+  assert.equal(paused.gap, true);
+  assert.deepEqual(paused.changes, []);
   assert.deepEqual(feed.map(({ row, changes, gap }) => [row.id, changes.length, gap]), [
     ["alert", 1, true], ["gap", 0, true], ["quiet", 0, false], ["saved", 0, false],
   ]);

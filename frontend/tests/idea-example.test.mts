@@ -52,6 +52,7 @@ test("requires the right issuer, period and evidence available by the report dat
     { status: "unsupported" as const }, { history: undefined },
   ]) assert.equal(exampleChange(company, { ...report, ...changes }), null);
   assert.equal(exampleChange({ ...company, filing_url: other }, report), null);
+  assert.equal(exampleChange({ ...company, filing_url: undefined, cik: "2" }, report), null);
   for (const changes of [
     { url: other }, { url: url.replace("sec.gov", "sec.gov.example.com") }, { url: url + "/../" },
     { period_end: before.period_end }, { filed_at: "2025-12-01" }, { filed_at: "2026-08-20" },

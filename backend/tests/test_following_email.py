@@ -39,7 +39,8 @@ def figure(value=12, end="2025-12-31"):
         "key": "operating_margin", "label": "Operating margin", "unit": "percent",
         "period": "ttm", "value": value, "period_end": end, "as_of": "2026-04-30",
         "question": "Is margin <10% or >15%?",
-        "sources": [{"url": "https://www.sec.gov/Archives/new", "filed_at": "2026-04-30", "period_end": end}],
+        "sources": [{"url": "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/report.htm",
+                     "filed_at": "2026-04-30", "period_end": end}],
     }
 
 

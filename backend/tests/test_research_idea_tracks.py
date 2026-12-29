@@ -10,7 +10,10 @@ from sqlalchemy import create_engine, inspect, select, text
 
 from app.limiter import limiter
 from app.models import Holding, IdeaTrack, MonitoringEvent, ResearchFollow, Thesis, User, UserNotification
+from app.models.saved_research_idea import SavedResearchIdea
+from app.schemas.research_idea import ResearchIdea
 from app.services.auth import create_access_token
+from app.services.research_receipt import with_receipt
 from tests.test_quarterly_research import payload
 from tests.test_saved_research_ideas import IDEA, URL
 
@@ -21,7 +24,10 @@ SHOP = {"ticker": "SHOP", "key": "operating_margin", "period": "annual"}
 @pytest.fixture
 def filings(monkeypatch):
     monkeypatch.setattr(limiter, "enabled", False)
-    fetch = AsyncMock(side_effect=lambda ticker: ("1" if ticker == "SHIP" else "2", payload()))
+    names = {c["ticker"]: c["name"] for c in IDEA["companies"]}
+    fetch = AsyncMock(side_effect=lambda ticker: (
+        "1" if ticker == "SHIP" else "2", {**payload(), "entityName": names[ticker]},
+    ))
     monkeypatch.setattr("app.routes.research_ideas.get_company_facts", fetch)
     return fetch
 
@@ -88,6 +94,7 @@ async def test_distinct_company_subset_and_server_verified_figures_only(client, 
     saved = (await client.put(follow, headers=auth_headers, json={"selections": [SHIP]})).json()
     change = {"selections": [{**SHIP, "period": "annual"}, SHOP]}
     nonfinite = payload()
+    nonfinite["entityName"] = "Store Co"
     for row in nonfinite["facts"]["us-gaap"]["OperatingIncomeLoss"]["units"]["USD"]:
         row["val"] = float("inf")
     for bad, code in (
@@ -108,6 +115,60 @@ async def test_do_not_follow_a_reassigned_ticker_in_a_saved_guide(client, auth_h
     follow = f"{URL}/{saved['id']}/follow"
     result = await client.put(follow, headers=auth_headers, json={"selections": [SHIP]})
     assert result.status_code == 422
+
+
+@pytest.mark.parametrize("mode", ["generated", "web", "market", "filing"])
+async def test_first_follow_and_refollow_use_the_original_company(client, auth_headers, filings, mode):
+    company = {**IDEA["companies"][0], "cik": "3"}
+    answer = {**IDEA, "mode": mode, "companies": [company]}
+    if mode != "generated":
+        url = {
+            "web": "https://news.example.com/earnings",
+            "market": "https://www.alphavantage.co/documentation/#dailyadj",
+            "filing": "https://www.sec.gov/Archives/edgar/data/3/000000000325000001/ship.htm",
+        }[mode]
+        answer.update(checked_on="2025-04-10", sources=[{"title": "SHIP · Filed", "url": url}])
+    signed = with_receipt(ResearchIdea.model_validate(answer)).model_dump(exclude_none=True)
+    result = await client.post(URL, headers=auth_headers, json={"idea": signed})
+    assert result.status_code == 200, result.text
+    follow = f"{URL}/{result.json()['id']}/follow"
+    request = {"selections": [SHIP]}
+    assert (await client.put(follow, headers=auth_headers, json=request)).status_code == 422
+    filings.side_effect = [("0003", {**payload(), "entityName": "Renamed Inc."})]
+    assert (await client.put(follow, headers=auth_headers, json=request)).status_code == 200
+    assert (await client.delete(follow, headers=auth_headers)).status_code == 200
+    filings.side_effect = [("1", {**payload(), "entityName": company["name"]})]
+    assert (await client.put(follow, headers=auth_headers, json=request)).status_code == 422
+
+
+async def test_legacy_filing_answer_is_pinned_by_each_tickers_own_sources(client, auth_headers, filings):
+    idea = ResearchIdea.model_validate({
+        **IDEA, "mode": "filing", "checked_on": "2025-04-10",
+        "sources": [
+            {"title": f"{ticker} · Filed 10 Apr 2025",
+             "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/000000000325000001/report.htm"}
+            for ticker, cik in [("SHOP", "2"), ("SHIP", "3")]
+        ],
+    })
+    signed = with_receipt(idea).model_dump(exclude_none=True)
+    saved = (await client.post(URL, headers=auth_headers, json={"idea": signed})).json()
+    follow = f"{URL}/{saved['id']}/follow"
+    assert (await client.put(follow, headers=auth_headers, json={"selections": [SHOP, SHIP]})).status_code == 422
+    assert (await client.get(f"{URL}/{saved['id']}", headers=auth_headers)).json()["tracks"] == []
+    assert (await client.put(follow, headers=auth_headers, json={"selections": [SHOP]})).status_code == 200
+
+
+async def test_unpinned_legacy_answer_needs_a_matching_issuer_name(client, auth_headers, filings, db, test_user):
+    saved = SavedResearchIdea(user_id=test_user.id, question_key="legacy", idea={**IDEA, "mode": "generated"})
+    db.add(saved)
+    await db.commit()
+    detail = f"{URL}/{saved.id}"
+    assert (await client.get(detail, headers=auth_headers)).json()["idea"] == saved.idea
+    follow = detail + "/follow"
+    for name, status in [("Replacement Inc.", 422), (None, 422), ("SHIPPING COMPANY", 200)]:
+        filings.side_effect = [("1", {**payload(), "entityName": name})]
+        result = await client.put(follow, headers=auth_headers, json={"selections": [SHIP]})
+        assert result.status_code == status, result.text
 
 
 async def test_only_changed_selections_reset_their_own_baseline(client, auth_headers, detail, filings, db):
@@ -167,7 +228,7 @@ async def test_in_flight_reconfiguration_cannot_restore_an_unfollow(client, auth
 
     async def unfollow_during_fetch(ticker):
         assert (await client.delete(follow, headers=auth_headers)).status_code == 200
-        return "2", payload()
+        return "2", {**payload(), "entityName": "Store Co"}
 
     filings.side_effect = unfollow_during_fetch
     result = await client.put(follow, headers=auth_headers, json={"selections": [SHIP, SHOP]})

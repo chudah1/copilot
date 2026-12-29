@@ -7,8 +7,8 @@ import re
 
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany
 from app.services.company_research import REVENUE_TAGS, _facts, build_company_research
-from app.services.edgar import get_company_facts
-from app.services.research_follows import company_cik
+from app.services.edgar import IssuerNames, current_issuer_name, get_company_facts, listing_pattern
+from app.services.issuer_identity import company_cik
 
 
 class FigureUnavailable(Exception):
@@ -87,7 +87,20 @@ def figure_request(question: str) -> FigureRequest | None:
     return FigureRequest(key, period, int(year[1]) if year else None)
 
 
-def _check_scope(text: str, companies: list[ResearchIdeaCompany], request: FigureRequest):
+def _listing_token(ticker: str) -> str:
+    return ticker.lower().replace("-", "_").replace(".", "_")
+
+
+async def _check_scope(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest, history: IssuerNames):
+    # Preserve punctuation that would otherwise turn a class into a word
+    # ("A"), or turn part of a company name into a comparison separator.
+    for company in companies:
+        if "-" in company.ticker or "." in company.ticker:
+            question = re.sub(listing_pattern(company.ticker), _listing_token(company.ticker), question, flags=re.I)
+    if len(companies) > 1:
+        question = re.sub(r",(?!\s*(?:Inc|Corp|Ltd|Co|plc)\b)", " vs ", question, flags=re.I)
+        question = question.replace("&", " _and_ ")
+    text = _words(question)
     if not companies or (len(companies) == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
         raise FigureUnavailable("We couldn’t match both companies. Try using their US tickers.")
     if request.period != "annual" and (request.year or re.search(r"\b(?:annual|yearly|fiscal year|last year)\b", text)):
@@ -98,15 +111,58 @@ def _check_scope(text: str, companies: list[ResearchIdeaCompany], request: Figur
         remaining = re.sub(r"\b(?:percent|percentage)\b", " ", remaining)
     if request.period == "quarterly":
         remaining = re.sub(r"\bquarter(?:ly)?\b", " ", remaining, count=1)
-    words = set(remaining.split()) - _SUFFIXES
-    for company in companies:
-        name = set(_words(company.name).split()) - _SUFFIXES
-        ticker = set(_words(company.ticker).split())
-        if not (words - _FILLER - _GENERIC).intersection(name) and not ticker <= words - _FILLER:
-            raise FigureUnavailable("We couldn’t match the company in your question. Try using its US ticker.")
-        words.difference_update(name, ticker)
-    if not words <= _FILLER:
-        raise FigureUnavailable("We couldn’t isolate that figure. Ask for one company-wide measure, such as annual revenue.")
+    parts = re.split(r"\b(?:vs|versus|against|and|with)\b", remaining) if len(companies) > 1 else [remaining]
+    subjects = [subject for part in parts if (subject := _subject(part.replace("_and_", "and"), _FILLER))]
+    if len(subjects) != len(companies):
+        raise FigureUnavailable("We couldn’t match each company. Try using their US tickers.")
+
+    # Resolve unambiguous current names and listings first, regardless of model
+    # order. Reserve SEC history lookups for the remaining complete names.
+    unmatched = list(companies)
+    historical = []
+    for subject in subjects:
+        matches = [c for c in unmatched if _current_name(subject, c)]
+        if len(matches) > 1:
+            raise FigureUnavailable("We couldn’t tell which company you meant. Try using its US ticker.")
+        if matches:
+            unmatched.remove(matches[0])
+        else:
+            historical.append(subject)
+    for subject in historical:
+        verified = await asyncio.gather(*(history.matches(c.ticker, c.cik, c.name, subject) for c in unmatched))
+        if sum(verified) != 1:
+            raise FigureUnavailable("We couldn’t match that figure to a company. Try its full name or US ticker.")
+        company = unmatched.pop(verified.index(True))
+        # A former corporate name may still refer to a product or division.
+        if not (re.search(r"\b(?:inc|incorporated|corp|corporation|limited|ltd|plc)$", subject)
+                or re.search(r"\b(?:company wide|consolidated)\b", text)):
+            raise FigureUnavailable(
+                f"We couldn’t tell if you meant the whole company. For {company.name}, ask using {company.ticker}."
+            )
+
+
+def _subject(part: str, filler: set[str]) -> str:
+    # Preserve words inside names like Bank of America or Procter and Gamble.
+    words = part.split()
+    while words and words[0] in filler:
+        words.pop(0)
+    while words and words[-1] in filler:
+        words.pop()
+    if words and words[-1] in {"de", "nv"}:
+        # Jurisdictions in the SEC's legal names can mean geography or an
+        # exchange in a user's question. Do not strip them and give a US total.
+        raise FigureUnavailable("We couldn’t verify the market you meant. Try the company’s US ticker.")
+    return " ".join(words)
+
+
+def _current_name(subject: str, company: ResearchIdeaCompany) -> bool:
+    ticker = _listing_token(company.ticker)
+    if subject == ticker:
+        return True
+    name = subject.removesuffix(" " + ticker).removeprefix(ticker + " ")
+    if not set(name.split()) - _SUFFIXES - _GENERIC:
+        return False
+    return current_issuer_name(company.ticker, company.cik, company.name, name)
 
 
 def _fiscal_end(data: dict, year: int, today: date) -> date:
@@ -146,10 +202,11 @@ def _amount(number: float, unit: str) -> str:
     return f"{sign}${abs(number):,.2f}".rstrip("0").rstrip(".")
 
 
-async def filing_idea(question: str, request: FigureRequest, companies: list[ResearchIdeaCompany]) -> ResearchIdea:
+async def filing_idea(question: str, request: FigureRequest, companies: list[ResearchIdeaCompany], *,
+                      history: IssuerNames | None = None) -> ResearchIdea:
     today = datetime.now(timezone.utc).date()
     text = _words(question)
-    _check_scope(text, companies, request)
+    await _check_scope(question, companies, request, history or IssuerNames())
     year = request.year
     if year is None and request.period == "annual" and re.search(r"\b(?:last|previous) year\b", text):
         year = today.year - 1
@@ -165,7 +222,7 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
     period = {"annual": "fiscal year", "quarterly": "quarter", "ttm": "12 months"}[request.period]
     for company, record in zip(companies, records, strict=True):
         cik = company_cik(record)
-        if not cik:
+        if not cik or (company.cik and cik != company.cik):
             raise FigureUnavailable()
         fiscal_end = None
         facts = record[1]

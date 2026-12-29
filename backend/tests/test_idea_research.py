@@ -12,7 +12,7 @@ from app import main
 from app.config import settings
 from app.limiter import limiter
 from app.main import app
-from app.services import edgar, idea_figures, idea_research
+from app.services import edgar, idea_figures, idea_quotes, idea_research
 
 
 _URL = "/api/research/ideas/explore"
@@ -165,6 +165,8 @@ async def test_custom_question_uses_fast_structured_output_and_one_sec_directory
     idea = response.json()
     assert idea["mode"] == "generated" and idea["question"] == _QUESTION
     assert [row["name"] for row in idea["companies"]] == ["NETFLIX INC", "Walt Disney Co"]
+    assert [row["cik"] for row in idea["companies"]] == ["1", "2"]
+    assert idea["receipt"]
     assert all("filing_url" not in row for row in idea["companies"])
     isolated.assert_awaited_once_with(edgar.TICKERS_URL)
     create.assert_awaited_once()
@@ -172,6 +174,7 @@ async def test_custom_question_uses_fast_structured_output_and_one_sec_directory
     assert args["model"] == settings.openai_fast_model
     assert args["response_format"]["json_schema"]["strict"]
     assert "filing_url" not in json.dumps(args["response_format"])
+    assert "cik" not in json.dumps(args["response_format"])
     assert args["max_completion_tokens"] <= 2000
     assert json.loads(args["messages"][1]["content"]) == {"question": _QUESTION}
     assert sdk.call_args.kwargs["max_retries"] == 0
@@ -200,6 +203,11 @@ async def test_single_company_answer_can_be_saved_and_reopened(client, model, is
     idea = response.json()
     assert idea["question"] == question
     assert [c["name"] for c in idea["companies"]] == ["Apple Inc."]
+    assert idea["companies"][0]["cik"] == "3"
+    for changes in ({"receipt": None}, {"companies": [{**idea["companies"][0], "cik": "2"}]},
+                    {"companies": answer["companies"]}, {"companies": answer["companies"], "receipt": None}):
+        rejected = await client.post("/api/research/ideas", headers=auth_headers, json={"idea": {**idea, **changes}})
+        assert rejected.status_code == 422
     isolated.assert_awaited_once()
     schema = model[1].await_args.kwargs["response_format"]["json_schema"]["schema"]
     assert schema["$defs"]["_Draft"]["properties"]["companies"]["minItems"] == 1
@@ -585,6 +593,7 @@ async def test_public_search_requires_native_citations_and_authentic_snapshot(cl
     result = await client.post(_URL, json={"question": _NEWS})
     assert result.status_code == 200, result.text
     answer = result.json()
+    assert [company["cik"] for company in answer["companies"]] == ["1", "2"]
     assert answer["mode"] == "web" and answer["checked_on"] == datetime.now(timezone.utc).date().isoformat()
     assert answer["explanation"] == "Demand for reliable power rose."
     assert answer["sources"] == [{"title": "Energy outlook", "url": "https://www.iea.org/report"}]
@@ -767,6 +776,126 @@ async def test_figure_routing_does_not_use_search_even_if_model_suggests_it(clie
     assert response.status_code == 200, response.text
     answer = response.json()
     assert answer["mode"] == "filing" and "$12 million" in answer["explanation"] and answer["receipt"]
+    assert answer["companies"][0]["cik"] == "1"
     assert answer["sources"][0]["url"].startswith("https://www.sec.gov/Archives/")
     lookup.assert_awaited_once_with("NFLX")
     web[0].assert_not_awaited()
+
+
+@pytest.fixture
+def renamed_company(model, draft, monkeypatch):
+    from tests.test_company_research import facts_payload
+
+    draft["companies"] = draft["companies"][:1]
+    profile = {
+        "name": "Netflix Inc", "cik": "0000000001", "tickers": ["NFLX"], "exchanges": ["Nasdaq"],
+        "formerNames": [{"name": "Old Studio Inc."}],
+    }
+    submissions = AsyncMock(return_value=profile)
+    monkeypatch.setattr(edgar, "_get_submissions", submissions)
+    facts = AsyncMock(return_value=("1", {**facts_payload(), "cik": 1}))
+    monkeypatch.setattr(idea_figures, "get_company_facts", facts)
+    monkeypatch.setattr(settings, "research_quotes_enabled", True)
+    monkeypatch.setattr(settings, "alpha_vantage_api_key", "test")
+    price = AsyncMock(side_effect=lambda _, cutoff: {
+        "price": 35, "date": cutoff - timedelta(days=max(0, cutoff.weekday() - 4)),
+    })
+    monkeypatch.setattr(idea_quotes, "fetch_research_quote", price)
+    model[2].content = json.dumps({"idea": draft})
+    return submissions, facts, price
+
+
+@pytest.mark.parametrize("model_name", ["Old Studio", "Netflix"])
+@pytest.mark.parametrize(("question", "mode"), [
+    ("What was Old Studio Inc.'s revenue in 2024?", "filing"),
+    ("How much was Old Studio's company-wide revenue in 2024?", "filing"),
+    ("What is Old Studio’s share price?", "market"),
+])
+async def test_verified_prior_name_works_across_answer_types(
+    client, model, draft, renamed_company, question, mode, model_name,
+):
+    draft["companies"][0]["name"] = model_name
+    model[2].content = json.dumps({"idea": draft})
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["mode"] == mode and answer["receipt"]
+    assert [(c["name"], c["ticker"], c["cik"]) for c in answer["companies"]] == [("NETFLIX INC", "NFLX", "1")]
+    assert ("$135" if mode == "filing" else "$35") in answer["explanation"]
+    model[1].assert_awaited_once()
+    assert renamed_company[0].await_count <= 2  # History + quote profile share the SEC submissions cache.
+
+
+async def test_possible_brand_is_not_silently_replaced_with_parent_totals(client, renamed_company):
+    response = await client.post(_URL, json={"question": "What was Old Studio's revenue in 2024?"})
+    assert response.status_code == 422 and "NFLX" in response.json()["detail"]
+    renamed_company[1].assert_not_awaited()
+
+
+async def test_shared_legal_suffix_is_not_a_name_match(client, model, draft, renamed_company, isolated):
+    isolated.return_value["0"]["title"] = "Modern Limited/NV"
+    renamed_company[0].return_value.update(name="Modern Limited/NV", formerNames=[{"name": "Old Studio Limited/NV"}])
+    draft["companies"][0]["name"] = "Modern"
+    model[2].content = json.dumps({"idea": draft})
+    response = await client.post(_URL, json={"question": "What was Old Studio Limited’s 2024 revenue?"})
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["cik"] == "1"
+
+
+async def test_comparison_retains_both_verified_identities(client, model, draft, renamed_company):
+    draft["companies"].append({**draft["companies"][0], "ticker": "AAPL", "name": "Apple"})
+    model[2].content = json.dumps({"idea": draft})
+    facts = renamed_company[1]
+    facts.side_effect = [facts.return_value, ("3", {**facts.return_value[1], "cik": 3})]
+    response = await client.post(_URL, json={"question": "Compare Apple and Old Studio Inc. revenue in 2024"})
+    assert response.status_code == 200, response.text
+    assert [row["cik"] for row in response.json()["companies"]] == ["1", "3"]
+
+
+async def test_one_shared_word_cannot_select_an_unrelated_company(client, model, draft, renamed_company, isolated):
+    isolated.return_value["0"]["title"] = "Northern Acorn Inc"
+    isolated.return_value["4"] = {"ticker": "TREE", "title": "Northern Trees Corp", "cik_str": 123}
+    draft["companies"][0]["name"] = "Northern Acorn Inc"
+    model[2].content = json.dumps({"idea": draft})
+    response = await client.post(_URL, json={"question": "What was Northern's revenue in 2024?"})
+    assert response.status_code == 422
+    renamed_company[1].assert_not_awaited()
+
+
+@pytest.mark.parametrize("question", ["What was Disney's 2024 revenue?", "What is Disney's closing price?"])
+async def test_short_names_need_a_unique_owner_not_a_handwritten_alias(
+    client, model, draft, renamed_company, question,
+):
+    submissions, facts, _ = renamed_company
+    submissions.return_value.update(name="Walt Disney Co", tickers=["DIS"], cik="2")
+    facts.return_value = ("2", {**facts.return_value[1], "cik": 2})
+    draft["companies"][0].update(name="Walt Disney Co", ticker="DIS")
+    model[2].content = json.dumps({"idea": draft})
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["cik"] == "2"
+    assert submissions.await_count == int("price" in question)
+
+
+@pytest.mark.parametrize("question", [
+    "What was Old Studio Inc's UK revenue in 2024?", "Old Studio's adjusted net income",
+    "Old Studio's share price yesterday", "What is Old Studio’s share price in euros?",
+    "What was Old Studio Inc's revenue and profit in 2024?", "What was Studio's annual revenue?",
+])
+async def test_former_name_cannot_absorb_extra_qualifiers(client, renamed_company, question):
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 422
+    for provider in renamed_company[1:]:
+        provider.assert_not_awaited()
+
+
+async def test_reassigned_ticker_after_outline_cannot_supply_facts_or_price(client, renamed_company, monkeypatch):
+    _, facts, price = renamed_company
+    facts.return_value = ("2", {**facts.return_value[1], "cik": 2})
+    monkeypatch.setattr(idea_quotes, "get_company_profile", AsyncMock(return_value={
+        "cik": "2", "listed_symbols": ["NFLX"], "exchange": "Nasdaq",
+    }))
+    for question in ("What was Netflix’s 2024 revenue?", "What was Netflix's last closing price?"):
+        response = await client.post(_URL, json={"question": question})
+        assert response.status_code == 422, response.text
+    price.assert_not_awaited()

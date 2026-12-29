@@ -19,12 +19,18 @@ EQUITY_TAG = ("StockholdersEquity",)
 _replay_prices = TTLCache(ttl_seconds=_CACHE_TTL_LONG, max_items=48)
 
 
-def single_us_listing(profile: dict | None, symbol: str) -> bool:
+def verified_us_listing(profile: dict | None, symbol: str, cik: str | None) -> bool:
     return bool(
         profile
-        and profile.get("listed_symbols") == [canonical_ticker(symbol)]
+        and (cik is None or profile.get("cik") == cik)
+        and isinstance(profile.get("listed_symbols"), list)
+        and canonical_ticker(symbol) in profile["listed_symbols"]
         and profile.get("exchange") in {"Nasdaq", "NYSE", "NYSE American"}
     )
+
+
+def single_us_listing(profile: dict | None, symbol: str, cik: str | None = None) -> bool:
+    return verified_us_listing(profile, symbol, cik) and len(profile["listed_symbols"]) == 1
 
 
 def _positive(value: Any) -> float | None:

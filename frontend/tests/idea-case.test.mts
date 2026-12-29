@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ideaCaseFinding } from "../src/lib/idea-case.ts";
-import { ideaFigure, trackOptions } from "../src/lib/research-ideas.ts";
+import { ideaFigure, matchesIdeaReport, trackOptions } from "../src/lib/research-ideas.ts";
 import type { ResearchSnapshot } from "../src/lib/research-report.ts";
 
 const company = { ticker: "ONE", name: "One", role: "Supplier", check: "Is demand growing?", connection: "Sells equipment." };
@@ -16,6 +16,33 @@ function report(cik: number, year: number, day = 1): ResearchSnapshot {
 const [reviewed] = trackOptions("ONE", report(1, 2023));
 const [latest] = trackOptions("ONE", report(1, 2024, 2));
 const track = { ticker: "ONE", reviewed, latest, checked_at: "2025-01-02" };
+
+test("a cached report must match the issuer of this answer, even when the ticker is unchanged", () => {
+  const pinned = { ...company, cik: "1" };
+  const original = report(1, 2025);
+  const replacement = report(2, 2025);
+  assert.ok(matchesIdeaReport(pinned, { ...original, company_name: "New name" }));
+  assert.ok(!matchesIdeaReport(pinned, replacement));
+  assert.ok(!matchesIdeaReport({ ...company, filing_url: original.source_url! }, replacement));
+  assert.ok(!matchesIdeaReport(company, replacement, track));
+  assert.ok(matchesIdeaReport({ ...company, name: "ONE, Inc." }, { ...original, company_name: "One Inc" }));
+  assert.ok(!matchesIdeaReport(company, { ...original, company_name: "Unrelated company" }));
+  assert.ok(!matchesIdeaReport(pinned, { ...original, metrics: replacement.metrics }));
+  assert.equal(ideaCaseFinding(pinned, replacement), null);
+  assert.equal(ideaCaseFinding({ ...company, cik: "2" }, undefined, track), null);
+});
+
+test("an older filing comparison identifies companies by their own citations, not by order", () => {
+  const original = report(1, 2025);
+  const replacement = report(2, 2025);
+  const idea = {
+    mode: "filing" as const, title: "Sales", question: "Compare sales", explanation: "Sales", counterpoint: "Gross",
+    checked_on: "2026-01-02", companies: [company, { ...company, ticker: "TWO" }],
+    sources: [{ title: "TWO · Filed", url: replacement.source_url! }, { title: "ONE · Filed", url: original.source_url! }],
+  };
+  assert.ok(matchesIdeaReport(company, original, undefined, idea));
+  assert.ok(!matchesIdeaReport(company, replacement, undefined, idea));
+});
 
 test("the idea handoff uses the newest comparable filing without moving the saved baseline", () => {
   const fresh = ideaCaseFinding(company, report(1, 2025), track);

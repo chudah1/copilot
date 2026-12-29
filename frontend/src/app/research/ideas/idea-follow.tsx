@@ -14,7 +14,7 @@ import { comparedValues } from "@/lib/following";
 import { REGISTRATION_OPEN } from "@/lib/registration";
 import { fetchReport } from "@/lib/report-request";
 import {
-  differentSnapshot, draftPath, hasIdeaChange, ideasEndpoint, requestIdeaSave, savedIdeaPath, showSavedIdea, trackOptions,
+  differentSnapshot, draftPath, hasIdeaChange, ideasEndpoint, matchesIdeaReport, requestIdeaSave, savedIdeaPath, showSavedIdea, trackOptions,
   type IdeaCompany, type IdeaTrack, type ResearchIdea, type SavedIdea, type Selection,
 } from "@/lib/research-ideas";
 import { metricValue, type ResearchQuestion } from "@/lib/research-intent";
@@ -23,10 +23,14 @@ import type { UserPreferences } from "@/types";
 import { ExampleUpdate } from "./example-update";
 import styles from "./idea-follow.module.css";
 
-export function useIdeaReport(ticker?: string) {
-  return useSWR<ResearchSnapshot>(ticker ? reportPath(ticker) : null, fetchReport, {
+export function useIdeaReport(idea: ResearchIdea, index: number, tracks?: IdeaTrack[]) {
+  const company = idea.companies[index];
+  const { data, error, isLoading, mutate } = useSWR<ResearchSnapshot>(company ? reportPath(company.ticker) : null, fetchReport, {
     shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 30_000,
   });
+  const track = tracks?.find(t => t.ticker === company?.ticker);
+  const mismatch = !!data && (!company || !matchesIdeaReport(company, data, track, idea));
+  return { data: mismatch ? undefined : data, mismatch, error, isLoading, mutate };
 }
 
 export type IdeaReport = ReturnType<typeof useIdeaReport>;
@@ -77,7 +81,7 @@ function Picker({ company, track, report, options, selected, value, change, opti
       {selected && <span aria-live="polite">{metricValue(selected)} · {figurePeriod(selected)}</span>}
       {track && selected && (report.error || report.data?.status !== "available") && <span>Showing your last saved figure.</span>}
     </div> : <div className={styles.missing}>
-      {report.isLoading ? "Checking filings…" : <>
+      {report.mismatch ? "We couldn’t match these filings to the saved company." : report.isLoading ? "Checking filings…" : <>
         No figures available. <button type="button" onClick={() => void report.mutate()}>Retry</button>
       </>}
     </div>}
@@ -94,20 +98,21 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
   const [error, setError] = useState("");
   const email = useEmailStatus();
   const tracks = saved?.tracks ?? [];
-  const editing = tracks.length > 0;
+  const paused = saved?.unverified_tickers ?? [];
+  const editing = tracks.length > 0 || paused.length > 0;
   const companies = idea.companies;
   const single = companies.length === 1;
   const choices = companies.map((company, index) => {
     const track = tracks.find(item => item.ticker === company.ticker);
     const report = reports[index];
-    const options = trackOptions(company.ticker, report.data, track);
+    const options = paused.includes(company.ticker) ? [] : trackOptions(company.ticker, report.data, track);
     const defaultValue = track ? optionId(track.reviewed) : !editing && options.length ? optionId(options[0]) : "";
     const value = values[company.ticker] ?? defaultValue;
     return { company, track, report, value, options, selected: options.find(q => optionId(q) === value) };
   });
   const selections: Selection[] = choices.flatMap(({ company, selected }) =>
     selected && selected.period !== "quarterly" ? [{ ticker: company.ticker, key: selected.key, period: selected.period }] : []);
-  const changed = choices.some(({ track, value }) => value !== (track ? optionId(track.reviewed) : ""));
+  const changed = paused.length > 0 || choices.some(({ track, value }) => value !== (track ? optionId(track.reviewed) : ""));
   const loading = choices.some(({ report }) => report.isLoading);
   const editLabel = single ? "Edit figure" : "Edit figures";
   const selectionHint = single ? "Choose a figure to follow." : "Choose a figure for each company you want to follow.";
@@ -125,7 +130,7 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
           return;
         }
         // A repeat question returns the original snapshot. Never overwrite its watches.
-        if (row.tracks?.length || row.idea.companies.map(c => c.ticker).join() !== companies.map(c => c.ticker).join()) {
+        if (row.tracks?.length || row.unverified_tickers?.length) {
           apply(row);
           return;
         }
@@ -140,18 +145,20 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
 
   return <DialogContent className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-xl sm:p-7" showCloseButton={!busy}>
     <DialogTitle className="pr-9 font-sans text-2xl font-semibold tracking-tight">
-      {stopping ? "Stop following this idea?" : editing ? editLabel : "Follow this idea"}
+      {stopping ? "Stop following this idea?" : paused.length ? "Manage follow" : editing ? editLabel : "Follow this idea"}
     </DialogTitle>
     <DialogDescription className="leading-relaxed">
       {stopping ? "Your research stays saved. We’ll stop checking filings for this idea only."
+        : paused.length ? `We couldn’t verify ${paused.join(", ")}. Saving changes removes paused checks. Your research stays saved.`
         : selectionHint + " We’ll check filings daily and show changes in Research."}
     </DialogDescription>
     {!stopping && <>
-      <fieldset disabled={busy}>{choices.map(choice =>
+      <fieldset disabled={busy}>{choices.filter(choice => !paused.includes(choice.company.ticker)).map(choice =>
         <Picker key={choice.company.ticker} {...choice} optional={!single}
           change={next => setValues(current => ({ ...current, [choice.company.ticker]: next }))} />)}</fieldset>
       <p className={styles.help} role="status">{!loading && !selections.length
-        ? editing ? "Choose at least one figure, or stop following this idea." : "You need at least one available figure to follow this idea."
+        ? paused.length && single ? "Stop following to remove this check."
+        : editing ? "Choose at least one figure, or stop following this idea." : "You need at least one available figure to follow this idea."
         : editing ? "Changing a figure starts a new comparison for that company."
         : (saved ? "" : "This also saves your idea. ") + "Each figure covers the whole business."}
         {!!selections.length && email && " Your email alerts will include these changes."}</p>
@@ -225,7 +232,8 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
   const tracks = saved?.tracks ?? [];
   const changes = tracks.filter(hasIdeaChange);
   const hasGaps = tracks.some(t => t.failed_at || !t.latest);
-  const following = tracks.length > 0;
+  const paused = saved?.unverified_tickers ?? [];
+  const following = tracks.length > 0 || paused.length > 0;
   const single = idea.companies.length === 1;
 
   function toggle(value: boolean) {
@@ -260,7 +268,7 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
 
   const configure = <Dialog open={open} onOpenChange={toggle}>
     <button className={following ? styles.edit : styles.follow} disabled={busy} onClick={() => toggle(true)} aria-haspopup="dialog">
-      {following ? <><Settings2 size={16} /> {single ? "Edit figure" : "Edit figures"}</> : <><Bell size={16} /> Follow idea</>}
+      {following ? <><Settings2 size={16} /> {paused.length ? "Manage follow" : single ? "Edit figure" : "Edit figures"}</> : <><Bell size={16} /> Follow idea</>}
     </button>
     {open && <FollowForm idea={idea} reports={reports} saved={saved} busy={busy} setBusy={setBusy} close={() => toggle(false)}
       apply={row => {
@@ -290,13 +298,16 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
   </div>;
   return <section className={styles.watch} aria-label="Following this idea">
     <div className={styles.heading}>
-      <h2>{changes.length ? "What changed" : single ? "Figure you follow" : "Figures you follow"}</h2>
+      <h2>{!tracks.length ? "Following paused" : changes.length ? "What changed" : single ? "Figure you follow" : "Figures you follow"}</h2>
       {configure}
     </div>
-    <p role="status" className={styles.help}>
+    {!!paused.length && <p role="status" className={styles.gap}>
+      Checks paused for {paused.join(", ")}. We couldn’t confirm that the filings belong to the company you saved.
+    </p>}
+    {!!tracks.length && <p role="status" className={styles.help}>
       {changes.length ? "After your review, we’ll use the latest results for the next comparison."
         : hasGaps ? "We couldn’t check all the latest results." : feedback || "No change from what you saved."}
-    </p>
+    </p>}
     <div className={styles.table}>
       {[...changes, ...tracks.filter(t => !hasIdeaChange(t))].map(track => {
         const company = idea.companies.find(c => c.ticker === track.ticker);

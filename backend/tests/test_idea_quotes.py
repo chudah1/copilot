@@ -82,6 +82,21 @@ async def test_unknown_multiclass_foreign_or_wrong_listing_never_calls_price_pro
     provider[1].assert_not_awaited()
 
 
+@pytest.mark.parametrize(("symbol", "typed"), [("DUAL", "DUAL"), ("DUAL-A", "DUAL-A"), ("DUAL-B", "DUAL.B")])
+async def test_only_explicit_class_can_get_a_close_not_a_valuation(provider, symbol, typed):
+    profile = {"listed_symbols": ["DUAL", "DUAL-A", "DUAL-B"], "exchange": "NYSE", "cik": "1"}
+    provider[0].return_value = profile
+    provider[1].return_value["Meta Data"]["2. Symbol"] = symbol
+    company = APPLE.model_copy(update={"ticker": symbol, "name": "Twin Holdings Inc", "cik": "1"})
+    with pytest.raises(FigureUnavailable, match="ticker"):
+        await quotes.quote_idea("What is Twin Holdings' share price?", [company])
+    provider[1].assert_not_awaited()
+    assert quotes.quote_request(f"{typed} price")
+    answer = await quotes.quote_idea(f"What is {typed}'s share price?", [company])
+    assert answer.title.startswith(symbol) and "$142.25" in answer.explanation
+    assert not research_valuation.single_us_listing(profile, symbol)
+
+
 @pytest.mark.parametrize("question", [
     "What was Apple's stock price in 2024?", "What's the latest MSFT stock price?",
     "What is Apple's after-hours share price?", "Apple vs Tesla share price",
@@ -102,6 +117,16 @@ async def test_close_is_unadjusted_dated_and_not_an_intraday_quote(provider):
     assert provider[1].await_args.kwargs["symbol"] == "AAPL"
     quote = await research_valuation.fetch_research_quote("AAPL", date(2025, 5, 5))
     assert not quote["split_basis_verified"]
+
+
+async def test_article_is_not_a_ticker_and_exchange_is_not_a_legal_suffix(provider):
+    for question, company in [
+        ("What is the price of a share?", APPLE.model_copy(update={"ticker": "A", "name": "Example"})),
+        ("Apple.DE share price", APPLE),
+    ]:
+        with pytest.raises(FigureUnavailable):
+            await quotes.quote_idea(question, [company])
+    provider[0].assert_not_awaited()
 
 
 async def test_before_close_skips_partial_session_and_rejects_today(provider):

@@ -19,7 +19,7 @@ def changes(row, *, alerts=False):
     cursor = row.notified or row.reviewed
     return [
         (old, new)
-        for old, new, sent in zip(row.reviewed, row.latest, cursor, strict=True)
+        for old, new, sent in zip(row.reviewed, row.verified_latest, cursor, strict=True)
         if new and not _same(old, new) and (not alerts or not _same(sent, new))
     ]
 
@@ -86,7 +86,8 @@ def render_following(rows, *, alerts=False):
         if not pairs and alerts:
             continue
         # Don't bury changes under unchanged figures. Keep gaps in coverage visible.
-        if not pairs and (updated or index >= 3) and all(row.latest):
+        latest = row.verified_latest
+        if not pairs and (updated or index >= 3) and all(latest):
             skipped += 1
             continue
         ticker = escape(row.ticker)
@@ -98,9 +99,9 @@ def render_following(rows, *, alerts=False):
         if pairs:
             parts.extend(_figure(new, old) for old, new in pairs)
         else:
-            parts.extend(_figure(item) for item in row.latest if item)
+            parts.extend(_figure(item) for item in latest if item)
         if not alerts:
-            for question, item in zip(row.questions, row.latest, strict=True):
+            for question, item in zip(row.questions, latest, strict=True):
                 if item is None:
                     parts.append(f'<p>No comparable figure for {escape(question["label"])}.</p>')
             parts.append(f'<small>Last checked {row.checked_at:%d %b %Y}</small>')

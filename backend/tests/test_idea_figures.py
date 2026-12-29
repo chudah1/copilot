@@ -159,6 +159,31 @@ async def test_generic_name_fragment_cannot_establish_company_identity(facts):
     facts.assert_not_awaited()
 
 
+@pytest.mark.parametrize("text", ["What was Apple.DE's revenue in 2024?", "What was Apple's DE revenue?"])
+async def test_market_qualifier_is_not_an_issuer_suffix(facts, text):
+    with pytest.raises(figures.FigureUnavailable):
+        await ask(text)
+    facts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("typed", ["DUAL.A", "DUAL-A"])
+async def test_class_a_suffix_is_not_an_article(facts, typed):
+    answer = await ask(f"What was {typed} revenue in 2024?", company("DUAL-A", "Twin Inc"))
+    assert "DUAL-A" in answer.explanation
+
+
+@pytest.mark.parametrize("text", [
+    "Compare Apple and Johnson & Johnson revenue in 2024",
+    "Compare Apple, Microsoft and JNJ revenue in 2024",
+])
+async def test_issuer_boundaries_in_comparisons(facts, text):
+    companies = [APPLE, company("JNJ", "Johnson & Johnson")]
+    if "Microsoft" in text:
+        companies.append(MICROSOFT)
+    answer = await ask(text, *companies)
+    assert all(c.ticker in answer.explanation for c in companies)
+
+
 async def test_latest_lookup_does_not_accept_stale_results_but_explicit_history_does(facts):
     rows = facts.return_value[1]["facts"]["us-gaap"]
     rows["Revenues"]["units"]["USD"] = [_fact(100, 2022)]

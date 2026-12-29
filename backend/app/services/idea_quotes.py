@@ -5,9 +5,9 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany
-from app.services.edgar import get_company_profile
-from app.services.idea_figures import FigureUnavailable, _words
-from app.services.research_valuation import fetch_research_quote, single_us_listing
+from app.services.edgar import IssuerNames, current_issuer_name, get_company_profile, listing_pattern
+from app.services.idea_figures import FigureUnavailable, _subject, _words
+from app.services.research_valuation import fetch_research_quote, verified_us_listing
 
 
 _PRICE = re.compile(
@@ -33,11 +33,11 @@ def quote_request(question: str) -> bool:
     text = _words(question)
     if _CONTEXT.search(text):
         return False
-    return bool(_PRICE.search(text) or re.search(r"\b[A-Z]{2,5}(?:['’]s)?\s+(?:price|quote)\b", question)
+    return bool(_PRICE.search(text) or re.search(r"\b[A-Z]{2,5}(?:[.-][A-Z])?(?:['’]s)?\s+(?:price|quote)\b", question)
                 or re.search(r"\b(?:quote|price) (?:of|for) [A-Z]{2,5}\b", question))
 
 
-def _matches_listing(text: str, company: ResearchIdeaCompany) -> bool:
+async def _explicit_listing(question: str, company: ResearchIdeaCompany, history: IssuerNames) -> bool:
     # A historical date, intraday qualifier, second company or other extra
     # term must not silently turn into a last-close lookup.
     filler = set("""
@@ -45,28 +45,36 @@ def _matches_listing(text: str, company: ResearchIdeaCompany) -> bool:
         close closed closing stock share shares price trading trade last latest most recent
         available quote market today current us usd dollars previous does cost
     """.split())
-    rest = " ".join(word for word in text.split() if word not in filler)
-    name = re.sub(r"\b(?:inc|incorporated|corporation|corp|co|ltd|plc|the|company)\b", "", _words(company.name))
-    name = " ".join(name.split())
-    ticker = _words(company.ticker)
-    return bool(rest and rest in {ticker, name, name + " " + ticker, _words(company.name)})
+    # "a share" must not be read as an explicit request for ticker A.
+    flags = 0 if company.ticker.lower() in filler or len(company.ticker) == 1 else re.I
+    without_ticker, explicit = re.subn(listing_pattern(company.ticker), " ", question, count=1, flags=flags)
+    subject = _subject(_words(without_ticker), filler)
+    if (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject):
+        return bool(explicit)
+    if not await history.matches(company.ticker, company.cik, company.name, subject):
+        raise FigureUnavailable(_UNSUPPORTED)
+    return bool(explicit)
 
 
-async def quote_idea(question: str, companies: list[ResearchIdeaCompany]) -> ResearchIdea:
+async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *, history: IssuerNames | None = None) -> ResearchIdea:
     if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
         raise FigureUnavailable("We couldn’t look up share prices. Market data isn’t available here.")
     text = _words(question)
-    if len(companies) != 1 or not quote_request(question) or not _matches_listing(text, companies[0]):
+    if len(companies) != 1 or not quote_request(question):
         raise FigureUnavailable(_UNSUPPORTED)
-    ticker = companies[0].ticker
+    company = companies[0]
+    explicit = await _explicit_listing(question, company, history or IssuerNames())
+    ticker = company.ticker
     now = datetime.now(timezone.utc)
     eastern = now.astimezone(ZoneInfo("America/New_York"))
     # Don't identify a partial daily bar as a closing price before the bell.
     cutoff = eastern.date() - timedelta(days=int(eastern.hour < 16))
     try:
         profile = await get_company_profile(ticker)
-        if not single_us_listing(profile, ticker):
+        if not verified_us_listing(profile, ticker, company.cik):
             raise FigureUnavailable(_UNSUPPORTED)
+        if len(profile["listed_symbols"]) > 1 and not explicit:
+            raise FigureUnavailable("We couldn’t tell which listing you meant. Ask for the closing price using its US ticker.")
         quote = await fetch_research_quote(ticker, cutoff)
     except FigureUnavailable:
         raise

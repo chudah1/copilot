@@ -15,8 +15,9 @@ from app.models.user import User
 from app.schemas.research_idea import (
     FollowResearchIdea, IdeaSelection, ReviewResearchIdea, SavedResearchIdeaResponse, SaveResearchIdea,
 )
-from app.services.edgar import get_company_facts
-from app.services.research_follows import company_cik, idea_changed, latest_figures
+from app.services.edgar import get_company_facts, issuer_name_key
+from app.services.issuer_identity import company_cik, saved_idea_cik
+from app.services.research_follows import idea_changed, latest_figures
 from app.services.research_receipt import valid_receipt
 
 
@@ -108,7 +109,7 @@ def _configuration(row: SavedResearchIdea):
     return {t.ticker: (t.reviewed["key"], t.reviewed["period"], t.cik) for t in row.tracks}
 
 
-async def _baseline(selection: IdeaSelection, expected_cik: str | None) -> tuple[str, dict]:
+async def _baseline(selection: IdeaSelection, expected_cik: str | None, name: str) -> tuple[str, dict]:
     ticker = selection.ticker
     try:
         company = await get_company_facts(ticker)
@@ -116,7 +117,13 @@ async def _baseline(selection: IdeaSelection, expected_cik: str | None) -> tuple
         figure = latest_figures(ticker, company, selection.period, {}).get(selection.key) if cik else None
     except Exception:
         raise HTTPException(503, f"We couldn't load filings for {ticker}. Try again shortly.") from None
-    if not cik or not figure or (expected_cik is not None and cik != expected_cik):
+    if expected_cik is None and cik:
+        # Outlines saved before issuer IDs were included can only be matched by
+        # their registered name. Don't infer continuity from a ticker alone.
+        original = issuer_name_key(name)
+        if original and original == issuer_name_key(company[1].get("entityName") or ""):
+            expected_cik = cik
+    if not cik or not figure or cik != expected_cik:
         raise HTTPException(422, f"We couldn't verify that figure for {ticker}. Choose another figure or company.")
     return cik, figure
 
@@ -138,13 +145,14 @@ async def follow_idea(
     baselines = {}
     for item in body.selections:
         existing = before.get(item.ticker)
+        try:
+            expected_cik = saved_idea_cik(row.idea, item.ticker, existing[2] if existing else None)
+        except ValueError:
+            raise HTTPException(422, "We couldn’t confirm the company in this saved answer. Ask the question again.") from None
         if existing and existing[:2] == (item.key, item.period):
             continue
-        expected_cik = existing[2] if existing else None
-        if not existing and (filing := companies[item.ticker].get("filing_url")):
-            # A saved guide's SEC link identifies the issuer even if its ticker is reused.
-            expected_cik = filing.partition("/data/")[2].partition("/")[0].lstrip("0")
-        baselines[item.ticker] = await _baseline(item, expected_cik)
+        company = companies[item.ticker]
+        baselines[item.ticker] = await _baseline(item, expected_cik, company["name"])
 
     await _locked_idea(row, db)
     if before != _configuration(row):
@@ -177,7 +185,7 @@ async def review_idea(
     row: SavedResearchIdea = Depends(_locked_idea),
     db: AsyncSession = Depends(get_db),
 ):
-    tracks = {track.ticker: track for track in row.tracks}
+    tracks = {track.ticker: track for track in row.verified_tracks}
     for item in body.items:
         track = tracks.get(item.ticker)
         if not track or track.checked_at != item.checked_at or not idea_changed(track):

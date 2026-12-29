@@ -1,5 +1,4 @@
-import { issuer } from "./idea-example.ts";
-import { trackOptions, type IdeaCompany, type IdeaTrack } from "./research-ideas.ts";
+import { issuer, matchesIssuer, trackOptions, type IdeaCompany, type IdeaTrack } from "./research-ideas.ts";
 import { isResearchFinding, type ResearchQuestion } from "./research-intent.ts";
 import type { ResearchSnapshot } from "./research-report";
 
@@ -18,7 +17,7 @@ export function ideaCaseFinding(company: IdeaCompany, report?: ResearchSnapshot,
   const baseline = track?.reviewed ?? fresh;
   if (!baseline || baseline.period === "quarterly") return null;
   const cik = issuer(baseline.sources?.[0]?.url);
-  if (!cik || (company.filing_url && issuer(company.filing_url) !== cik)
+  if (!cik || !matchesIssuer(company, cik)
     || (report?.source_url && issuer(report.source_url) !== cik)) return null;
   let best = baseline;
   for (const item of [baseline, track?.latest, fresh]) {

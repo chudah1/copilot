@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.issuer_identity import normalize_cik
 from app.services.text_cleaning import clean_text
 from app.services.trading212 import canonical_ticker
 
@@ -62,6 +63,7 @@ _ticker_names: dict[str, str] = {}
 _ticker_directory_expires = 0.0
 _ticker_retry_after = 0.0
 _current_name_owners: dict[str, set[str]] = {}
+_word_owners: dict[str, set[str]] = {}
 _ticker_cik_lock = asyncio.Lock()
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -304,7 +306,13 @@ async def _load_ticker_cik_map() -> dict[str, str]:
             if not data:
                 raise ValueError("Empty SEC issuer directory")
             names = {v["ticker"].upper(): v["title"].strip() for v in data.values() if isinstance(v.get("title"), str)}
-            mapping = {v["ticker"].upper(): str(v["cik_str"]) for v in data.values()}
+            mapping = {}
+            for item in data.values():
+                symbol = item["ticker"].upper()
+                cik = normalize_cik(item["cik_str"])
+                if not cik or (symbol in mapping and mapping[symbol] != cik):
+                    raise ValueError("Invalid or conflicting issuer in SEC directory")
+                mapping[symbol] = cik
         except Exception:
             # Never verify a recycled ticker against stale data or have each
             # queued caller start its own retry sequence during a refresh outage.
@@ -312,6 +320,7 @@ async def _load_ticker_cik_map() -> dict[str, str]:
             raise
         _ticker_names, _ticker_cik_cache = names, mapping
         _current_name_owners.clear()  # Rebuilt lazily on the first historical match.
+        _word_owners.clear()
         _ticker_retry_after = 0.0
         _ticker_directory_expires = time.monotonic() + 24 * 60 * 60
         return _ticker_cik_cache
@@ -325,25 +334,53 @@ async def warm_issuer_directory() -> None:
         logger.warning("SEC directory warmup failed (%s); will retry on demand", type(exc).__name__)
 
 
-async def get_sec_issuer(symbol: str) -> tuple[str, str] | None:
-    """Exact SEC ticker to (CIK, registered name), without broker aliases or a submissions fetch."""
-    mapping = await _load_ticker_cik_map()
-    if symbol not in mapping:
+async def get_sec_issuer(ticker: str) -> tuple[str, str, str] | None:
+    """Resolve the listing once. Don't let broker codes from a model select a different exchange."""
+    if "_" in ticker:
+        return None
+    symbol, cik = await _resolve_issuer(ticker)
+    if not cik:
         return None
     if not (name := _ticker_names.get(symbol)):
         raise ValueError("SEC issuer directory is missing a company name")
-    return mapping[symbol], name
+    return symbol, cik, name
 
 
 def issuer_name_key(name: str) -> str:
     """Ignore punctuation and legal endings, never business words like Holdings."""
-    name = re.sub(r"^\s*the\s+", "", name.casefold())
-    name = re.sub(r"/[a-z]{2}/\s*$", "", name)
+    name = re.sub(r"^\s*the\s+", "", name.casefold().replace("&", " and "))
+    name = re.sub(r"/(?:[a-z]{2}/|new)\s*$", "", name)
     name = re.sub(
         r"(?:\b(?:inc|incorporated|corp|corporation|company|co|plc|ltd|limited|de|n\.?v)\b[\s.,/]*)+$",
         "", name,
     )
     return "".join(c for c in name if c.isalnum())
+
+
+def current_issuer_name(ticker: str, cik: str | None, name: str, subject: str) -> bool:
+    """Short names in user questions need a unique owner. Model output still needs full verification."""
+    key = issuer_name_key(subject)
+    if not key:
+        return False
+    if key == issuer_name_key(name):
+        return True
+    if (not cik or not _ticker_cik_cache or _ticker_cik_cache.get(ticker) != cik
+            or len(key) < 4 or key != subject.casefold() or key not in re.findall(r"\w+", name.casefold())):
+        return False
+    if not _word_owners:
+        for symbol, title in _ticker_names.items():
+            for word in re.findall(r"\w+", title.casefold()):
+                _word_owners.setdefault(word, set()).add(_ticker_cik_cache[symbol])
+    return _word_owners.get(key) == {cik} and _ticker_cik_cache.get(key.upper(), cik) == cik
+
+
+def listing_pattern(ticker: str) -> str:
+    """Preserve class suffixes and never take the prefix of a foreign ticker."""
+    pattern = re.escape(ticker)
+    dotted = ticker.replace("-", ".")
+    if ticker.endswith(("-A", "-B")) and dotted not in (_ticker_cik_cache or {}):
+        pattern = re.escape(ticker[:-2]) + r"[.-]" + ticker[-1]
+    return rf"(?<![\w.-]){pattern}(?!\w|[.-]\w)(?:['’]s)?"
 
 
 _PREDECESSOR = re.compile(
@@ -405,6 +442,32 @@ async def verify_sec_previous_name(symbol: str, cik: str, issuer: str, proposed:
     return not (_current_name_owners.get(proposed, set()) - {cik})
 
 
+class IssuerNames:
+    """One question's verified name history, shared across model retries, quotes and facts."""
+
+    def __init__(self, timeout: float = 4.0):
+        self.timeout = timeout
+        self._matches: dict[tuple[str, str, str, str], bool] = {}
+
+    async def matches(self, ticker: str, cik: str | None, name: str, candidate: str) -> bool:
+        current, proposed = issuer_name_key(name), issuer_name_key(candidate)
+        if not proposed or not current:
+            return False
+        if current == proposed:
+            return True
+        if not cik:
+            return False
+        key = ticker, cik, current, proposed
+        if key not in self._matches:
+            try:
+                async with asyncio.timeout(self.timeout):
+                    self._matches[key] = await verify_sec_previous_name(*key)
+            except Exception as exc:
+                logger.warning("SEC name history unavailable for %s (%s)", ticker, type(exc).__name__)
+                self._matches[key] = False
+        return self._matches[key]
+
+
 async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
     """Prefer the SEC's exact symbol, then only known broker and share-class aliases.
 
@@ -414,6 +477,12 @@ async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
     symbol = ticker.strip().upper()
     if symbol not in mapping:
         symbol = canonical_ticker(symbol)
+    if symbol not in mapping and re.fullmatch(r"[A-Z0-9]+\.[AB]", symbol):
+        # A dotted class is safe only when the directory confirms paired
+        # classes of the same issuer. Never reinterpret exchange suffixes.
+        base, share = symbol.split(".")
+        if mapping.get(base + "-A") and mapping[base + "-A"] == mapping.get(base + "-B"):
+            symbol = f"{base}-{share}"
     return symbol, mapping.get(symbol)
 
 
@@ -433,6 +502,8 @@ async def get_cik_for_ticker(ticker: str, *, diagnostics: dict | None = None) ->
 async def _fetch_and_cache_company_facts(cik: str) -> dict[str, Any]:
     try:
         data = await _request_json(f"{EDGAR_BASE}/api/xbrl/companyfacts/CIK{cik.zfill(10)}.json")
+        if normalize_cik(data.get("cik", cik)) != cik:
+            raise ValueError("SEC facts do not match the requested issuer")
         async with _company_facts_lock:
             _company_facts_cache[cik] = (time.monotonic(), data)
             if len(_company_facts_cache) > _COMPANY_FACTS_MAX_ENTRIES:
@@ -473,11 +544,14 @@ async def get_company_profile(ticker: str) -> dict[str, Any] | None:
         return None
     cik = str(int(cik_value))
     data = await _get_submissions(cik)
+    if normalize_cik(data.get("cik", cik)) != cik:
+        raise ValueError("SEC profile does not match the requested issuer")
     tickers = data.get("tickers") or []
     exchanges = data.get("exchanges") or []
     exchange = next((exchanges[i] for i, item in enumerate(tickers)
                      if item == symbol and i < len(exchanges)), None)
     return {
+        "cik": cik,
         "name": data.get("name") or symbol,
         "industry": data.get("sicDescription") or None,
         "exchange": exchange,

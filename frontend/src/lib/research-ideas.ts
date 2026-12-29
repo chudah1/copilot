@@ -7,6 +7,7 @@ export type IdeaCompany = {
   role: string;
   connection: string;
   check: string;
+  cik?: string;
   filing_url?: string;
 };
 
@@ -19,7 +20,7 @@ export type ResearchIdea = {
   counterpoint: string;
   companies: IdeaCompany[];
 } & (
-  | { mode: "guide" | "generated"; checked_on?: never; sources?: never }
+  | { mode: "guide" | "generated"; checked_on?: never; sources?: never; receipt?: string }
   | { mode: "web" | "filing" | "market"; checked_on: string; sources: IdeaSource[]; receipt?: string }
 );
 
@@ -30,12 +31,43 @@ export type IdeaTrack = {
   checked_at: string;
   failed_at?: string | null;
 };
-export type SavedIdea = { id: string; idea: ResearchIdea; created_at: string; tracks?: IdeaTrack[] };
+export type SavedIdea = {
+  id: string; idea: ResearchIdea; created_at: string; tracks?: IdeaTrack[]; unverified_tickers?: string[];
+};
 export type Selection = { ticker: string; key: string; period: "annual" | "ttm" };
 export const ideasEndpoint = "/api/research/ideas";
 export const ideaPath = "/research/ideas";
 export const savedIdeaPath = (id: string) => ideaPath + "?id=" + encodeURIComponent(id);
 export const draftPath = (id: string) => ideaPath + "?draft=" + encodeURIComponent(id);
+
+export function issuer(url?: string | null) {
+  const match = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d{1,10})\/\d{18}\/[\w.-]+\.html?$/.exec(url ?? "");
+  return match?.[1].replace(/^0+/, "");
+}
+
+export function matchesIssuer(company: IdeaCompany, cik: string) {
+  return (!company.cik || company.cik === cik) && (!company.filing_url || issuer(company.filing_url) === cik);
+}
+
+// A cached ticker report may now belong to a different business. Check it
+// before showing any figures, examples, or choices for this particular idea.
+export function matchesIdeaReport(company: IdeaCompany, report: ResearchSnapshot, track?: IdeaTrack, idea?: ResearchIdea) {
+  if (company.ticker !== report.ticker) return false;
+  if (report.status !== "available") return true;
+  const cik = issuer(report.source_url);
+  if (!cik || !matchesIssuer(company, cik) || !Array.isArray(report.metrics)
+    || !report.metrics.every(m => Array.isArray(m?.sources) && m.sources.every(s => issuer(s?.url) === cik))) return false;
+  if (track && (track.ticker !== company.ticker || issuer(track.reviewed.sources?.[0]?.url) !== cik)) return false;
+  if (company.cik || company.filing_url) return true;
+  if (idea?.mode === "filing") {
+    const sources = idea.sources.filter(s => idea.companies.length === 1 || s.title.startsWith(company.ticker + " · "));
+    return sources.length > 0 && sources.every(s => issuer(s.url) === cik);
+  }
+  // An old outline without a filing or a track has only its registered name.
+  const nameKey = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const name = nameKey(company.name);
+  return !!track || (!!name && name === nameKey(report.company_name ?? ""));
+}
 
 // Only the client-side workspace selection changes. Replace the draft in
 // history so Back doesn't reopen a copy of an idea the user just saved.
@@ -51,7 +83,7 @@ export function ideaFeed(rows: SavedIdea[]) {
   return rows.map(row => {
     const tracks = row.tracks ?? [];
     const changes = tracks.filter(hasIdeaChange);
-    const gap = tracks.some(track => track.failed_at || !track.latest);
+    const gap = !!row.unverified_tickers?.length || tracks.some(track => track.failed_at || !track.latest);
     return { row, changes, gap, priority: changes.length ? 0 : gap ? 1 : tracks.length ? 2 : 3 };
   }).sort((a, b) => a.priority - b.priority);
 }
@@ -144,13 +176,14 @@ function validSource(source: IdeaSource, mode: ResearchIdea["mode"]) {
 
 export function validIdea(idea: ResearchIdea) {
   if (!idea || ![idea.question, idea.title, idea.explanation, idea.counterpoint].every(value => typeof value === "string")
+      || (idea.receipt !== undefined && typeof idea.receipt !== "string")
       || !Array.isArray(idea.companies) || idea.companies.length < 1 || idea.companies.length > 3
-      || !idea.companies.every(c => c && [c.ticker, c.name, c.role, c.check, c.connection, c.filing_url ?? ""]
+      || !idea.companies.every(c => c && (c.cik === undefined || (typeof c.cik === "string" && /^[1-9][0-9]{0,9}$/.test(c.cik)))
+        && [c.ticker, c.name, c.role, c.check, c.connection, c.filing_url ?? ""]
         .every(value => typeof value === "string") && /^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(c.ticker))) return false;
   if (idea.mode === "guide" || idea.mode === "generated") return !idea.sources && !idea.checked_on;
   const day = idea.checked_on;
   return (idea.mode === "web" || idea.mode === "filing" || idea.mode === "market")
-    && (idea.receipt === undefined || typeof idea.receipt === "string")
     && typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
     && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)
     && Array.isArray(idea.sources) && idea.sources.length >= 1 && idea.sources.length <= (idea.mode === "market" ? 1 : 6)
@@ -166,12 +199,18 @@ export function readIdea(id: string) {
 // always checks the sources afresh, including within the same tab.
 export function findIdeaDraft(question: string) {
   const match = drafts().find(draft => draft.idea?.question === question);
+  // Older cached outlines can still be read, but they can't be saved as a new verified answer.
+  if (match?.idea.mode === "generated" && !match.idea.receipt) return null;
   return match && !match.idea.checked_on && typeof match.id === "string" && readIdea(match.id)?.question === question ? match.id : null;
 }
 
 // The API preserves the first saved answer for a question, even if today's
 // answer has changed. Don't replace the visible result or its watches.
 export function differentSnapshot(current: ResearchIdea, saved: ResearchIdea) {
+  if (current.companies.length !== saved.companies.length || current.companies.some((company, i) => {
+    const prior = saved.companies[i];
+    return company.ticker !== prior.ticker || company.cik !== prior.cik || company.filing_url !== prior.filing_url;
+  })) return true;
   if (!current.checked_on && !saved.checked_on) return false;
   const snapshot = (idea: ResearchIdea) => JSON.stringify([
     idea.mode, idea.checked_on, idea.title, idea.explanation, idea.counterpoint,

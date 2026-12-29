@@ -26,6 +26,7 @@ const answerLabel = {
 
 function CompanyFigure({ ticker, report }: { ticker: string; report: IdeaReport }) {
   const { data, error, isLoading } = report;
+  if (report.mismatch) return <p className={styles.note}>We couldn’t match the latest filings to this company.</p>;
   const figure = data && ideaFigure(data, ticker);
   if (!figure) return <p className={styles.note}>
     {isLoading ? "Checking filings…" : error ? "Couldn’t load figures." : "No comparable sales figure available."}
@@ -50,7 +51,7 @@ function Business({ company, report, track, single }: {
   const { ticker, name, connection, role, check, filing_url } = company;
   return <article id={"company-" + ticker} className={styles.company}>
     <div>
-      <h3>{single ? name : <Link href={"/research/" + encodeURIComponent(ticker)} prefetch={false}>
+      <h3>{single || report.mismatch ? name : <Link href={"/research/" + encodeURIComponent(ticker)} prefetch={false}>
         {name} <ArrowRight size={17} />
       </Link>}</h3>
       <span className={styles.note}>{ticker}</span>
@@ -62,7 +63,7 @@ function Business({ company, report, track, single }: {
       <div className="flex flex-wrap items-center gap-x-5">
         {filing_url?.startsWith("https://www.sec.gov/Archives/edgar/data/") &&
           <a className={styles.link} href={filing_url} target="_blank" rel="noreferrer">Read the annual report <ArrowUpRight size={14} /></a>}
-        <IdeaCase company={company} report={report.data} track={track} />
+        {!report.mismatch && <IdeaCase company={company} report={report.data} track={track} />}
       </div>
     </div>
     <CompanyFigure ticker={ticker} report={report} />
@@ -94,7 +95,9 @@ function SaveAction({ idea, draft, saved }: { idea: ResearchIdea; draft: string;
       }
       showSavedIdea(row.id, configure && !row.tracks?.length);
     } catch {
-      setError("We couldn’t save your idea. Try again.");
+      setError(idea.mode === "generated" && !idea.receipt
+        ? "This draft predates company verification. Ask the question again before saving."
+        : "We couldn’t save your idea. Try again.");
       setBusy(false);
     }
   }, [configure, idea, mutate, sessionVersion]);
@@ -151,9 +154,9 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
   const single = idea.companies.length === 1;
   // Keep hook order stable. Missing tickers disable their requests.
   const reports = [
-    useIdeaReport(idea.companies[0].ticker),
-    useIdeaReport(idea.companies[1]?.ticker),
-    useIdeaReport(idea.companies[2]?.ticker),
+    useIdeaReport(idea, 0, saved?.tracks),
+    useIdeaReport(idea, 1, saved?.tracks),
+    useIdeaReport(idea, 2, saved?.tracks),
   ];
   const follow = !isLoading && <IdeaFollow idea={idea} reports={reports} draft={draft} saved={saved}
     startOpen={!!saved && configure} />;
@@ -174,7 +177,8 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
           {editing ? "Cancel" : "Refine question"}
         </button>
       </div>
-      {editing && <IdeaSearch initial={idea.question} compact onUnchanged={idea.checked_on ? undefined : () => setEditing(false)} />}
+      {editing && <IdeaSearch initial={idea.question} compact
+        onUnchanged={idea.checked_on || (idea.mode === "generated" && !idea.receipt) ? undefined : () => setEditing(false)} />}
       {following ? follow : !single && <div className={styles.index}>
         {idea.companies.map(c => <a key={c.ticker} href={"#company-" + c.ticker}>{c.name}</a>)}
       </div>}
@@ -196,9 +200,9 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
     <section aria-labelledby="businesses">
       <div className={styles.toolbar}>
         <h2 id="businesses">{single ? "Company details" : "Companies to research"}</h2>
-        <Link prefetch={false} className={styles.link} href={comparisonPath(idea.companies)}>
+        {!reports.some(r => r.mismatch) && <Link prefetch={false} className={styles.link} href={comparisonPath(idea.companies)}>
           {single ? "Open company report" : "Compare figures"} <ArrowRight size={16} />
-        </Link>
+        </Link>}
       </div>
       {idea.checked_on ? <p className={styles.note}>Sales below are company-wide and may cover a different period.</p>
         : single ? <p className={styles.note}>Sales cover the whole company. Check the explanation above against its filings.</p> : <>

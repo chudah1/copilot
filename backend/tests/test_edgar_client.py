@@ -57,7 +57,7 @@ async def test_issuer_warmup_and_first_question_share_the_directory(monkeypatch)
         await asyncio.sleep(0)
         release.set()
         await warmup
-        assert await lookup == ("123", "Apple Inc.")
+        assert await lookup == ("AAPL", "123", "Apple Inc.")
         request.assert_awaited_once_with(edgar.TICKERS_URL)
 
 
@@ -66,7 +66,7 @@ async def test_issuer_warmup_failure_allows_on_demand_retry(monkeypatch):
     directory = {"0": {"ticker": "AAPL", "cik_str": 123, "title": "Apple Inc."}}
     with patch.object(edgar, "_request_json", side_effect=[TimeoutError(), directory]) as request:
         await edgar.warm_issuer_directory()
-        assert await edgar.get_sec_issuer("AAPL") == ("123", "Apple Inc.")
+        assert await edgar.get_sec_issuer("AAPL") == ("AAPL", "123", "Apple Inc.")
         assert request.await_count == 2
 
 
@@ -77,7 +77,7 @@ async def test_expired_directory_does_not_return_stale_identity_or_stampede_on_f
     old = {"0": {"ticker": "ABC", "cik_str": 123, "title": "First Inc."}}
     new = {"0": {"ticker": "ABC", "cik_str": 456, "title": "Second Inc."}}
     with patch.object(edgar, "_request_json", side_effect=[old, TimeoutError(), new]) as request:
-        assert await edgar.get_sec_issuer("ABC") == ("123", "First Inc.")
+        assert await edgar.get_sec_issuer("ABC") == ("ABC", "123", "First Inc.")
         clock.monotonic.return_value += 86401
         with pytest.raises(TimeoutError):
             await edgar.get_sec_issuer("ABC")
@@ -85,7 +85,7 @@ async def test_expired_directory_does_not_return_stale_identity_or_stampede_on_f
             await edgar.get_sec_issuer("ABC")
         assert request.await_count == 2
         clock.monotonic.return_value += 61
-        assert await edgar.get_sec_issuer("ABC") == ("456", "Second Inc.")
+        assert await edgar.get_sec_issuer("ABC") == ("ABC", "456", "Second Inc.")
 
 
 @pytest.mark.parametrize(("form", "file", "text", "accepted", "downloads"), [
@@ -412,6 +412,17 @@ async def test_exact_sec_symbol_wins_before_alias_lookup():
         assert await edgar.get_cik_for_ticker(" brk.b ") == "1"
 
 
+async def test_dotted_class_requires_matching_listed_pair_and_never_overrides_exact_ticker(monkeypatch):
+    mapping = {"TST-A": "1", "TST-B": "1", "TST-L": "1", "DIFF-A": "1", "DIFF-B": "2", "SOLO-A": "3"}
+    monkeypatch.setattr(edgar, "_ticker_names", {"TST-B": "Test Inc", "TST.B": "Different Inc"})
+    with patch.object(edgar, "_load_ticker_cik_map", return_value=mapping):
+        assert await edgar.get_sec_issuer("TST.B") == ("TST-B", "1", "Test Inc")
+        for ticker in ["TST.L", "DIFF.A", "SOLO.A", "TST-A_US_EQ"]:
+            assert await edgar.get_sec_issuer(ticker) is None
+        mapping["TST.B"] = "2"
+        assert await edgar.get_sec_issuer("TST.B") == ("TST.B", "2", "Different Inc")
+
+
 async def test_monitoring_lookup_is_optional_but_research_exposes_outages():
     with patch.object(edgar, "_load_ticker_cik_map", AsyncMock(side_effect=RuntimeError("offline"))):
         assert await edgar.get_cik_for_ticker("AAPL") is None
@@ -429,6 +440,19 @@ async def test_company_facts_failed_fetch_can_retry():
             await edgar.get_company_facts("NVDA")
         assert await edgar.get_company_facts("NVDA") == ("1045810", {"facts": {}})
     assert request.await_count == 2
+
+
+async def test_mismatched_sec_responses_are_never_returned_or_cached_as_that_company():
+    with (
+        patch.object(edgar, "_load_ticker_cik_map", return_value={"TST": "123"}),
+        patch.object(edgar, "_request_json", side_effect=[{"cik": 456}, {"cik": "0000000123"}]),
+        patch.object(edgar, "_get_submissions", return_value={"cik": "456", "tickers": ["TST"]}),
+    ):
+        with pytest.raises(ValueError):
+            await edgar.get_company_facts("TST")
+        assert await edgar.get_company_facts("TST") == ("123", {"cik": "0000000123"})
+        with pytest.raises(ValueError):
+            await edgar.get_company_profile("TST")
 
 
 async def test_profile_uses_submissions_metadata_for_exact_symbol():

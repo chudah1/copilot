@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models.research_follow import ResearchFollow
+from app.models.research_follow import ResearchFollow, figures_cik
 from app.models.user import User
 from app.services.activation import BrowserStage, after_save, decision_consent, measurement_allowed, record, visitor_from
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
@@ -79,6 +79,16 @@ async def following(user: User = Depends(get_current_user), db: AsyncSession = D
     ).order_by(ResearchFollow.created_at.desc())))
 
 
+def _existing_follow(row: ResearchFollow, body: FollowRequest) -> ResearchFollow:
+    # A duplicate can lose a race with another request. A supplied snapshot
+    # may disqualify a match, but never sets or changes the stored issuer.
+    if body.research:
+        requested = figures_cik([q.model_dump(include={"sources"}) for q in body.research.questions])
+        if not requested or requested != row.issuer_cik:
+            raise HTTPException(409, "This ticker is already followed for a different company. Check your original filings.")
+    return row
+
+
 @router.post("/following", response_model=FollowResponse)
 @limiter.limit("20/minute")
 async def follow(request: Request, body: FollowRequest, background_tasks: BackgroundTasks, user: User = Depends(get_current_user),
@@ -86,7 +96,7 @@ async def follow(request: Request, body: FollowRequest, background_tasks: Backgr
     key = (user.id, body.ticker)
     existing = await db.get(ResearchFollow, key)
     if existing:
-        return existing
+        return _existing_follow(existing, body)
     row = await create_follow(user.id, body)
     db.add(row)
     try:
@@ -95,7 +105,7 @@ async def follow(request: Request, body: FollowRequest, background_tasks: Backgr
         await db.rollback()
         existing = await db.get(ResearchFollow, key)
         if existing:
-            return existing
+            return _existing_follow(existing, body)
         raise
     after_save(request, background_tasks, db, "followed")
     await db.refresh(row)
@@ -112,6 +122,9 @@ async def change_questions(request: Request, ticker: str, body: FollowRequest,
     row = await db.get(ResearchFollow, (user.id, ticker), with_for_update=True)
     if row is None:
         raise HTTPException(404, "Company not followed.")
+    if row.issuer_cik != replacement.issuer_cik:
+        raise HTTPException(409, "These filings belong to a different company. Check the ticker before following it again.")
+    row.company_name = replacement.company_name
     row.questions = replacement.questions
     row.latest = replacement.latest
     row.notified = replacement.latest
@@ -129,6 +142,8 @@ async def review_follow(ticker: str, body: FollowReview, user: User = Depends(ge
         raise HTTPException(404, "Company not followed.")
     if row.checked_at != body.checked_at:
         raise HTTPException(409, "A new check finished. Refresh to review the latest figures.")
+    if row.verified_latest != row.latest:
+        raise HTTPException(409, "We couldn’t verify that these figures belong to the company you followed.")
     row.reviewed = [new or old for new, old in zip(row.latest, row.reviewed, strict=True)]
     row.notified = row.reviewed
     await db.commit()
@@ -209,7 +224,7 @@ async def company_replay(request: Request, ticker: str, step: Literal["opening",
         raise HTTPException(404, "That starting report is unavailable. Choose another year.")
     if step == "return":
         try:
-            if single_us_listing(await get_company_profile(symbol), symbol):
+            if single_us_listing(await get_company_profile(symbol), symbol, cik):
                 return await replay_return(symbol, replay.opening.revenue.filed, replay.final.revenue.filed)
         except Exception:
             logger.warning("Time Machine price history unavailable for %s", symbol)
@@ -244,7 +259,7 @@ async def company_valuation(request: Request, ticker: str, as_of: date | None = 
                 profile = await get_company_profile(symbol)
             except Exception:
                 logger.warning("Could not verify listing for %s", symbol)
-        single_class = single_us_listing(profile, symbol)
+        single_class = single_us_listing(profile, symbol, cik)
         inputs = build_valuation_inputs(symbol, cik, data, cutoff, single_class=single_class)
         inputs["quote_mode"] = "manual"
         if single_class and inputs["shares_date"] and inputs["status"] == "available":

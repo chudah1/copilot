@@ -44,13 +44,13 @@ const browserTest = {
   skip: !chromium && "Install Playwright and Chromium to run this browser smoke test",
 };
 
-async function ideaBrowser(t, answer = idea) {
+async function ideaBrowser(t, answer = idea, initialSaved) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   t.after(() => browser.close());
   const submissions = [];
   const saves = [];
   const reports = new Set();
-  let saved;
+  let saved = initialSaved;
 
   async function openIdeas(signedIn) {
     const page = await browser.newPage({ baseURL, viewport: { width: 375, height: 812 } });
@@ -64,7 +64,7 @@ async function ideaBrowser(t, answer = idea) {
       const headers = {
         "access-control-allow-origin": new URL(baseURL).origin,
         "access-control-allow-credentials": "true",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
         "access-control-allow-headers": "authorization, content-type",
       };
       const reply = (json, status = 200) => route.fulfill({ status, headers, json });
@@ -83,6 +83,10 @@ async function ideaBrowser(t, answer = idea) {
         return reply(saved);
       }
       if (path === "/api/research/ideas") return reply(saved ? [saved] : []);
+      if (path === `/api/research/ideas/${id}/follow` && request.method() === "DELETE") {
+        saved = { ...saved, unverified_tickers: undefined, tracks: [] };
+        return reply(saved);
+      }
       if (path === `/api/research/ideas/${id}` && saved) return reply(saved);
       if (path.endsWith("/profile")) return reply(null);
       if (path.startsWith("/api/research/companies/")) reports.add(path);
@@ -101,6 +105,25 @@ async function ideaBrowser(t, answer = idea) {
   }
   return { openIdeas, submissions, saves, reports };
 }
+
+test("a paused follow hides mismatched figures and can be stopped without deleting the idea", browserTest, async t => {
+  const answer = { ...idea, mode: "generated", receipt: "test", companies: [{ ...idea.companies[0], cik: "2" }] };
+  const { openIdeas } = await ideaBrowser(t, answer, {
+    id, idea: answer, created_at: "2026-06-01T12:00:00Z", tracks: [], unverified_tickers: ["V"],
+  });
+  const page = await openIdeas(true);
+  page.setDefaultTimeout(6000);
+  await page.goto("/research/ideas?id=" + id);
+  await page.getByText(/Checks paused for V/).waitFor();
+  await page.getByText(/couldn’t match the latest filings/).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open company report" }).count(), 0);
+  await page.getByRole("button", { name: "Manage follow" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Stop following" }).click();
+  await dialog.getByRole("button", { name: "Stop following" }).click();
+  await page.getByText("Stopped following. Your idea is still saved.").waitFor();
+  assert.equal(await page.getByText(/Checks paused/).count(), 0);
+});
 
 test("a dated news answer cites sources, rechecks on demand and never overwrites the first snapshot", browserTest, async t => {
   const question = "Why is everyone suddenly interested in nuclear energy?";
@@ -201,9 +224,9 @@ test("a typed company question survives reload and save without a second company
     title: "How Apple earns service fees",
     explanation: "Apple earns fees when customers buy apps and pay for subscriptions.",
     counterpoint: "Developers can reach customers through other channels.",
-    mode: "generated",
+    mode: "generated", receipt: "signed.outline",
     companies: [{
-      ticker: "AAPL", name: "Apple Inc.", role: "App distribution",
+      ticker: "AAPL", name: "Apple Inc.", cik: "1", role: "App distribution",
       connection: "Developers sell apps through the App Store.", check: "How much revenue comes from services?",
     }],
   };

@@ -1,14 +1,9 @@
 import { annualChange, type AnnualResult } from "./annual-trends.ts";
 import { validFilingDate as validDate } from "./research-intent.ts";
-import type { IdeaCompany } from "./research-ideas";
+import { issuer, matchesIssuer, type IdeaCompany } from "./research-ideas.ts";
 import type { ResearchSnapshot } from "./research-report";
 
 const day = 86_400_000;
-
-export function issuer(url: string) {
-  const match = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d{1,10})\/\d{18}\/[\w-]+\.html?$/.exec(url);
-  return match?.[1].replace(/^0+/, "");
-}
 
 function fullYear(row: AnnualResult, cik: string, cutoff: string): row is AnnualResult & { period_start: string } {
   const { period_start: start, period_end: end, source } = row;
@@ -28,7 +23,7 @@ export function exampleChange(company: IdeaCompany, report?: ResearchSnapshot) {
   if (!before || older?.period_end === before.period_end || after.period_end > report.period_end
     || (report.period === "annual" && report.period_end !== after.period_end)) return null;
   const cik = issuer(after.source?.url);
-  if (!cik || (company.filing_url && issuer(company.filing_url) !== cik)
+  if (!cik || !matchesIssuer(company, cik)
     || (report.source_url && issuer(report.source_url) !== cik)
     || !fullYear(after, cik, report.as_of) || !fullYear(before, cik, after.source.filed_at)
     || Date.parse(after.period_start) - Date.parse(before.period_end) !== day) return null;

@@ -52,7 +52,7 @@ class FollowResponse(BaseModel):
     company_name: str
     questions: list[dict]
     reviewed: list[dict]
-    latest: list[dict | None]
+    latest: list[dict | None] = Field(validation_alias="verified_latest")
     checked_at: datetime
     created_at: datetime
 

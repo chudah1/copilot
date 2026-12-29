@@ -35,6 +35,9 @@ class ResearchIdeaCompanyDraft(BaseModel):
 
 
 class ResearchIdeaCompany(ResearchIdeaCompanyDraft):
+    # Only the server's SEC lookup can add an issuer to a generated answer.
+    # Older snapshots and hand-written guides may only have a filing URL.
+    cik: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,9}$")
     filing_url: str | None = Field(
         default=None,
         pattern=r"^https://www\.sec\.gov/Archives/edgar/data/[0-9]{1,10}/[0-9]{18}/[a-zA-Z0-9][a-zA-Z0-9_-]{0,120}\.html?$",
@@ -71,8 +74,12 @@ class ResearchIdea(ResearchIdeaQuestion):
     @model_validator(mode="after")
     def dated_sources(self):
         if self.mode in ("guide", "generated"):
-            if self.sources or self.checked_on or self.receipt:
+            if self.sources or self.checked_on:
                 raise ValueError("Only sourced answers can include citations.")
+            if self.mode == "guide" and (self.receipt or any(c.cik for c in self.companies)):
+                raise ValueError("Guide issuers are identified by their filings.")
+            if self.receipt and not all(c.cik for c in self.companies):
+                raise ValueError("A signed outline needs an issuer for each company.")
             return self
         if not self.sources or not self.checked_on or date.fromisoformat(self.checked_on) > datetime.now(timezone.utc).date():
             raise ValueError("A sourced answer needs a check date and citations.")
@@ -134,4 +141,5 @@ class SavedResearchIdeaResponse(BaseModel):
     id: UUID
     idea: ResearchIdea
     created_at: datetime
-    tracks: list[IdeaTrackResponse] = Field(default_factory=list)
+    tracks: list[IdeaTrackResponse] = Field(default_factory=list, validation_alias="verified_tracks")
+    unverified_tickers: list[Ticker] | None = None

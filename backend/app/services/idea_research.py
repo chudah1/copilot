@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompanyDraft
-from app.services.edgar import get_sec_issuer, issuer_name_key, verify_sec_previous_name
+from app.services.edgar import IssuerNames, get_sec_issuer, issuer_name_key
 from app.services.idea_figures import FigureUnavailable, figure_request, filing_idea
 from app.services.idea_guides import find_guide
 from app.services.idea_quotes import quote_idea, quote_request
@@ -186,17 +186,7 @@ async def _anthropic(prompt: str, system: str) -> _Reply:
     raise ValueError("Missing idea response")
 
 
-async def _verified_history(ticker: str, cik: str, issuer: str, proposed: str) -> bool:
-    # An optional history lookup must leave time for a corrected, current name.
-    try:
-        async with asyncio.timeout(_HISTORY_TIMEOUT):
-            return await verify_sec_previous_name(ticker, cik, issuer, proposed)
-    except Exception as exc:
-        logger.warning("SEC name history unavailable for %s (%s)", ticker, type(exc).__name__)
-        return False
-
-
-async def _checked_answer(question: str, reply: _Reply, history: dict) -> ResearchIdea:
+async def _checked_answer(question: str, reply: _Reply, history: IssuerNames) -> ResearchIdea:
     draft = reply.idea
     if draft is None:
         raise UnsupportedIdea
@@ -207,26 +197,23 @@ async def _checked_answer(question: str, reply: _Reply, history: dict) -> Resear
         raise _InvalidAnswer("We couldn’t give a factual answer without a forecast or trade suggestion. Try asking how the business works.")
 
     # Exact matches need only the shared SEC directory. Look up mismatches together.
+    companies = []
     seen = set()
-    checks = {}
+    checks = []
     for company in draft.companies:
         identity = await get_sec_issuer(company.ticker)
         if not identity:
             raise _InvalidAnswer(_ISSUER_MESSAGE)
-        cik, name = identity
+        ticker, cik, name = identity
         issuer = issuer_name_key(name)
         if cik in seen or not issuer:
             raise _InvalidAnswer(_ISSUER_MESSAGE)
-        proposed = issuer_name_key(company.name)
-        if issuer != proposed:
-            checks[company.ticker, cik, issuer, proposed] = name
+        if issuer != issuer_name_key(company.name):
+            checks.append((ticker, cik, name, company.name))
         seen.add(cik)
-        company.name = name
-    pending = [key for key in checks if key not in history]
-    if pending:
-        results = await asyncio.gather(*(_verified_history(*key) for key in pending))
-        history.update(zip(pending, results))
-    mismatches = {key[0]: name for key, name in checks.items() if not history[key]}
+        companies.append({**company.model_dump(), "ticker": ticker, "name": name, "cik": cik})
+    results = await asyncio.gather(*(history.matches(*check) for check in checks))
+    mismatches = {ticker: name for (ticker, _, name, _), valid in zip(checks, results) if not valid}
     if mismatches:
         raise _InvalidAnswer(
             _ISSUER_MESSAGE,
@@ -234,10 +221,11 @@ async def _checked_answer(question: str, reply: _Reply, history: dict) -> Resear
             + json.dumps(mismatches) + ". Use the registered name only if it is the same business. "
             "For a broad trend, choose another example if unsure.",
         )
-    return ResearchIdea(question=question, mode="generated", **draft.model_dump())
+    return ResearchIdea(question=question, mode="generated", companies=companies,
+                        **draft.model_dump(exclude={"companies"}))
 
 
-async def _outline(question: str, system: str) -> tuple[ResearchIdea, bool]:
+async def _outline(question: str, system: str, history: IssuerNames) -> tuple[ResearchIdea, bool]:
     provider = _openai if settings.openai_api_key else _anthropic
     if not (settings.openai_api_key or settings.anthropic_api_key):
         raise RuntimeError("No idea provider configured")
@@ -246,7 +234,6 @@ async def _outline(question: str, system: str) -> tuple[ResearchIdea, bool]:
     # Don't retry refusals, null answers, or outages of the SEC directory.
     prompt = json.dumps({"question": question})
     needs_search = False
-    history = {}
     for attempt in range(2):
         try:
             reply = await provider(prompt, system)
@@ -363,12 +350,13 @@ async def explore_idea(question: str) -> ResearchIdea:
 
     start = asyncio.get_running_loop().time()
     async with asyncio.timeout(_SEARCH_TIMEOUT if timely else _TOTAL_TIMEOUT) as deadline:
-        idea, needs_search = await _outline(question, _SYSTEM + (_FIGURE_CONTEXT if figure or quote else ""))
+        history = IssuerNames(_HISTORY_TIMEOUT)
+        idea, needs_search = await _outline(question, _SYSTEM + (_FIGURE_CONTEXT if figure or quote else ""), history)
         try:
             if figure:
-                return await filing_idea(question, figure, idea.companies)
+                return await filing_idea(question, figure, idea.companies, history=history)
             if quote:
-                return await quote_idea(question, idea.companies)
+                return await quote_idea(question, idea.companies, history=history)
         except FigureUnavailable as exc:
             raise UnsupportedIdea(str(exc)) from None
         if timely or needs_search:

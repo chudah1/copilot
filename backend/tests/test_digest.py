@@ -541,7 +541,9 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
 
     now = datetime.now(timezone.utc)
     metric = dict(key="operating_margin", label="Operating margin", question="How much is left?",
-                  unit="percent", period="ttm", period_end="2025-12-31", value=10, sources=[])
+                  unit="percent", period="ttm", period_end="2025-12-31", value=10,
+                  sources=[{"url": "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/report.htm",
+                            "filed_at": "2026-04-30"}])
     db.add(ResearchFollow(user_id=test_user.id, ticker="COST", company_name="Costco",
                           questions=[metric], reviewed=[metric], latest=[{**metric, "value": 11}]))
     holding = Holding(

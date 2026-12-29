@@ -1,4 +1,4 @@
-"""Keep the evidence behind a dated answer intact across anonymous browsing and sign-in."""
+"""Keep an answer's evidence and verified issuers intact across sign-in."""
 import hmac
 import json
 
@@ -13,10 +13,10 @@ def _signature(answer: ResearchIdea) -> str:
 
 
 def with_receipt(answer: ResearchIdea) -> ResearchIdea:
-    if not answer.sources:
+    if answer.mode == "guide":
         return answer
     return answer.model_copy(update={"receipt": _signature(answer)})
 
 
 def valid_receipt(answer: ResearchIdea) -> bool:
-    return not answer.sources or hmac.compare_digest(answer.receipt or "", _signature(answer))
+    return answer.mode == "guide" or hmac.compare_digest(answer.receipt or "", _signature(answer))
