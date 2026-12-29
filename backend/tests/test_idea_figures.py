@@ -54,6 +54,15 @@ async def ask(question, *companies):
 @pytest.mark.parametrize("question", [
     "How do Apple and Microsoft make money?",
     "What is revenue growth?",
+    "WHAT IS REVENUE GROWTH?",
+    "What IS revenue?",
+    "IS revenue?",
+    "What was TOTAL revenue?",
+    "What was revenue for LAST year?",
+    "What is AN operating margin?",
+    "How FAST did revenue grow?",
+    "What was fast revenue in 2024?",
+    "What is USD revenue?",
     "What is an operating margin?",
     "How do streaming services generate revenue?",
     "What is the difference between revenue and net income?",
@@ -70,6 +79,33 @@ async def ask(question, *companies):
 ])
 def test_background_news_or_forecasts_are_not_metric_lookups(question):
     assert figures.figure_request(question) is None
+
+
+@pytest.mark.parametrize(("question", "ticker", "name"), [
+    ("What was FAST revenue in 2024?", "FAST", "Fastenal Co"),
+    ("ON's 2024 revenue", "ON", "ON Semiconductor Corp"),
+    ("ON FY2024 revenue", "ON", "ON Semiconductor Corp"),
+    ("What was revenue for ON in 2024?", "ON", "ON Semiconductor Corp"),
+])
+async def test_uppercase_listing_survives_filler_removal(facts, question, ticker, name):
+    issuer = company(ticker, name)
+    assert figures.direct_figure(question, [issuer])
+    answer = await ask(question, issuer)
+    assert f"{ticker}: revenue was $120" in answer.explanation
+    facts.assert_awaited_once_with(ticker)
+
+
+async def test_uppercase_modifier_is_not_a_listing(facts):
+    question = "How FAST did Apple revenue grow?"
+    assert "20.00%" in (await ask(question)).explanation
+    assert not figures.direct_figure(question, [company("FAST", "Fastenal Co")])
+    facts.assert_awaited_once_with("AAPL")
+
+
+async def test_cannot_ignore_explicit_symbol_when_model_returns_a_different_company(facts):
+    with pytest.raises(figures.FigureUnavailable):
+        await ask("What was FAST revenue in 2024?", APPLE)
+    facts.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("question", "metric", "period", "year", "amount"), [

@@ -398,6 +398,35 @@ test("a late exact company match cannot open a report over a new question", brow
   assert.ok(!reports.has("/api/research/companies/ETN"));
 });
 
+test("a question replaces a highlighted listing and links to the issuer's current name", browserTest, async t => {
+  const question = "Tell me how TASER International makes money";
+  const company = {
+    ticker: "AXON", name: "Axon Enterprise, Inc.", role: "Equipment supplier",
+    connection: "Axon was formerly TASER International.", check: "Check equipment sales.",
+  };
+  const answer = {
+    question, mode: "generated", receipt: "test", title: "Axon's business", companies: [company],
+    explanation: "Axon sells equipment and software.", counterpoint: "Contract timing affects sales.",
+  };
+  const { openIdeas, searches, submissions, reports } = await ideaBrowser(t, answer);
+  const matches = ["WSO", "WSO-B"].map(ticker => ({ ticker, name: "Watsco Inc.", exchange: "NYSE" }));
+  const page = await openIdeas(false, () => ({ matches, exact_ticker: null }));
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill("Watsco Inc");
+  await page.getByRole("option", { name: /WSO-B/ }).waitFor();
+  await input.press("ArrowDown");
+  await page.getByRole("option", { name: /WSO/, selected: true }).waitFor();
+  await input.fill(question);
+  await input.press("Enter");
+  await page.getByRole("heading", { name: company.name }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open company report" }).getAttribute("href"), "/research/AXON");
+  assert.deepEqual(searches, [{ query: "Watsco Inc", directory_only: true }]);
+  assert.deepEqual(submissions, [{ question }]);
+  for (const { ticker } of matches) assert.ok(!reports.has("/api/research/companies/" + ticker));
+});
+
 test("unfamiliar phrasing can be asked without sending it to a listing provider", browserTest, async t => {
   const { openIdeas, submissions, searches } = await ideaBrowser(t);
   const page = await openIdeas(false, () => ({ matches: [], exact_ticker: null }));

@@ -16,6 +16,19 @@ test("questions bypass ticker suggestions but ordinary names and symbols still u
   }
 });
 
+test("adding a question to a company name or share class changes the search route", () => {
+  for (const [company, mode, question] of [
+    ["TASER International", "directory", "How much did TASER International bring in last year"],
+    ["Mueller Industries", "directory", "Tell me how Mueller Industries makes money"],
+    ["Watsco Inc", "directory", "Watsco Inc sales growth"],
+    ["WSO.B", "listings", "WSO.B vs. WSO"],
+  ]) {
+    assert.equal(searchMode(company), mode, company);
+    assert.equal(searchMode(question), "question", question);
+    assert.equal(searchMode(question, true), "invalid", question);
+  }
+});
+
 test("uncertain wording stays in the directory until the user chooses a route", () => {
   for (const input of ["NVDA FCF", "Eaton Corporation plc", "DO & CO AG", "Sales mix by region", " a\tb "]) {
     assert.equal(searchMode(input), "directory", input);

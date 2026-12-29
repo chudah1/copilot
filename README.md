@@ -163,6 +163,8 @@ pytest -q -m "not eval"
 ```
 
 Run `pytest -q -m eval` separately with configured model providers to check live model quality. Those tests may use paid API calls.
+For the [Research question scorecard](docs/research-first-plan.md#research-question-scorecard),
+run `python -m tests.eval.research_runner` from `backend/`. It runs offline unless you pass `--live`.
 
 Frontend:
 

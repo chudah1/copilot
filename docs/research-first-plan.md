@@ -517,6 +517,30 @@ Compare the claims and periods manually with the reference filings; a matching
 URL alone doesn't show the answer is correct. Review coverage, response time
 and cost against the existing alert workflow before changing providers.
 
+### Research question scorecard
+
+From `backend/`, run `python -m tests.eval.research_runner`. To reproduce one case,
+add `--case taser-legal`. The JSON report groups failures by issuer, former name,
+phrasing, ambiguity and safety. A failed answer or provider error exits nonzero.
+
+- **Offline replay** runs the real Research service with scripted model replies,
+  including deliberate mistakes. The SEC directory, filings, closing prices and
+  news are fixed fixtures. All figures are fictional. This tests the application,
+  not the accuracy of a live model. It also runs in the normal offline pytest suite.
+- **Live model, fixed evidence:** `python -m tests.eval.research_runner --live --case axon-receipts`
+  uses the configured OpenAI fast model and requires `OPENAI_API_KEY`. Omit
+  `--case` to run all eligible public questions. Synthetic issuers and injected
+  bad replies are excluded. Each question can incur up to two model calls.
+  No fallback provider, live search or market data is used.
+
+`overall` scores the final result. Check the source type, current company name,
+ticker and SEC identifier, and, for sourced answers, the dated text and citations.
+A refusal must have the expected reason; the model can also explicitly decline
+an ambiguous question. An outage or generic failure doesn't count. For answerable
+questions, `first_intent` separately scores the live model's first choice of source
+and metric before any retry or correction. The scorecard doesn't judge the quality
+of free-form explanations or establish that real-world news is true.
+
 ### Testing an idea before the next filing
 
 Open the [moderator scorecard](pilot/index.html) locally and select **Idea first**.

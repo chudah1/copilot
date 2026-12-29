@@ -56,30 +56,55 @@ _UNSUPPORTED_PERIOD = re.compile(
 _ANNUAL = re.compile(r"\b(?:annual|yearly|(?:fiscal|financial|last|previous|full) year)\b")
 
 
-def _words(text: str) -> str:
-    text = re.sub(r"['’]s\b", "", text.casefold().replace("&", " and "))
-    return " ".join(re.findall(r"\w+", text))
+def _words(text: str, *, preserve_case: bool = False) -> str:
+    text = re.sub(r"['’]s\b", "", text.replace("&", " and "), flags=re.I)
+    return " ".join(re.findall(r"\w+", text if preserve_case else text.casefold()))
 
 
 # Anything left after removing the issuer, one metric and the requested period
 # might be a product, market, geography, adjustment or second company. Never
 # quietly answer those narrower questions with a company-wide figure.
-_FILLER = set("""
-    what s is was were are the a an how much high big large fast did has had have show give me
-    do does generate generated make made earn earned bring brought record recorded post posted
-    tell please for in of its at compare with against between and vs versus to reported report
-    reports according sec filing filings most recent latest last past previous fiscal financial
-    year annual yearly full total company wide consolidated from ended ending during on as
+# These still describe the question or qualify the metric when emphasised.
+_QUESTION_TERMS = set("""
+    what s is was were are the a an how much did do does show give me tell please its
+    compare with against between and vs versus reported report reports according sec
+    filing filings most recent latest last past previous fiscal financial
+    year annual yearly full total company wide consolidated from ended ending during
     dollars usd spend spending spent
 """.split())
+_CONTEXTUAL_FILLER = set("""
+    high big large fast has had have generate generated make made earn earned bring brought
+    record recorded post posted for in of at to on as
+""".split())
+_FILLER = _QUESTION_TERMS | _CONTEXTUAL_FILLER
 _SUFFIXES = {"inc", "co", "corp", "company", "ltd", "plc", "the", "corporation", "incorporated"}
 _GENERIC = {"technologies", "technology", "bank", "financial", "group", "holdings", "services",
             "markets", "systems", "industries", "international", "energy", "com", "de"}
 
 
+def _figure_words(question: str) -> str:
+    # Keep an uppercase symbol in the issuer slot through both routing and
+    # scope checks. Capitalisation alone in "how FAST" or all caps isn't one.
+    text = _words(question, preserve_case=True)
+    if text.isupper():
+        return text.casefold()
+    words = text.casefold().split()
+    for i, word in enumerate(text.split()):
+        if not (word.isupper() and 2 <= len(word) <= 5 and words[i] in _CONTEXTUAL_FILLER):
+            continue
+        if i == 0:
+            tail = " ".join(words[1:])
+            if not (_METRIC.match(tail) or _YEAR.match(tail)):
+                continue
+        elif words[i - 1] not in {"is", "was", "did", "for", "of", "compare", "and", "vs"}:
+            continue
+        words[i] = word
+    return " ".join(words)
+
+
 def figure_request(question: str) -> FigureRequest | None:
     """Strong, local routing signal. A model can propose other wording, not a number."""
-    return _parse_request(_words(question), proposed=False)
+    return _parse_request(_figure_words(question), proposed=False)
 
 
 def _parse_request(text: str, *, proposed: bool) -> FigureRequest | None:
@@ -109,7 +134,7 @@ def _parse_request(text: str, *, proposed: bool) -> FigureRequest | None:
 
 def checked_figure_request(question: str, metric: str) -> FigureRequest:
     """Bind the proposed metric and reporting period to the user's original words."""
-    text = _words(question)
+    text = _figure_words(question)
     request = _parse_request(text, proposed=True)
     if (not request or request.key != metric or len(_METRIC.findall(text)) > 1
             or (_YOY.search(text) and metric != "revenue_growth")):
@@ -137,7 +162,7 @@ def _subjects(question: str, companies: list[ResearchIdeaCompany], request: Figu
     if len(companies) > 1:
         question = re.sub(r",(?!\s*(?:Inc|Corp|Ltd|Co|plc)\b)", " vs ", question, flags=re.I)
         question = question.replace("&", " _and_ ")
-    text = _words(question)
+    text = _figure_words(question)
     if not companies or (len(companies) == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
         raise FigureUnavailable("We couldn’t match both companies. Try using their US tickers.")
     remaining = _YEAR.sub(" ", _TRAILING.sub(" ", _METRIC.sub(" ", text, count=1)), count=1)
@@ -147,7 +172,7 @@ def _subjects(question: str, companies: list[ResearchIdeaCompany], request: Figu
     if request.period == "quarterly":
         remaining = re.sub(r"\bquarter(?:ly)?\b", " ", remaining, count=1)
     parts = re.split(r"\b(?:vs|versus|against|and|with)\b", remaining) if len(companies) > 1 else [remaining]
-    subjects = [subject for part in parts if (subject := _subject(part.replace("_and_", "and"), _FILLER))]
+    subjects = [subject.casefold() for part in parts if (subject := _subject(part.replace("_and_", "and"), _FILLER))]
     if len(subjects) != len(companies):
         raise FigureUnavailable("We couldn’t match each company. Try using their US tickers.")
     return subjects
