@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import re
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -72,6 +73,29 @@ class _Lookup(BaseModel):
     companies: list[_Issuer] = Field(min_length=1, max_length=3)
 
 
+class _Mention(_Issuer):
+    # Unlike the registered name, this must occur in the question.
+    subject: str | None
+
+
+class _Period(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["annual", "quarterly", "ttm"]
+    year: int | None
+
+
+class _StructuredLookup(_Lookup):
+    companies: list[_Mention] = Field(min_length=1, max_length=3)
+    period: _Period | None
+
+    def subjects(self, question: str) -> tuple[str, ...]:
+        values = tuple(c.subject for c in self.companies if c.subject and len(c.subject) <= 160 and c.subject in question)
+        if len(values) != len(self.companies):
+            raise _InvalidAnswer(_ISSUER_MESSAGE, "\nCopy each subject exactly from the original question.")
+        return values
+
+
 class _Envelope(BaseModel):
     """Read the source requirement before a malformed draft can trigger a retry."""
     model_config = ConfigDict(extra="forbid")
@@ -81,13 +105,13 @@ class _Envelope(BaseModel):
 
 
 class _Reply(_Envelope):
-    idea: _Lookup | _Draft | None
+    idea: _StructuredLookup | _Draft | None
 
 
 _SCHEMA = _Reply.model_json_schema()
 # Keep string lengths enforced locally even on providers that only accept a
 # subset of JSON Schema string keywords in strict mode.
-for _definition in ("ResearchIdeaCompanyDraft", "_Issuer", "_Draft"):
+for _definition in ("ResearchIdeaCompanyDraft", "_Mention", "_Draft"):
     for _property in _SCHEMA["$defs"][_definition]["properties"].values():
         _property.pop("minLength", None)
         _property.pop("maxLength", None)
@@ -108,9 +132,18 @@ Choose intent by the answer requested, not by keywords. Set metric=null except f
 - quote: a request for a share price or closing quote, not a reason for a price change.
 - unsupported: return idea=null for the refusals above, unsupported data (such as a division's
   sales, an intraday price or a forecast), or requests that need several different answers.
-For filing, quote and event, use ONLY the short lookup: idea contains companies, each
-with just ticker and name. The server supplies the answer. Never write a title, background
-or numbers for a lookup. Identify the company even when you do not know the figure.
+For filing, quote and event, use ONLY the structured lookup: idea contains companies and period.
+For each company give ticker, registered name and subject. Copy subject VERBATIM from the
+question: only the name or ticker as written, including punctuation and legal suffixes.
+Omit a possessive ending but keep apostrophes that are part of a name. Never expand a
+short name in subject. A company not named in an event question has subject=null.
+For filings, period.kind is annual by default, quarterly for the latest quarter, ttm for
+the trailing twelve months. Use the explicit target year as an integer, otherwise null.
+For quotes and events use period=null. The server supplies all values and sources.
+After all costs and taxes or bottom line means net_income. Top line means revenue.
+Percentage change, growth or shrinkage of sales is revenue_growth, NOT revenue.
+Comparing adjacent years for a single growth rate is one metric: use the later year.
+Two separate annual totals or multiple metrics are unsupported.
 Use the current US trading symbol, without exchange prefixes. If uncertain, return
 ticker=null and copy the full company name from the question, including any legal suffix.
 For explanation only, use the full answer format described below.
@@ -131,7 +164,7 @@ Give no advice about investing, trading, allocation, timing or returns."""
 
 _RETRY = """
 The previous answer failed validation. Start again from the question. Check the ticker and legal
-name of each distinct issuer. For lookups return only companies with ticker and name.
+name of each distinct issuer. For lookups return only companies and period.
 Do not change the subject or substitute a different company. If unsupported, return idea=null."""
 
 _DIRECT_ADVICE = re.compile(
@@ -249,10 +282,16 @@ async def _resolve_subject(subject: str, history: IssuerNames, *, quote: bool) -
     return None
 
 
-async def _recover_lookup(question: str, source: ResearchIntent, history: IssuerNames, count: int) -> _Lookup:
+async def _recover_lookup(
+    question: str, source: ResearchIntent, history: IssuerNames, count: int,
+    subjects: tuple[str, ...] = (),
+) -> _Lookup:
     # Only extract a company for a supported, locally parsed data request.
     # The normal scope, period and CIK checks still run before returning data.
-    if source.kind == "filing" and source.metric:
+    if subjects:
+        if source.kind not in {"filing", "quote"} or len(subjects) != count:
+            raise _InvalidAnswer(_ISSUER_MESSAGE)
+    elif source.kind == "filing" and source.metric:
         request = checked_figure_request(question, source.metric)
         subjects = figure_subjects(question, count, request)
     elif source.kind == "quote" and count == 1:
@@ -308,7 +347,7 @@ async def _checked_companies(draft: _Lookup | _Draft, history: IssuerNames) -> l
 
 async def _outline(
     question: str, history: IssuerNames, required: ResearchIntent | None,
-) -> tuple[list[ResearchIdeaCompany], FigureRequest | ResearchIntent, _Lookup | _Draft]:
+) -> tuple[list[ResearchIdeaCompany], FigureRequest | ResearchIntent, _Lookup | _Draft, tuple[str, ...]]:
     provider = _openai if settings.openai_api_key else _anthropic
     if not (settings.openai_api_key or settings.anthropic_api_key):
         raise RuntimeError("No idea provider configured")
@@ -338,10 +377,17 @@ async def _outline(
             intent = retain_source(intent, reply.intent)
             source = intent if intent.kind == "event" else required or intent
             try:
+                subjects = ()
                 if reply.idea is None:
                     if intent.kind not in {"filing", "quote"}:
                         raise UnsupportedIdea
                     draft = await _recover_lookup(question, source, history, 1)
+                elif isinstance(reply.idea, dict) and "period" in reply.idea:
+                    draft = _StructuredLookup.model_validate(reply.idea)
+                    if intent.kind in {"filing", "quote"}:
+                        subjects = draft.subjects(question)
+                        if (intent.kind == "filing") != (draft.period is not None):
+                            raise _InvalidAnswer("We couldn’t confirm the requested period.")
                 elif isinstance(reply.idea, dict) and set(reply.idea) == {"companies"}:
                     draft = _Lookup.model_validate(reply.idea)
                 else:
@@ -352,12 +398,16 @@ async def _outline(
                 except _InvalidAnswer:
                     if not isinstance(draft, _Lookup) or not reply.idea or source.kind not in {"filing", "quote"}:
                         raise
-                    draft = await _recover_lookup(question, source, history, len(draft.companies))
-                    companies = await _checked_companies(draft, history)
-                route = resolve_source(question, required, intent, companies)
+                    recovered = await _recover_lookup(question, source, history, len(draft.companies), subjects)
+                    companies = await _checked_companies(recovered, history)
+                if (isinstance(draft, _StructuredLookup) and draft.period and intent.kind == "filing"
+                        and source.kind == "filing"):
+                    route = FigureRequest(intent.metric, draft.period.kind, draft.period.year, subjects)
+                else:
+                    route = resolve_source(question, required, intent, companies)
                 if isinstance(route, ResearchIntent) and route.kind == "explanation" and not isinstance(draft, _Draft):
                     raise _InvalidAnswer("We couldn’t explain how that business works. Try rephrasing your question.")
-                return companies, route, draft
+                return companies, route, draft, subjects
             except _InvalidAnswer as exc:
                 if attempt:
                     raise UnsupportedIdea(str(exc)) from None
@@ -427,11 +477,15 @@ async def _news_answer(question: str, companies: list[ResearchIdeaCompany]) -> R
     )
 
 
-async def _data_answer(question, companies, route, history, *, recover: bool) -> ResearchIdea:
+async def _data_answer(
+    question: str, companies: list[ResearchIdeaCompany], route: FigureRequest | ResearchIntent,
+    history: IssuerNames, *, recover: bool, subjects: tuple[str, ...],
+) -> ResearchIdea:
     try:
         if isinstance(route, FigureRequest):
             return await filing_idea(question, route, companies, history=history)
-        return await quote_idea(question, companies, history=history, proposed=True)
+        return await quote_idea(question, companies, history=history, proposed=True,
+                                subject=subjects[0] if subjects else None)
     except IssuerMismatch as mismatch:
         if not recover:
             raise
@@ -439,11 +493,11 @@ async def _data_answer(question, companies, route, history, *, recover: bool) ->
         # scope failures, never a data outage, ambiguous match or missing period.
         source = ResearchIntent(kind="filing", metric=route.key) if isinstance(route, FigureRequest) else route
         try:
-            lookup = await _recover_lookup(question, source, history, len(companies))
+            lookup = await _recover_lookup(question, source, history, len(companies), subjects)
             resolved = await _checked_companies(lookup, history)
         except _InvalidAnswer:
             raise mismatch from None
-        return await _data_answer(question, resolved, route, history, recover=False)
+        return await _data_answer(question, resolved, route, history, recover=False, subjects=subjects)
 
 
 async def explore_idea(question: str) -> ResearchIdea:
@@ -467,9 +521,10 @@ async def explore_idea(question: str) -> ResearchIdea:
     async with asyncio.timeout(_SEARCH_TIMEOUT if timely else _TOTAL_TIMEOUT) as deadline:
         history = IssuerNames(_HISTORY_TIMEOUT)
         try:
-            companies, route, draft = await _outline(question, history, required)
+            companies, route, draft, subjects = await _outline(question, history, required)
             if isinstance(route, FigureRequest) or route.kind == "quote":
-                return await _data_answer(question, companies, route, history, recover=isinstance(draft, _Lookup))
+                return await _data_answer(question, companies, route, history,
+                                          recover=isinstance(draft, _Lookup), subjects=subjects)
         except FigureUnavailable as exc:
             raise UnsupportedIdea(str(exc)) from None
         if route.kind == "event":

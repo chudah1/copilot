@@ -296,6 +296,32 @@ async def test_issuer_boundaries_in_comparisons(facts, text):
     assert all(c.ticker in answer.explanation for c in companies)
 
 
+@pytest.mark.parametrize(("question", "mention", "ticker"), [
+    ("What is the revenue for a company in 2024?", "a", "A"),
+    ("Show me revenue for the year 2024", "for", "FOR"),
+    ("2024 Apple and A revenue", "Apple", "AAPL"),
+    ("Apple, FAST revenue 2024", "Apple", "AAPL"),
+    ("Apple.DE. revenue in 2024", "Apple.DE.", "AAPL"),
+    ("Apple.DE Inc revenue in 2024", "Apple.DE Inc", "AAPL"),
+    ("Apple 2024 revenue in %", "Apple", "AAPL"),
+])
+async def test_mention_cannot_absorb_scope_or_invent_an_issuer(facts, question, mention, ticker):
+    request = figures.FigureRequest("revenue", "annual", 2024, (mention,))
+    with pytest.raises(figures.FigureUnavailable):
+        await figures.filing_idea(question, request, [company(ticker, "Apple Inc.")])
+    facts.assert_not_awaited()
+
+
+async def test_two_named_fiscal_years_need_the_exact_prior_period(facts):
+    question = "Apple revenue growth from FY2023 to FY2024"
+    request = figures.FigureRequest("revenue_growth", "annual", 2024, ("Apple",))
+    assert "20.00%" in (await figures.filing_idea(question, request, [APPLE])).explanation
+    rows = facts.return_value[1]["facts"]["us-gaap"]["Revenues"]["units"]["USD"]
+    rows[0]["fy"] = 2022
+    with pytest.raises(figures.FigureUnavailable):
+        await figures.filing_idea(question, request, [APPLE])
+
+
 async def test_latest_lookup_does_not_accept_stale_results_but_explicit_history_does(facts):
     rows = facts.return_value[1]["facts"]["us-gaap"]
     rows["Revenues"]["units"]["USD"] = [_fact(100, 2022)]

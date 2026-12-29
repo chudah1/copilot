@@ -31,6 +31,7 @@ _FILLER = set("""
     close closed closing stock share shares price trading trade last latest most recent
     available quote market today current us usd dollars previous does cost
 """.split())
+_QUOTE_WORDS = _FILLER | {"you", "have", "can", "give", "worth", "finish", "finished", "regular", "session", "on"}
 
 
 def quote_request(question: str, *, proposed: bool = False) -> bool:
@@ -55,10 +56,14 @@ def quote_subject(question: str) -> str:
     return _subject(_words(question), _FILLER) if quote_request(question, proposed=True) else ""
 
 
-def _listing_subject(question: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
+def _symbol_pattern(ticker: str) -> re.Pattern:
     # "a share" must not be read as an explicit request for ticker A.
-    flags = 0 if company.ticker.lower() in _FILLER or len(company.ticker) == 1 else re.I
-    without_ticker, explicit = re.subn(listing_pattern(company.ticker), " ", question, count=1, flags=flags)
+    flags = 0 if ticker.lower() in _QUOTE_WORDS or len(ticker) == 1 else re.I
+    return re.compile(listing_pattern(ticker), flags)
+
+
+def _listing_subject(question: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
+    without_ticker, explicit = _symbol_pattern(company.ticker).subn(" ", question, count=1)
     return _subject(_words(without_ticker), _FILLER), bool(explicit)
 
 
@@ -70,10 +75,39 @@ def direct_quote(question: str, companies: list[ResearchIdeaCompany]) -> bool:
     return (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject)
 
 
-async def _explicit_listing(question: str, company: ResearchIdeaCompany, history: IssuerNames) -> bool:
+def _quoted_listing(question: str, mention: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
+    """Remove only the named span. Every other word must still describe a US close."""
+    if not mention or re.search(r"[^\w\s$?!.,:'’()&-]", question):
+        raise FigureUnavailable(_UNSUPPORTED)
+    pattern = rf"(?<![\w.-]){re.escape(mention)}(?!\w|[.-]\w)(?:['’]s)?"
+    rest, count = re.subn(pattern, " ", question)
+    if count != 1 or not quote_request(rest, proposed=True) or set(_words(rest).split()) - _QUOTE_WORDS:
+        raise FigureUnavailable(_UNSUPPORTED)
+    # Don't discard "A" as an article when it could be another ticker or a class.
+    if "&" in rest or re.search(r"[,.-]\s*[Aa]\b", rest):
+        raise FigureUnavailable(_UNSUPPORTED)
+
+    name = re.sub(r"['’]s$", "", mention)
+    if _symbol_pattern(company.ticker).fullmatch(name):
+        return "", True
+    # A possessive can be part of a registered name, not just a suffix.
+    return (mention if current_issuer_name(company.ticker, company.cik, company.name, mention) else name), False
+
+
+async def _explicit_listing(question: str, company: ResearchIdeaCompany, history: IssuerNames,
+                            mention: str | None = None) -> bool:
     # A historical date, intraday qualifier, second company or other extra
     # term must not silently turn into a last-close lookup.
-    subject, explicit = _listing_subject(question, company)
+    subject, explicit = (_listing_subject(question, company) if mention is None
+                         else _quoted_listing(question, mention, company))
+    # Currency markers aren't tickers. A foreign exchange suffix can resemble
+    # a legal ending after normalisation, even in something like "Name.DE Inc".
+    if explicit and company.ticker in {"USD", "US"}:
+        raise FigureUnavailable(_UNSUPPORTED)
+    if not explicit and (subject.casefold() in _QUOTE_WORDS
+                         or re.search(r"\w[.-](?:de|nv|co)\b", question, re.I)
+                         or _words(subject).endswith((" de", " nv"))):
+        raise FigureUnavailable(_UNSUPPORTED)
     if (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject):
         return explicit
     if not await history.matches(company.ticker, company.cik, company.name, subject):
@@ -82,14 +116,15 @@ async def _explicit_listing(question: str, company: ResearchIdeaCompany, history
 
 
 async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
-                     history: IssuerNames | None = None, proposed: bool = False) -> ResearchIdea:
+                     history: IssuerNames | None = None, proposed: bool = False,
+                     subject: str | None = None) -> ResearchIdea:
     if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
         raise FigureUnavailable("We couldn’t look up share prices. Market data isn’t available here.")
     text = _words(question)
     if len(companies) != 1 or not quote_request(question, proposed=proposed):
         raise FigureUnavailable(_UNSUPPORTED)
     company = companies[0]
-    explicit = await _explicit_listing(question, company, history or IssuerNames())
+    explicit = await _explicit_listing(question, company, history or IssuerNames(), subject)
     ticker = company.ticker
     now = datetime.now(timezone.utc)
     eastern = now.astimezone(ZoneInfo("America/New_York"))

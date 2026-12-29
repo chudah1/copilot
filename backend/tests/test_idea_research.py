@@ -1072,6 +1072,86 @@ async def test_identity_alone_cannot_answer_a_business_question(client, model, w
     web[0].assert_not_awaited()
 
 
+def _structured(subject, metric="revenue", year=2024, period="annual", ticker="NFLX"):
+    return _reply({
+        "companies": [{"ticker": ticker, "name": "Netflix Inc.", "subject": subject}],
+        "period": {"kind": period, "year": year} if metric else None,
+    }, "filing" if metric else "quote", metric)
+
+
+@pytest.mark.parametrize(("question", "metric", "value"), [
+    ("Show me the full-year net sales figure for Netflix in 2024", "revenue", "$120"),
+    ("What was Netflix’s bottom line for 2024?", "net_income", "-$5"),
+    ("After expenses and taxes, how much did Netflix earn in 2024?", "net_income", "-$5"),
+    ("By what percentage did Netflix's top line change from 2023 to 2024?", "revenue_growth", "20.00%"),
+    ("Did Netflix sales grow or shrink in 2024 compared with 2023?", "revenue_growth", "20.00%"),
+    ("Where did Netflix shares finish the last trading session?", None, "$35"),
+])
+async def test_structured_lookup_keeps_the_original_question_and_uses_verified_data(
+    client, model, renamed_company, question, metric, value,
+):
+    from tests.test_company_research import facts_payload
+
+    renamed_company[1].return_value = ("1", {**facts_payload(restatement=False), "cik": 1})
+    model[2].content = _structured("Netflix", metric)
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["question"] == question and value in answer["explanation"]
+    assert answer["sources"] and answer["companies"][0]["cik"] == "1"
+    model[1].assert_awaited_once()
+
+
+@pytest.mark.parametrize(("question", "subject", "metric", "year"), [
+    ("Netflix's streaming revenue in 2024", "Netflix", "revenue", 2024),
+    ("Netflix UK sales for 2024", "Netflix", "revenue", 2024),
+    ("Netflix.DE revenue in 2024", "Netflix.DE", "revenue", 2024),
+    ("Netflix.DE revenue in 2024", "Netflix", "revenue", 2024),
+    ("Netflix revenue in 2024", "Netflix", "revenue", 2023),
+    ("Netflix revenue in 2024", "Netflix", "revenue", None),
+    ("Netflix revenue in 2024", "Netflix", "net_income", 2024),
+    ("Netflix revenue in 2024", "Netflix", "revenue_growth", 2024),
+    ("Compare Netflix and Apple sales in 2024", "Netflix", "revenue", 2024),
+    ("Apple sales for 2024", "Netflix", "revenue", 2024),
+    ("Netflix adjusted profit after taxes in 2024", "Netflix", "net_income", 2024),
+    ("Netflix revenue growth from 2022 to 2024", "Netflix", "revenue_growth", 2024),
+    ("Netflix revenue growth from 2024 to 2023", "Netflix", "revenue_growth", 2024),
+    ("Netflix revenue growth from 2023 to 2024 in dollars", "Netflix", "revenue_growth", 2024),
+    ("Netflix sales and growth for 2024", "Netflix", "revenue_growth", 2024),
+    ("Netflix revenue in 2024 and the previous fiscal year", "Netflix", "revenue", 2024),
+    ("Netflix revenue for 2023 and 2024", "Netflix", "revenue_growth", 2024),
+    ("What was the Netflix share price last month?", "Netflix", None, None),
+])
+async def test_structured_lookup_never_drops_original_qualifiers(
+    client, model, renamed_company, question, subject, metric, year,
+):
+    model[2].content = _structured(subject, metric, year)
+    response = await client.post(_URL, json={"question": question})
+    assert response.status_code == 422, response.text
+    for lookup in renamed_company[1:]:
+        lookup.assert_not_awaited()
+
+
+async def test_event_without_a_named_subject_still_honours_a_direct_lookup(client, model, renamed_company, web):
+    model[2].content = _reply({
+        "companies": [{"name": "Netflix", "ticker": "NFLX", "subject": None}], "period": None,
+    }, "event")
+    response = await client.post(_URL, json={"question": "Netflix stock price"})
+    assert response.status_code == 200 and response.json()["mode"] == "market"
+    web[0].assert_not_awaited()
+
+
+async def test_recovered_ticker_still_checks_mention_and_period(client, model, renamed_company):
+    model[2].content = _structured("Netflix", ticker=None)
+    response = await client.post(_URL, json={"question": "How much revenue did all of Netflix generate in 2024?"})
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["ticker"] == "NFLX"
+    model[2].content = _structured("Netflix", ticker=None, period="quarterly")
+    response = await client.post(_URL, json={"question": "Netflix annual revenue in 2024"})
+    assert response.status_code == 422
+    renamed_company[1].assert_awaited_once_with("NFLX")
+
+
 @pytest.mark.parametrize("title", [
     "Netflix revenue in 2024", "NFLX FY2024 revenue", "Netflix 2024 revenue",
 ])

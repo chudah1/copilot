@@ -55,6 +55,41 @@ def listings(monkeypatch):
     return directory
 
 
+@pytest.mark.parametrize("suffix", ["Holdings, Inc.", "Group PLC"])
+async def test_complete_business_name_can_omit_parent_suffix(listings, suffix):
+    listings["0"]["title"] = f"North Shore {suffix}"
+    issuer = await edgar.get_sec_issuer("ABC")
+    assert edgar.current_issuer_name(*issuer, "North Shore")
+    assert edgar.issuer_name_key("North Shore") != edgar.issuer_name_key(issuer[2])
+    for subject in ("North", "Shore", "North Sh", "North Shore UK", "North Shore.DE",
+                    "North Shore Inc.", "North Shore services", "North Shore adjusted"):
+        assert not edgar.current_issuer_name(*issuer, subject)
+
+
+@pytest.mark.parametrize("other", ["North Shore Inc.", "North Shore Group", "North Shore Logistics", "NorthShore"])
+async def test_short_business_name_must_not_point_to_another_issuer(listings, monkeypatch, other):
+    listings["0"]["title"] = "North Shore Holdings, Inc."
+    listings["1"]["title"] = other
+    issuer = await edgar.get_sec_issuer("ABC")
+    assert not edgar.current_issuer_name(*issuer, "North Shore")
+    listings["1"]["cik_str"] = 123
+    monkeypatch.setattr(edgar, "_ticker_directory_expires", 0.0)
+    issuer = await edgar.get_sec_issuer("ABC")
+    assert edgar.current_issuer_name(*issuer, "North Shore")
+
+
+async def test_possessive_in_short_name_keeps_the_s_and_requires_one_owner(listings, monkeypatch):
+    listings["0"]["title"] = "QUINCYS BAKERY INC"
+    issuer = await edgar.get_sec_issuer("ABC")
+    assert edgar.current_issuer_name(*issuer, "Quincy’s")
+    assert edgar.current_issuer_name(*issuer, "Quincy's")
+    assert not edgar.current_issuer_name(*issuer, "Quincy")
+    listings["1"]["title"] = "Quincy's Hardware Ltd."
+    monkeypatch.setattr(edgar, "_ticker_directory_expires", 0.0)
+    issuer = await edgar.get_sec_issuer("ABC")
+    assert not edgar.current_issuer_name(*issuer, "Quincy’s")
+
+
 async def test_name_index_uses_active_unique_issuers_not_similarity_or_stale_names(listings):
     data = (
         b"OLD: BRAND, INC.:0000000123:\r\nOLD: BRAND, INC.:0000000123:\n"

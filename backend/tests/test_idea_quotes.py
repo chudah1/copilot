@@ -115,6 +115,85 @@ async def test_model_can_identify_shorthand_for_a_verified_listing(provider, que
     assert answer.mode == "market" and "142.25" in answer.explanation
 
 
+@pytest.mark.parametrize(("question", "subject"), [
+    ("What’s the most recent closing price you have for Apple?", "Apple"),
+    ("Where did Apple shares finish the last trading session?", "Apple"),
+    ("What was AAPL’s last regular-session closing price in USD?", "AAPL"),
+    ("How much was one share of Apple worth at market close?", "Apple"),
+    ("Where did shares of Apple Inc. close?", "Apple Inc."),
+])
+async def test_exact_mention_keeps_conversational_words_out_of_issuer(provider, question, subject):
+    answer = await quotes.quote_idea(question, [APPLE], proposed=True, subject=subject)
+    assert answer.question == question and answer.mode == "market"
+    assert "US$142.25" in answer.explanation
+    provider[1].assert_awaited_once()
+
+
+@pytest.mark.parametrize(("question", "subject"), [
+    ("What was the last close for Apple in 2023?", "Apple"),
+    ("Where did Apple finish trading yesterday?", "Apple"),
+    ("What was Apple’s last after-hours price?", "Apple"),
+    ("What's Apple's latest share price in pounds?", "Apple"),
+    ("What was Apple’s closing price in €?", "Apple"),
+    ("What’s the closing price of Apple and Apple Hospitality?", "Apple"),
+    ("What was the price of Apple's bonds?", "Apple"),
+    ("What’s Apple’s share price in Germany?", "Apple"),
+    ("What did Apple.DE close at?", "Apple.DE"),
+    ("What did Apple.CO close at?", "Apple.CO"),
+    ("What did Apple.CO. close at?", "Apple.CO."),
+    ("What was Apple.DE Inc stock price?", "Apple.DE Inc"),
+    ("What was Apple.CO Inc stock price?", "Apple.CO Inc"),
+    ("AAPL - A price", "AAPL"),
+    ("Apple, A last closing price", "Apple"),
+    ("What did Apple close at?", "AAPL"),
+    ("What did PineApple close at?", "Apple"),
+    ("What did AAPL-A close at?", "AAPL"),
+    ("What did MSFT close at?", "MSFT"),
+    ("How much is Apple worth?", "Apple"),
+    ("Apple", "Apple"),
+])
+async def test_mention_cannot_hide_an_unsupported_request(provider, question, subject):
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea(question, [APPLE], proposed=True, subject=subject)
+    for lookup in provider:
+        lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("question", "mention", "ticker"), [
+    ("What is the stock price on the market?", "on", "ON"),
+    ("What is the price of a share in USD?", "USD", "USD"),
+    ("How much can a share cost at market close?", "can", "CAN"),
+    ("What was Example.DE Inc stock price?", "Example.DE Inc", "EX"),
+    ("What was Example.CO Inc stock price?", "Example.CO Inc", "EX"),
+])
+@pytest.mark.parametrize("structured", [False, True])
+async def test_grammatical_and_currency_words_are_not_listings(provider, question, mention, ticker, structured):
+    company = APPLE.model_copy(update={"ticker": ticker, "name": "Example Inc."})
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea(question, [company], proposed=True, subject=mention if structured else None)
+    provider[0].assert_not_awaited()
+
+
+@pytest.mark.parametrize("ticker", ["ON", "FAST", "COST"])
+async def test_explicit_word_tickers_still_work(provider, ticker):
+    company = APPLE.model_copy(update={"ticker": ticker, "name": "Example Inc."})
+    provider[0].return_value["listed_symbols"] = [ticker]
+    provider[1].return_value["Meta Data"]["2. Symbol"] = ticker
+    answer = await quotes.quote_idea(f"{ticker} last close", [company], proposed=True, subject=ticker)
+    assert answer.title.startswith(ticker)
+
+
+async def test_mention_must_identify_an_explicit_share_class(provider):
+    company = APPLE.model_copy(update={"ticker": "DUAL-A", "name": "Twin Holdings Inc", "cik": "1"})
+    provider[0].return_value = {"listed_symbols": ["DUAL-A", "DUAL-B"], "exchange": "NYSE", "cik": "1"}
+    provider[1].return_value["Meta Data"]["2. Symbol"] = "DUAL-A"
+    with pytest.raises(FigureUnavailable, match="which listing"):
+        await quotes.quote_idea("Twin Holdings last close?", [company], proposed=True, subject="Twin Holdings")
+    provider[1].assert_not_awaited()
+    answer = await quotes.quote_idea("DUAL.A last close?", [company], proposed=True, subject="DUAL.A")
+    assert answer.title.startswith("DUAL-A")
+
+
 @pytest.mark.parametrize("question", [
     "Apple", "What is Apple?", "Why did Apple’s share price fall today?", "Apple price in 2024",
     "Microsoft close", "iPhone price", "Apple after-hours quote", "Apple and Tesla price",

@@ -25,6 +25,7 @@ class FigureRequest:
     key: str
     period: str
     year: int | None = None
+    subjects: tuple[str, ...] = ()
 
 
 _METRICS = {
@@ -143,14 +144,122 @@ def checked_figure_request(question: str, metric: str) -> FigureRequest:
     if (not request or request.key != metric or len(_METRIC.findall(text)) > 1
             or (_YOY.search(text) and metric != "revenue_growth")):
         raise FigureUnavailable("We couldn’t match one reported figure. Ask for one metric at a time.")
+    _check_period(text, request)
+    return request
+
+
+def _check_period(text: str, request: FigureRequest) -> None:
     remaining = _YEAR.sub(" ", _TRAILING.sub(" ", text, count=1), count=1)
     if (_UNSUPPORTED_PERIOD.search(remaining) or _YEAR.search(remaining) or re.search(r"\b\d+\b", remaining)
             or (request.period != "annual" and (request.year or _ANNUAL.search(text)))
             or (request.period == "ttm" and re.search(r"\bquarter(?:ly)?\b", remaining))
             or (request.year and request.year > datetime.now(timezone.utc).year)
-            or (request.year and re.search(r"\b(?:last|previous) year\b", text))):
+            or (request.year and re.search(r"\b(?:last|previous) (?:fiscal |financial )?year\b", text))):
         raise FigureUnavailable("We couldn’t match that period. Try the latest quarter or a full fiscal year.")
-    return request
+
+
+_SCOPE_ERROR = "We couldn’t match that figure to a company. Try its full name or US ticker."
+_METRIC_ERROR = "We couldn’t match one reported figure. Ask for one metric at a time."
+_PERIOD_ERROR = "We couldn’t match that period. Try the latest quarter or a full fiscal year."
+
+
+def _without_issuers(question: str, subjects: tuple[str, ...]) -> str:
+    """Only remove spans present once, at whole-name boundaries, without overlaps."""
+    spans = []
+    for subject in subjects:
+        pattern = rf"(?<![\w.-]){re.escape(subject)}(?!\w|[.-]\w)(?:['’]s)?"
+        matches = list(re.finditer(pattern, question))
+        if (len(matches) != 1 or not subject
+                or re.search(r"(?:[.\s-](?:de|nv)|[.-]co)\b", subject, re.I)
+                or subject.casefold() in _FILLER and not subject.isupper()
+                or subject.casefold() == "usd"):
+            raise FigureUnavailable(_SCOPE_ERROR)
+        spans.append(matches[0].span())
+    end = len(question)
+    for start, stop in sorted(spans, reverse=True):
+        if stop > end:
+            raise FigureUnavailable(_SCOPE_ERROR)
+        question = question[:start] + " " + question[stop:]
+        end = start
+    if re.search(r"[^\w\s$%?!.,:'’()&–—-]", question):
+        raise FigureUnavailable(_SCOPE_ERROR)
+    return _figure_words(question.replace("%", " percent ").replace("$", " usd "))
+
+
+def _bound_period(text: str, request: FigureRequest) -> str:
+    """Bind a proposed period to the original dates, not to model-supplied dates."""
+    years = list(_YEAR.finditer(text))
+    if len(years) == 2 and request.key == "revenue_growth":
+        # A single rate may name both endpoints. Never substitute YoY for a
+        # multi-year change or report two raw years as a single growth rate.
+        first, second = years
+        a, b = int(first[1]), int(second[1])
+        join = text[first.end():second.start()].strip()
+        if join == "to" and b == a + 1:
+            remove = first
+        elif join in {"compared with", "compared to", "vs", "versus", "against"} and a == b + 1:
+            remove = second
+        else:
+            raise FigureUnavailable(_PERIOD_ERROR)
+        text = text[:remove.start()] + text[remove.end():]
+    year = _YEAR.search(text)
+    quarterly = re.search(r"\bquarter(?:ly)?\b", text)
+    period = "ttm" if _TRAILING.search(text) else "quarterly" if quarterly else "annual"
+    if period != request.period or (int(year[1]) if year else None) != request.year:
+        raise FigureUnavailable(_PERIOD_ERROR)
+    _check_period(text, request)
+    return " ".join(_YEAR.sub(" ", _TRAILING.sub(" ", text)).split())
+
+
+_DATA_WORDS = _FILLER | set("figure figures all overall by over can you get find quarter quarterly".split())
+
+
+def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
+    """Require positive evidence for the metric and account for every qualifier.
+
+    Company spans and periods have already been removed. Unknown words can
+    still narrow a request to a product, geography or adjusted measure.
+    """
+    if metric in {"revenue_growth", "operating_margin", "gross_margin", "current_ratio"} and (
+        re.search(r"\b(?:usd|dollars?)\b", text)
+    ):
+        raise FigureUnavailable(_METRIC_ERROR)
+    text = re.sub(r"\b(?:net sales|top line)\b", "revenue", text)
+    text = re.sub(r"\b(?:operating|gross) (?:profit )?margins\b",
+                  lambda match: match[0][:-1], text)
+    text = re.sub(r"\bbottom line(?: profit)?\b", "net income", text)
+    text, after_tax = re.subn(r"\bafter (?:all )?(?:(?:its )?(?:expenses|costs) and )?tax(?:es)?\b", " ", text)
+    if after_tax and metric != "net_income":
+        raise FigureUnavailable(_METRIC_ERROR)
+    if after_tax:
+        text = re.sub(r"\bkeep\b", " ", text)
+        if not _METRIC.search(text):
+            text = re.sub(r"\bearn(?:ed)?\b", "net income", text)
+    if not _METRIC.search(text):
+        text = re.sub(r"\b(?:bring|brought) in\b", "revenue", text)
+    text = re.sub(r"\b(?:in (?:dollars|usd)|total) (?:rather than|instead of|not) per share\b", " ", text)
+    text = re.sub(r"\b(?:across|from) all (?:its )?businesses\b", " ", text)
+    text = " ".join(text.split())
+    metrics = list(_METRIC.finditer(text))
+    if len(metrics) != 1:
+        raise FigureUnavailable(_METRIC_ERROR)
+    key = metrics[0].lastgroup
+    rest = _METRIC.sub(" ", text)
+    if key in {"revenue", "revenue_growth"}:
+        growth = re.search(r"\b(?:growth|change|grow|grew|shrink|decline|increase)\b", rest)
+        if key == "revenue_growth" or growth or _YOY.search(rest):
+            key = "revenue_growth"
+            rest = _YOY.sub(" ", rest)
+            rest = re.sub(r"\b(?:growth|change|grow|grew|(?:or )?shrink|decline|increase|"
+                          r"percent(?:age)?(?: terms)?|compared (?:with|to)|the year before)\b", " ", rest)
+    if key != metric:
+        raise FigureUnavailable(_METRIC_ERROR)
+    if key in {"operating_margin", "gross_margin"}:
+        rest = re.sub(r"\b(?:percent|percentage)\b", " ", rest)
+    if key == "revenue_growth":
+        rest = re.sub(r"\band by what\b", " ", rest)
+    if rest.split().count("and") >= company_count or set(rest.split()) - _DATA_WORDS:
+        raise FigureUnavailable(_SCOPE_ERROR)
 
 
 def _listing_token(ticker: str) -> str:
@@ -200,7 +309,16 @@ def direct_figure(question: str, companies: list[ResearchIdeaCompany]) -> bool:
 
 
 async def _check_scope(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest, history: IssuerNames):
-    subjects = _subjects(question, companies, request)
+    if request.subjects:
+        text = _without_issuers(question, request.subjects)
+        if len(request.subjects) != len(companies) or (
+            len(companies) == 1 and re.search(r"\b(?:compare|between)\b", text)
+        ):
+            raise FigureUnavailable(_SCOPE_ERROR)
+        _check_requested_metric(_bound_period(text, request), request.key, len(companies))
+        subjects = list(request.subjects)
+    else:
+        subjects = _subjects(question, companies, request)
 
     # Resolve unambiguous current names and listings first, regardless of model
     # order. Reserve SEC history lookups for the remaining complete names.
@@ -222,7 +340,7 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
             raise FigureUnavailable("We couldn’t match that figure to a company. Try its full name or US ticker.")
         company = unmatched.pop(verified.index(True))
         # A former corporate name may still refer to a product or division.
-        if not (re.search(r"\b(?:inc|incorporated|corp|corporation|limited|ltd|plc)$", subject)
+        if not (re.search(r"\b(?:inc|incorporated|corp|corporation|limited|ltd|plc)$", _words(subject))
                 or re.search(r"\b(?:company wide|consolidated)\b", _words(question))):
             raise FigureUnavailable(
                 f"We couldn’t tell if you meant the whole company. For {company.name}, ask using {company.ticker}."
@@ -244,6 +362,9 @@ def _subject(part: str, filler: set[str]) -> str:
 
 
 def _current_name(subject: str, company: ResearchIdeaCompany) -> bool:
+    if re.fullmatch(listing_pattern(company.ticker), subject, re.I):
+        return True
+    subject = subject.casefold()
     ticker = _listing_token(company.ticker)
     if subject == ticker:
         return True
@@ -292,7 +413,7 @@ def _amount(number: float, unit: str) -> str:
 
 async def filing_idea(question: str, request: FigureRequest, companies: list[ResearchIdeaCompany], *,
                       history: IssuerNames | None = None) -> ResearchIdea:
-    if checked_figure_request(question, request.key) != request:
+    if not request.subjects and checked_figure_request(question, request.key) != request:
         raise FigureUnavailable()
     today = datetime.now(timezone.utc).date()
     text = _words(question)
@@ -326,6 +447,14 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
                 or not metric or metric["value"] is None
                 or not isfinite(metric["value"]) or not any(s["period_end"] == end for s in metric["sources"])):
             raise FigureUnavailable()
+        if request.key == "revenue_growth" and year and len(_YEAR.findall(text)) == 2:
+            prior = {s["period_end"] for s in metric["sources"] if s["period_end"] != end}
+            if fiscal_end:
+                valid = prior == {_fiscal_end(facts, year - 1, today)}
+            else:
+                valid = len(prior) == 1 and next(iter(prior)).year == year - 1
+            if not valid:
+                raise FigureUnavailable()
         # Missing or discontinued reporting must not present an old period as
         # current. Allow a reporting lag after each normal filing interval.
         if not year and (today - end).days > (548 if request.period == "annual" else 183):

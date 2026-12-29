@@ -338,7 +338,7 @@ async def _load_ticker_cik_map() -> dict[str, str]:
             _ticker_retry_after = time.monotonic() + 60
             raise
         _ticker_names, _ticker_cik_cache = names, mapping
-        _current_name_owners.clear()  # Rebuilt lazily on the first historical match.
+        _current_name_owners.clear()  # Rebuilt lazily for short and former names.
         _word_owners.clear()
         _ticker_retry_after = 0.0
         _ticker_directory_expires = time.monotonic() + 24 * 60 * 60
@@ -405,21 +405,49 @@ def issuer_name_key(name: str) -> str:
     return "".join(c for c in name if c.isalnum())
 
 
+def _name_words(text: str) -> list[str]:
+    # An apostrophe inside a name is punctuation, not a reason to lose the s.
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text.casefold().replace("&", " and "))
+    return re.findall(r"\w+", text.removeprefix("the "))
+
+
+def _name_owners(directory: Mapping[str, str]) -> dict[str, set[str]]:
+    if not _current_name_owners:
+        for symbol, title in _ticker_names.items():
+            _current_name_owners.setdefault(issuer_name_key(title), set()).add(directory[symbol])
+    return _current_name_owners
+
+
 def current_issuer_name(ticker: str, cik: str | None, name: str, subject: str) -> bool:
     """Short names in user questions need a unique owner. Model output still needs full verification."""
     key = issuer_name_key(subject)
     if not key:
         return False
-    if key == issuer_name_key(name):
+    full = issuer_name_key(name)
+    if key == full:
         return True
     if (not cik or not _ticker_cik_cache or _ticker_cik_cache.get(ticker) != cik
-            or len(key) < 4 or key != subject.casefold() or key not in re.findall(r"\w+", name.casefold())):
+            or _ticker_names.get(ticker) != name or len(key) < 4
+            or _ticker_cik_cache.get(key.upper(), cik) != cik):
+        return False
+    words, mentioned = _name_words(name), _name_words(subject)
+    if "".join(mentioned) != key:
+        return False
+    # Only the entire business name may stand for a multi-word parent.
+    # Keep this out of issuer_name_key: a model's proposed legal name
+    # and the SEC's own former names still require full verification.
+    if len(mentioned) > 1:
+        if words[:len(mentioned)] != mentioned or full not in {key + "holdings", key + "group"}:
+            return False
+        names = _name_owners(_ticker_cik_cache)
+        return all(owners == {cik} for label, owners in names.items() if label.startswith(key))
+    if key not in words or {"group", "holdings"}.intersection(words[2:]):
         return False
     if not _word_owners:
         for symbol, title in _ticker_names.items():
-            for word in re.findall(r"\w+", title.casefold()):
+            for word in _name_words(title):
                 _word_owners.setdefault(word, set()).add(_ticker_cik_cache[symbol])
-    return _word_owners.get(key) == {cik} and _ticker_cik_cache.get(key.upper(), cik) == cik
+    return _word_owners.get(key) == {cik}
 
 
 def listing_pattern(ticker: str) -> str:
@@ -572,10 +600,7 @@ async def verify_sec_previous_name(symbol: str, cik: str, issuer: str, proposed:
     directory = await _load_ticker_cik_map()
     if directory.get(symbol) != cik or issuer_name_key(_ticker_names.get(symbol, "")) != issuer:
         return False
-    if not _current_name_owners:
-        for ticker, name in _ticker_names.items():
-            _current_name_owners.setdefault(issuer_name_key(name), set()).add(directory[ticker])
-    return not (_current_name_owners.get(proposed, set()) - {cik})
+    return not (_name_owners(directory).get(proposed, set()) - {cik})
 
 
 class IssuerNames:

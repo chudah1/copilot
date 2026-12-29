@@ -489,10 +489,15 @@ attempt for a correction or Anthropic fallback. The app loads the SEC issuer
 directory in the background at startup and retries on demand. It checks the
 identity of each example company, not the truth of every generated sentence.
 
-For a filing, quote or news question, the model can return just the source
-type, metric and companies. The source supplies the answer. For a filing, a
-requested year such as FY2024 is a period, not permission to invent a figure.
-Only business explanations need a full written draft.
+For a filing or quote, the model copies the company words from the question
+separately from its proposed registered name and ticker. For a filing it also
+identifies one metric, the reporting period and any explicit target year. The
+server checks what remains after removing those exact company names. It can
+accept "bottom line" as net income, but cannot drop a qualifier such as
+"per share" or "in Europe". A single growth rate can name two adjacent
+years; the filing must establish both periods. Quote requests still need
+one verified listing and a recent closing price. Only business explanations
+need a full written draft.
 
 For figures and quotes, an unusable ticker can be recovered from the original
 question. Check the current SEC directory first. If necessary, consult the
@@ -556,6 +561,14 @@ an ambiguous question. An outage or generic failure doesn't count. For answerabl
 questions, `first_intent` separately scores the live model's first choice of source
 and metric before any retry or correction. The scorecard doesn't judge the quality
 of free-form explanations or establish that real-world news is true.
+
+The [50-question benchmark](../backend/tests/eval/RESEARCH.md) runs with
+`python -m tests.eval.research_holdout`.
+This first checks that every dated fixture can supply the expected evidence
+using canonical requests. Add `--live` for a paid pass on the original wording.
+The last output line is the JSON scorecard; preceding lines are per-case
+diagnostics. After using failures to improve the application, treat this set
+as a regression test. Use new questions to measure generalisation.
 
 ### Testing an idea before the next filing
 
