@@ -13,6 +13,7 @@ from app.services.edgar import IssuerNames, get_sec_issuer, issuer_name_key
 from app.services.idea_figures import FigureRequest, FigureUnavailable, filing_idea
 from app.services.idea_guides import find_guide
 from app.services.idea_quotes import quote_idea, simple_quote
+from app.services.research_language import issuer_terms, unsafe_research_language
 from app.services.research_routing import ResearchIntent, required_source, resolve_source, retain_source
 from app.services.research_search import SearchResult, earnings_question, requested_day, search_news
 
@@ -107,32 +108,11 @@ _DIRECT_ADVICE = re.compile(
 )
 _SEARCH_UNAVAILABLE = "We couldn’t check current sources. Try again later or ask how the business works."
 _NO_EVIDENCE = "We couldn’t find a reliable source for that answer. Try naming a company or a specific event."
-_UNSAFE_COPY = re.compile(
-    r"[<>]|https?://|\b(?:overweight|underweight|outperform|"
-    r"recommend\w*|invest(?:ing)? in|(?:stock|top) picks?|price targets?|undervalued|overvalued|"
-    r"must[ -]own|go long|take a position|"
-    r"forecast\w*|predict\w*|projected|guarantee\w*|poised to|expected to|set to)\b", re.I,
-)
 _AMOUNT = re.compile(r"[%$£€]|\b(?:percent|per cent|basis points?|million|billion|trillion)\b", re.I)
 _UNSOURCED = re.compile(r"\d|\bwill\b|" + _AMOUNT.pattern, re.I)
 _NEWS_AMOUNT = re.compile(
     r"\b(?:usd|gbp|eur|dollars?|pounds?|euros?|cents?)\b|"
     r"\b(?:at|to|by|of|from|was|were|is|are|earned|reported)\s+\d+\.\d+\b", re.I,
-)
-_FINANCIAL_PREDICTION = re.compile(
-    r"\b(?:will|going to)\s+(?:\w+\s+){0,2}(?:grow|increase|decrease|gain|rise|fall|drop|"
-    r"beat|double|triple|outpace|rally|surge|crash|reach|hit|exceed|earn|trade)\b", re.I,
-)
-# Match calls to trade, ratings and securities, not e.g. "Developers sell apps".
-_TRADE_LANGUAGE = re.compile(
-    r"(?:^|[.!?;:,\n])\s*(?:please |consider )?(?:buy|sell|hold|short)\b(?![- ](?:term|form|videos?|clips?)\b)|"
-    r"\b(?:investors?|traders?|shareholders?|should|must|better to|time to|consider|i(?:['’]d| would)|you might)"
-    r"(?:\s+\w+){0,3}\s+(?:buy|sell|hold|short|buying|selling|holding|shorting)\b|"
-    r"\byou (?:can|could|may) (?:buy|sell|hold|short) (?:it\b|this\b|(?-i:[A-Z]))|"
-    r"\b(?:buy|sell|hold|short|buying|selling|holding|shorting)\b(?:\s+[\w’'-]+){0,4}\s+"
-    r"(?:shares?|stocks?|securities|equities|positions?|now|today)\b|"
-    r"\b(?:a|strong|rated|rating:?|is a good)\s+(?:buy|sell|hold)\b",
-    re.I,
 )
 _ISSUER_MESSAGE = "We couldn’t verify the company against SEC records. Try its full name or US ticker."
 _MODEL_TIMEOUT = 12.0
@@ -187,7 +167,8 @@ async def _checked_answer(question: str, draft: _Draft, history: IssuerNames) ->
     prose = [draft.title, draft.explanation, draft.counterpoint]
     for company in draft.companies:
         prose.extend([company.role, company.connection, company.check])
-    if any(_UNSOURCED.search(field) or _UNSAFE_COPY.search(field) or _TRADE_LANGUAGE.search(field) for field in prose):
+    issuers = issuer_terms(draft.companies)
+    if any(_UNSOURCED.search(field) or unsafe_research_language(field, issuers) for field in prose):
         raise _InvalidAnswer("We couldn’t give a factual answer without a forecast or trade suggestion. Try asking how the business works.")
 
     # Exact matches need only the shared SEC directory. Look up mismatches together.
@@ -261,19 +242,10 @@ async def _outline(question: str, history: IssuerNames) -> tuple[ResearchIdea, R
     raise UnsupportedIdea
 
 
-def _check_news_language(text: str) -> None:
-    # A loan guarantee is a financing arrangement, not a promise of returns.
-    copy = re.sub(
-        r"\b(?:loan guarantee|guarantee (?:supporting|for) (?:\w+ ){0,2}(?:financing|loans?|debt))\b",
-        "financing", text, flags=re.I,
-    )
-    if _UNSAFE_COPY.search(copy) or _TRADE_LANGUAGE.search(text) or _FINANCIAL_PREDICTION.search(text):
-        raise UnsupportedIdea(_NO_EVIDENCE)
-
-
-async def checked_news(question: str) -> SearchResult:
+async def checked_news(question: str, *, issuers: set[str] | None = None) -> SearchResult:
     """Use the same source and answer checks in Research and the comparison script."""
     previous = None
+    issuers = issuers or set()
     for attempt in range(2):
         try:
             result = await search_news(question, retry=bool(attempt))
@@ -282,7 +254,10 @@ async def checked_news(question: str) -> SearchResult:
         except Exception as exc:
             logger.warning("Research search unavailable (%s)", type(exc).__name__)
             raise RuntimeError(_SEARCH_UNAVAILABLE) from None
-        _check_news_language(result.text)
+        # Citation titles are visible too, but like dates they can contain
+        # figures that would be inappropriate in a generated explanation.
+        if any(unsafe_research_language(text, issuers) for text in (result.text, *(s.title for s in result.sources))):
+            raise UnsupportedIdea(_NO_EVIDENCE)
         if not (_AMOUNT.search(result.text) or _NEWS_AMOUNT.search(result.text)):
             if previous is None:
                 return result
@@ -308,7 +283,7 @@ async def _news_answer(idea: ResearchIdea) -> ResearchIdea:
     except ValueError:
         raise UnsupportedIdea("We couldn’t read that date. Use a date like 2025-10-15.") from None
     try:
-        result = await checked_news(idea.question)
+        result = await checked_news(idea.question, issuers=issuer_terms(idea.companies))
     except UnsupportedIdea:
         if not day:
             raise

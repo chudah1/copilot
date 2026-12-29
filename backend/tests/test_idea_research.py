@@ -250,6 +250,49 @@ async def test_commercial_language_does_not_require_another_model_call(client, m
     model[1].assert_awaited_once()
 
 
+async def test_business_context_is_preserved_across_draft_fields(client, model, draft, web):
+    draft.update(
+        title="How loan guarantees fund production",
+        explanation="The studio is investing in camera equipment.",
+        counterpoint="A loan guarantee protects the lender, not the studio.",
+    )
+    draft["companies"][0].update(
+        role="Film recommendations",
+        connection="Recommendation algorithms help viewers find films.",
+        check="How much is the studio investing in equipment?",
+    )
+    model[2].content = _reply(draft)
+    response = await client.post(_URL, json={"question": _QUESTION})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["mode"] == "generated" and answer["receipt"]
+    for field in ("title", "explanation", "counterpoint"):
+        assert answer[field] == draft[field]
+    for field in ("role", "connection", "check"):
+        assert answer["companies"][0][field] == draft["companies"][0][field]
+    model[1].assert_awaited_once()
+    web[0].assert_not_awaited()
+
+
+@pytest.mark.parametrize(("field", "text"), [
+    ("title", "Loan guarantees mean guaranteed profits for shareholders"),
+    ("explanation", "The studio is investing in equipment, so buy NFLX."),
+    ("counterpoint", "The bank guarantees loans. The stock will double."),
+    ("role", "Streaming subscriptions; sell DIS"),
+    ("connection", "The algorithm recommends films. I recommend buying NFLX."),
+    ("check", "The studio received loan guarantees. Should you buy its shares?"),
+])
+async def test_business_context_cannot_hide_advice_in_a_draft(client, model, draft, web, isolated, field, text):
+    target = draft if field in draft else draft["companies"][-1]
+    target[field] = text
+    model[2].content = _reply(draft, "event")
+    response = await client.post(_URL, json={"question": _NEWS})
+    assert response.status_code == 422 and text not in response.text
+    assert 1 <= model[1].await_count <= 2
+    isolated.assert_not_awaited()
+    web[0].assert_not_awaited()
+
+
 @pytest.mark.parametrize("text", [
     "Buy NFLX now.", "Investors should sell Netflix.", "Hold your shares.",
     "Short Disney.", "Netflix is a strong buy.", "You could buy the stock on dips.",
@@ -776,6 +819,50 @@ async def test_loan_guarantee_is_not_a_guaranteed_return(client, web):
     web[1].text = "The annual report described a federal guarantee supporting restart financing."
     response = await client.post(_URL, json={"question": _NEWS})
     assert response.json()["explanation"] == web[1].text
+
+
+@pytest.mark.parametrize("text", [
+    "The studio received federal loan guarantees for new equipment.",
+    "The bank guarantees loans for new equipment.",
+    "The studio is investing in camera equipment.",
+    "Recommendation algorithms help viewers find films.",
+])
+async def test_cited_business_language_keeps_the_original_text_and_sources(client, model, web, text):
+    web[1].text = text
+    source = {"title": "Studio annual report", "url": "https://example.org/report"}
+    web[1].annotations = [SimpleNamespace(type="url_citation", **source)]
+    response = await client.post(_URL, json={"question": "What is the latest news about film production?"})
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["mode"] == "web" and answer["explanation"] == text and answer["receipt"]
+    assert answer["sources"] == [source]
+    model[1].assert_awaited_once()
+    web[0].assert_awaited_once()
+
+
+@pytest.mark.parametrize("text", [
+    "The agency issued loan guarantees, so investors are guaranteed a profit.",
+    "The studio is investing in equipment, so buy NFLX.",
+    "Recommendation algorithms help viewers find films. I recommend buying NFLX.",
+    "The bank guarantees loans. The share price will double.",
+])
+async def test_citations_do_not_excuse_advice_or_promises(client, web, model, text):
+    web[1].text = text
+    response = await client.post(_URL, json={"question": _EARNINGS})
+    assert response.status_code == 422 and text not in response.text
+    model[1].assert_awaited_once()
+    web[0].assert_awaited_once()
+
+
+async def test_citation_titles_allow_reported_amounts_but_not_trade_calls(client, web):
+    title = "Quarterly results: subscriptions rose 12% in 2025"
+    web[1].annotations[0].title = title
+    result = await client.post(_URL, json={"question": _NEWS})
+    assert result.status_code == 200 and result.json()["sources"][0]["title"] == title
+    web[1].annotations[0].title = "Results are in: buy nflx now"
+    blocked = await client.post(_URL, json={"question": _NEWS})
+    assert blocked.status_code == 422 and "buy nflx" not in blocked.text
+    assert web[0].await_count == 2
 
 
 async def test_exact_day_question_requires_an_answer_for_that_day(client, web, model, draft):
