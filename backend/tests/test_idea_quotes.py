@@ -129,6 +129,67 @@ async def test_exact_mention_keeps_conversational_words_out_of_issuer(provider, 
     provider[1].assert_awaited_once()
 
 
+@pytest.mark.parametrize("subject", ["Twin Holdings", "DUAL.B", "Twin Holdings (DUAL.B)"])
+async def test_name_and_ticker_identify_one_specific_listing(provider, subject):
+    company = APPLE.model_copy(update={"ticker": "DUAL-B", "name": "Twin Holdings Inc", "cik": "1"})
+    provider[0].return_value = {"listed_symbols": ["DUAL-A", "DUAL-B"], "exchange": "NYSE", "cik": "1"}
+    provider[1].return_value["Meta Data"]["2. Symbol"] = "DUAL-B"
+    question = "What was the closing price of Twin Holdings (DUAL.B) on the New York Stock Exchange?"
+    answer = await quotes.quote_idea(question, [company], proposed=True, subject=subject)
+    assert answer.question == question and "DUAL-B closed" in answer.explanation
+    assert provider[1].await_args.kwargs["symbol"] == "DUAL-B"
+
+
+@pytest.mark.parametrize(("question", "subject"), [
+    ("What was Apple's closing price on Nasdaq?", "Apple"),
+    ("Where did Apple shares close at the end of the last trading day?", "Apple"),
+    ("What was AAPL worth at the end of the regular trading session?", "AAPL"),
+    ("What did Apple Inc. (AAPL) close at on the NASDAQ?", "Apple Inc."),
+])
+async def test_verified_venue_and_regular_session_are_compatible_with_a_daily_close(provider, question, subject):
+    answer = await quotes.quote_idea(question, [APPLE], proposed=True, subject=subject)
+    assert answer.question == question and "US$142.25" in answer.explanation
+
+
+@pytest.mark.parametrize(("question", "subject"), [
+    ("What was Apple’s last closing price on NYSE?", "Apple"),
+    ("What was Apple’s closing price on Nasdaq and NYSE?", "Apple"),
+    ("What was AAPL's close on the London Stock Exchange?", "AAPL"),
+    ("What was Apple's price at the end of last month?", "Apple"),
+    ("Where did Apple close at the end of extended trading?", "Apple"),
+    ("Apple (MSFT) last close?", "Apple"),
+    ("Microsoft (AAPL) last close?", "AAPL"),
+    ("COST (AAPL) last close?", "AAPL"),
+    ("Apple (AAPL), A last close?", "Apple"),
+    ("Apple (AAPL), ON last close?", "Apple"),
+    ("Apple (AAPL) vs X share price?", "AAPL"),
+    ("Apple (AAPL) COST closing price?", "Apple"),
+    ("Apple (AAPL) price on NYSE American?", "Apple"),
+    ("Apple (AAPL) price on Nasdaq (after hours)?", "AAPL"),
+    ("Apple (AAPL) price for the last day of 2024?", "AAPL"),
+    ("Apple (AAPL) price in CAD?", "AAPL"),
+    ("Apple (AAPL) share price?", "price"),
+    ("Apple (AAPL).DE closing price?", "Apple"),
+    ("Apple.DE (AAPL) closing price?", "Apple.DE"),
+    ("Apple (AAPL) after-hours closing price?", "Apple"),
+    ("Apple (AAPL) and Microsoft closing prices?", "AAPL"),
+    ("Apple (AAPL) price on Nasdaq in euros?", "Apple (AAPL)"),
+])
+async def test_listing_and_session_details_must_agree_before_fetching_a_price(provider, question, subject):
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea(question, [APPLE], proposed=True, subject=subject)
+    provider[1].assert_not_awaited()
+
+
+async def test_parenthetical_class_cannot_override_the_selected_ticker(provider):
+    company = APPLE.model_copy(update={"ticker": "DUAL-B", "name": "Twin Holdings Inc", "cik": "1"})
+    provider[0].return_value = {"listed_symbols": ["DUAL-A", "DUAL-B"], "exchange": "NYSE", "cik": "1"}
+    with pytest.raises(FigureUnavailable):
+        await quotes.quote_idea("What was Twin Holdings (DUAL.A) worth at market close?",
+                                [company], proposed=True, subject="Twin Holdings")
+    provider[1].assert_not_awaited()
+
+
 @pytest.mark.parametrize(("question", "subject"), [
     ("What was the last close for Apple in 2023?", "Apple"),
     ("Where did Apple finish trading yesterday?", "Apple"),

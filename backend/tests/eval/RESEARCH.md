@@ -48,6 +48,19 @@ The second run is a regression result. I had already seen the failures.
 It doesn't measure performance on another unseen set, live data retrieval
 or the factual quality of free-form explanations.
 
+## Second holdout: 53 different companies
+
+The [next 50 questions](research_generalisation.py) scored **40/50** on the
+first run and **49/50** after the validation changes. The model identified
+the source and metric on all 44 answerable questions in both runs. The
+validator still needed to recognise equivalent formulas and distinguish a
+comparison between companies from a sale by one company to another.
+
+One case exposed a problem in the test itself. The question specifies NYSE
+but the mock SEC record says Nasdaq. The grader expects a price. Research
+refused the conflicting listing and passed an offline replay when only the
+venue changed. The original test and its failed score are preserved.
+
 ## Run it
 
 From `backend/` with the project dependencies installed:
@@ -55,10 +68,12 @@ From `backend/` with the project dependencies installed:
 ```sh
 # Check fixture coverage without a model, then exercise the grader's controls.
 python -m tests.eval.research_holdout
+python -m tests.eval.research_generalisation
 python -m pytest -q tests/eval/test_research_evals.py
 
 # Paid: requires OPENAI_API_KEY. Up to two model attempts per question.
 python -m tests.eval.research_holdout --live
+python -m tests.eval.research_generalisation --live
 ```
 
 The live command prints a diagnostic row for each question, then a JSON

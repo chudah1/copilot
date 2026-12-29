@@ -312,6 +312,109 @@ async def test_mention_cannot_absorb_scope_or_invent_an_issuer(facts, question, 
     facts.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("question", "metric"), [
+    ("Apple gross profit as a percentage of sales in 2024", "gross_margin"),
+    ("Apple operating profit divided by revenue in 2024", "operating_margin"),
+    ("Apple current assets divided by current liabilities in 2024", "current_ratio"),
+    ("What was Apple's cash from operations in 2024?", "operating_cash_flow"),
+])
+def test_unambiguous_metric_formulas_route_without_trusting_a_model(question, metric):
+    expected = figures.FigureRequest(metric, "annual", 2024)
+    assert figures.figure_request(question) == expected
+    assert figures.checked_figure_request(question, metric) == expected
+    assert figures.direct_figure(question, [APPLE])
+
+
+@pytest.mark.parametrize(("question", "metric", "expected"), [
+    ("What percentage of Apple's net sales remained after cost of goods sold in 2024?", "gross_margin", "40.00%"),
+    ("Apple gross profit as a percentage of revenue in FY2024", "gross_margin", "40.00%"),
+    ("Apple operating margin for 2024 expressed as a percent of sales", "operating_margin", "25.00%"),
+    ("What was the ratio of Apple's current assets to current liabilities at FY2024 year-end?",
+     "current_ratio", "1.50×"),
+    ("Apple current assets divided by current liabilities in 2024", "current_ratio", "1.50×"),
+    ("How much cash did Apple generate from operating activities in 2024?", "operating_cash_flow", "$62"),
+    ("Show cash provided by operations for Apple for FY2024", "operating_cash_flow", "$62"),
+    ("By what percentage did Apple's FY2024 sales increase from FY2023?", "revenue_growth", "20.00%"),
+])
+async def test_financial_definitions_bind_to_the_same_filed_metric(facts, question, metric, expected):
+    tags = facts.return_value[1]["facts"]["us-gaap"]
+    for tag, amount in (("GrossProfit", 48), ("OperatingIncomeLoss", 30), ("AssetsCurrent", 90),
+                        ("LiabilitiesCurrent", 60), ("NetCashProvidedByUsedInOperatingActivities", 62)):
+        row = _fact(amount, 2024)
+        if tag in {"AssetsCurrent", "LiabilitiesCurrent"}:
+            row.pop("start")
+        tags[tag] = {"units": {"USD": [row]}}
+    request = figures.FigureRequest(metric, "annual", 2024, ("Apple",))
+    answer = await figures.filing_idea(question, request, [APPLE])
+    assert answer.question == question and expected in answer.explanation
+    assert len(answer.sources) == (2 if metric == "revenue_growth" else 1)
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("Apple gross profit as a percentage of operating income in FY2024", "gross_margin"),
+    ("Apple gross profit as a percentage of sales in FY2024", "operating_margin"),
+    ("Apple gross margin and revenue in 2024", "gross_margin"),
+    ("Apple gross margin as a percentage of sales in dollars in 2024", "gross_margin"),
+    ("Apple gross margin as a percentage of UK sales in 2024", "gross_margin"),
+    ("Apple profit as a percentage of revenue in 2024", "net_income"),
+    ("Apple net income in 2024 as a percentage of sales", "net_income"),
+    ("What percentage of Apple sales was spent on cost of goods sold in 2024?", "gross_margin"),
+    ("Apple current liabilities divided by current assets in 2024", "current_ratio"),
+    ("Apple current assets minus current liabilities in 2024", "current_ratio"),
+    ("Apple current ratio expressed as a percentage in 2024", "current_ratio"),
+    ("Apple cash from investing activities in 2024", "operating_cash_flow"),
+    ("Apple cash generated from services operations in 2024", "operating_cash_flow"),
+    ("Apple cash from operations per share in 2024", "operating_cash_flow"),
+    ("Apple cash from operations in FY2024", "free_cash_flow"),
+    ("Apple 2024 sales change from 2022", "revenue_growth"),
+    ("Apple 2024 sales change from 2025", "revenue_growth"),
+    ("Apple 2024 sales change from Q4 2023", "revenue_growth"),
+    ("Apple 2024 sales from 2023", "revenue_growth"),
+    ("Apple 2024 sales increase from 2023 in dollars", "revenue_growth"),
+])
+async def test_wrong_definition_or_period_never_reaches_filings(facts, question, metric):
+    request = figures.FigureRequest(metric, "annual", 2024, ("Apple",))
+    with pytest.raises(figures.FigureUnavailable):
+        await figures.filing_idea(question, request, [APPLE])
+    facts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("question", [
+    "What did Apple and Microsoft each report in net income for FY2024?",
+    "Show net income for both Apple and Microsoft in 2024.",
+    "What was net income for Apple and Microsoft respectively in FY2024?",
+])
+async def test_shared_metric_applies_to_each_verified_issuer(facts, question):
+    request = figures.FigureRequest("net_income", "annual", 2024, ("Microsoft", "Apple"))
+    answer = await figures.filing_idea(question, request, [MICROSOFT, APPLE])
+    assert answer.explanation.count("net income was -$5") == 2
+    assert facts.await_count == 2
+
+
+async def test_possessive_can_be_in_the_copied_span_or_part_of_the_name(facts):
+    companies = [company("TY", "Twin Yard Inc."), company("MS", "Macy's Inc.")]
+    question = "What were Twin-Yard’s and Macy's revenues for 2024?"
+    request = figures.FigureRequest("revenue", "annual", 2024, ("Twin-Yard’s", "Macy's"))
+    answer = await figures.filing_idea(question, request, companies)
+    assert answer.explanation.count("revenue was $120") == 2
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("Apple revenue from Microsoft in FY2024", "revenue"),
+    ("Apple sales to Microsoft in 2024", "revenue"),
+    ("Compare Apple FY2023 to Microsoft FY2024 revenue growth", "revenue_growth"),
+    ("Apple and Microsoft each reported revenue for 2023 and 2024", "revenue"),
+    ("Apple and Microsoft each division revenue in FY2024", "revenue"),
+    ("Apple and Microsoft revenue and growth in FY2024", "revenue_growth"),
+    ("Apple and Microsoft revenue in 2024 and 2023 respectively", "revenue_growth"),
+])
+async def test_two_issuers_do_not_imply_two_company_totals(facts, question, metric):
+    request = figures.FigureRequest(metric, "annual", 2024, ("Apple", "Microsoft"))
+    with pytest.raises(figures.FigureUnavailable):
+        await figures.filing_idea(question, request, [APPLE, MICROSOFT])
+    facts.assert_not_awaited()
+
+
 async def test_two_named_fiscal_years_need_the_exact_prior_period(facts):
     question = "Apple revenue growth from FY2023 to FY2024"
     request = figures.FigureRequest("revenue_growth", "annual", 2024, ("Apple",))

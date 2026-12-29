@@ -32,11 +32,22 @@ _FILLER = set("""
     available quote market today current us usd dollars previous does cost
 """.split())
 _QUOTE_WORDS = _FILLER | {"you", "have", "can", "give", "worth", "finish", "finished", "regular", "session", "on"}
+_VENUE = re.compile(r"\bon\s+(?:the\s+)?(NYSE(?: American)?|New York Stock Exchange|Nasdaq)\b", re.I)
+_SESSION_END = re.compile(
+    r"\bend of (?:the )?(?:(?:last|latest|previous|most recent) )?"
+    r"(?:regular )?(?:us )?(?:trading (?:day|session)|session)\b"
+)
+
+
+def _quote_words(text: str) -> str:
+    # Only the end of a trading session means the close. Do not ignore
+    # calendar words in requests for the end of a week, month or quarter.
+    return _SESSION_END.sub("close", _words(text))
 
 
 def quote_request(question: str, *, proposed: bool = False) -> bool:
     """Intercept direct quote lookups, not explanations of moves or product pricing."""
-    text = _words(question)
+    text = _quote_words(question)
     if _CONTEXT.search(text):
         return False
     # A model can identify terse requests such as "aapl quote". It cannot
@@ -75,23 +86,52 @@ def direct_quote(question: str, companies: list[ResearchIdeaCompany]) -> bool:
     return (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject)
 
 
+def _paired_name(prefix: str, alias: re.Match, mention: str, company: ResearchIdeaCompany) -> str:
+    """Bind the exact name in 'Name (SYMBOL)' even if only SYMBOL was proposed."""
+    if not _symbol_pattern(company.ticker).fullmatch(alias[1]):
+        raise FigureUnavailable(_UNSUPPORTED)
+    if mention == alias[1]:
+        # A preposition or a complete issuer name can also be a ticker.
+        # Look for a verified name, not whatever is left after removing filler.
+        for word in re.finditer(r"(?<!\S)\S", prefix):
+            name = prefix[word.start():]
+            if len(name) <= 160 and current_issuer_name(company.ticker, company.cik, company.name, name):
+                return name
+        raise FigureUnavailable(_UNSUPPORTED)
+    name = mention.removesuffix(alias[0]).rstrip()
+    if not name or not prefix.endswith(name):
+        raise FigureUnavailable(_UNSUPPORTED)
+    return name
+
+
 def _quoted_listing(question: str, mention: str, company: ResearchIdeaCompany) -> tuple[str, bool]:
     """Remove only the named span. Every other word must still describe a US close."""
     if not mention or re.search(r"[^\w\s$?!.,:'’()&-]", question):
         raise FigureUnavailable(_UNSUPPORTED)
+    alias = re.search(r"\(\s*([\w.-]+)\s*\)", question)
+    if alias:
+        if question.count("(") != 1 or question.count(")") != 1 or question.count(mention) != 1:
+            raise FigureUnavailable(_UNSUPPORTED)
+        prefix = question[:alias.start()].rstrip()
+        mention = _paired_name(prefix, alias, mention, company)
+        question = prefix + question[alias.end():]
     pattern = rf"(?<![\w.-]){re.escape(mention)}(?!\w|[.-]\w)(?:['’]s)?"
     rest, count = re.subn(pattern, " ", question)
-    if count != 1 or not quote_request(rest, proposed=True) or set(_words(rest).split()) - _QUOTE_WORDS:
+    if count != 1 or not quote_request(rest, proposed=True) or set(_quote_words(rest).split()) - _QUOTE_WORDS:
         raise FigureUnavailable(_UNSUPPORTED)
-    # Don't discard "A" as an article when it could be another ticker or a class.
+    # A second symbol can also be an ordinary word (e.g. COST, ON). Check
+    # before case folding, while leaving currency and US market terms intact.
     if "&" in rest or re.search(r"[,.-]\s*[Aa]\b", rest):
+        raise FigureUnavailable(_UNSUPPORTED)
+    symbol = r"[,.-]\s*([A-Z]{2,5})\b" if question.isupper() else r"\b[A-Z]{2,5}\b"
+    if set(re.findall(symbol, rest)) - {"US", "USD"}:
         raise FigureUnavailable(_UNSUPPORTED)
 
     name = re.sub(r"['’]s$", "", mention)
     if _symbol_pattern(company.ticker).fullmatch(name):
         return "", True
     # A possessive can be part of a registered name, not just a suffix.
-    return (mention if current_issuer_name(company.ticker, company.cik, company.name, mention) else name), False
+    return (mention if current_issuer_name(company.ticker, company.cik, company.name, mention) else name), bool(alias)
 
 
 async def _explicit_listing(question: str, company: ResearchIdeaCompany, history: IssuerNames,
@@ -104,9 +144,9 @@ async def _explicit_listing(question: str, company: ResearchIdeaCompany, history
     # a legal ending after normalisation, even in something like "Name.DE Inc".
     if explicit and company.ticker in {"USD", "US"}:
         raise FigureUnavailable(_UNSUPPORTED)
-    if not explicit and (subject.casefold() in _QUOTE_WORDS
-                         or re.search(r"\w[.-](?:de|nv|co)\b", question, re.I)
-                         or _words(subject).endswith((" de", " nv"))):
+    if subject and (subject.casefold() in _QUOTE_WORDS
+                    or re.search(r"\w[.-](?:de|nv|co)\b", question, re.I)
+                    or _words(subject).endswith((" de", " nv"))):
         raise FigureUnavailable(_UNSUPPORTED)
     if (explicit and not subject) or current_issuer_name(company.ticker, company.cik, company.name, subject):
         return explicit
@@ -124,7 +164,9 @@ async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
     if len(companies) != 1 or not quote_request(question, proposed=proposed):
         raise FigureUnavailable(_UNSUPPORTED)
     company = companies[0]
-    explicit = await _explicit_listing(question, company, history or IssuerNames(), subject)
+    venue = _VENUE.search(question)
+    lookup = _VENUE.sub(" ", question, count=1) if venue else question
+    explicit = await _explicit_listing(lookup, company, history or IssuerNames(), subject)
     ticker = company.ticker
     now = datetime.now(timezone.utc)
     eastern = now.astimezone(ZoneInfo("America/New_York"))
@@ -134,6 +176,10 @@ async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
         profile = await get_company_profile(ticker)
         if not verified_us_listing(profile, ticker, company.cik):
             raise FigureUnavailable(_UNSUPPORTED)
+        if venue:
+            exchange = venue[1].casefold().replace("new york stock exchange", "nyse")
+            if exchange != profile["exchange"].casefold():
+                raise FigureUnavailable(_UNSUPPORTED)
         if len(profile["listed_symbols"]) > 1 and not explicit:
             raise FigureUnavailable("We couldn’t tell which listing you meant. Ask for the closing price using its US ticker.")
         quote = await fetch_research_quote(ticker, cutoff)

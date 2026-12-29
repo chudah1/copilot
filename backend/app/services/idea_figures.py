@@ -109,7 +109,7 @@ def _figure_words(question: str) -> str:
 
 def figure_request(question: str) -> FigureRequest | None:
     """Strong, local routing signal. A model can propose other wording, not a number."""
-    return _parse_request(_figure_words(question), proposed=False)
+    return _parse_request(_financial_terms(_figure_words(question)), proposed=False)
 
 
 def _parse_request(text: str, *, proposed: bool) -> FigureRequest | None:
@@ -139,7 +139,7 @@ def _parse_request(text: str, *, proposed: bool) -> FigureRequest | None:
 
 def checked_figure_request(question: str, metric: str) -> FigureRequest:
     """Bind the proposed metric and reporting period to the user's original words."""
-    text = _figure_words(question)
+    text = _financial_terms(_figure_words(question))
     request = _parse_request(text, proposed=True)
     if (not request or request.key != metric or len(_METRIC.findall(text)) > 1
             or (_YOY.search(text) and metric != "revenue_growth")):
@@ -164,7 +164,7 @@ _PERIOD_ERROR = "We couldn’t match that period. Try the latest quarter or a fu
 
 
 def _without_issuers(question: str, subjects: tuple[str, ...]) -> str:
-    """Only remove spans present once, at whole-name boundaries, without overlaps."""
+    """Remove one verified subject list, not unrelated names scattered across a question."""
     spans = []
     for subject in subjects:
         pattern = rf"(?<![\w.-]){re.escape(subject)}(?!\w|[.-]\w)(?:['’]s)?"
@@ -175,12 +175,17 @@ def _without_issuers(question: str, subjects: tuple[str, ...]) -> str:
                 or subject.casefold() == "usd"):
             raise FigureUnavailable(_SCOPE_ERROR)
         spans.append(matches[0].span())
-    end = len(question)
-    for start, stop in sorted(spans, reverse=True):
-        if stop > end:
+    spans.sort()
+    for (_, left), (right, _) in zip(spans, spans[1:]):
+        # "A and B sales" is a comparison. "A sales to B" is not. Keeping
+        # the boundaries here also prevents combining different issuers' years.
+        join = question[left:right].strip().casefold()
+        if left > right or not (
+            re.fullmatch(r"(?:,|,?\s*(?:and|&|vs\.?|versus|against|compared (?:to|with)))", join)
+            or join in {"to", "with"} and re.search(r"\bcompare\b", question[:spans[0][0]], re.I)
+        ):
             raise FigureUnavailable(_SCOPE_ERROR)
-        question = question[:start] + " " + question[stop:]
-        end = start
+    question = question[:spans[0][0]] + " " + question[spans[-1][1]:]
     if re.search(r"[^\w\s$%?!.,:'’()&–—-]", question):
         raise FigureUnavailable(_SCOPE_ERROR)
     return _figure_words(question.replace("%", " percent ").replace("$", " usd "))
@@ -197,7 +202,10 @@ def _bound_period(text: str, request: FigureRequest) -> str:
         join = text[first.end():second.start()].strip()
         if join == "to" and b == a + 1:
             remove = first
-        elif join in {"compared with", "compared to", "vs", "versus", "against"} and a == b + 1:
+        elif a == b + 1 and (join in {"compared with", "compared to", "vs", "versus", "against", "from"}
+                              or join.endswith(" from")):
+            # The target year can precede the metric ("2024 sales change
+            # from 2023"). Leave the entire intervening phrase for validation.
             remove = second
         else:
             raise FigureUnavailable(_PERIOD_ERROR)
@@ -214,6 +222,42 @@ def _bound_period(text: str, request: FigureRequest) -> str:
 _DATA_WORDS = _FILLER | set("figure figures all overall by over can you get find quarter quarterly".split())
 
 
+def _financial_terms(text: str) -> str:
+    """Reduce complete, dimensionally equivalent expressions to a named measure.
+
+    This is independent of the model's proposed key. Preserve unmatched operands,
+    units and modifiers so the one-metric and scope checks can reject them.
+    """
+    text = re.sub(r"\b(?:net sales|top line)\b", "revenue", text)
+    text = re.sub(r"\bbottom line(?: profit)?\b", "net income", text)
+    text = re.sub(r"\b((?:operating|gross) (?:profit )?margin)s\b", r"\1", text)
+    denominator = r"(?:total )?(?:sales|revenue)"
+    percentage = r"(?:a )?percent(?:age)? of (?:its )?"
+    # For a margin the denominator must be sales, not another measure.
+    text = re.sub(
+        rf"\b(gross|operating) (?:profit|income) (?:as {percentage}|divided by ){denominator}\b",
+        r"\1 margin", text,
+    )
+    text = re.sub(
+        rf"\b{percentage}{denominator} (?:(?:is|was) )?(?:left|remains?|remained) after "
+        r"(?:the )?cost of (?:sales|revenue|goods sold)\b", "gross margin", text,
+    )
+    text = re.sub(
+        r"\b(?:ratio of (?:its )?current assets to|current assets divided by) (?:its )?current liabilities\b",
+        "current ratio", text,
+    )
+    text = re.sub(
+        r"\b(?:net )?cash (?:flow |(?:did |does )?(?:generate[ds]? |provide[ds]? ))?"
+        r"(?:by|from) (?:its )?(?:operations|operating activities)\b",
+        "operating cash flow", text,
+    )
+    # Only a named margin can restate these units without asking for a
+    # second metric. Never erase a different or qualified denominator.
+    if re.search(r"\b(?:operating|gross) (?:profit )?margin\b", text):
+        text = re.sub(rf"\b(?:expressed )?as {percentage}{denominator}\b", " ", text)
+    return text
+
+
 def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
     """Require positive evidence for the metric and account for every qualifier.
 
@@ -224,10 +268,7 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
         re.search(r"\b(?:usd|dollars?)\b", text)
     ):
         raise FigureUnavailable(_METRIC_ERROR)
-    text = re.sub(r"\b(?:net sales|top line)\b", "revenue", text)
-    text = re.sub(r"\b(?:operating|gross) (?:profit )?margins\b",
-                  lambda match: match[0][:-1], text)
-    text = re.sub(r"\bbottom line(?: profit)?\b", "net income", text)
+    text = _financial_terms(text)
     text, after_tax = re.subn(r"\bafter (?:all )?(?:(?:its )?(?:expenses|costs) and )?tax(?:es)?\b", " ", text)
     if after_tax and metric != "net_income":
         raise FigureUnavailable(_METRIC_ERROR)
@@ -258,7 +299,13 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
         rest = re.sub(r"\b(?:percent|percentage)\b", " ", rest)
     if key == "revenue_growth":
         rest = re.sub(r"\band by what\b", " ", rest)
-    if rest.split().count("and") >= company_count or set(rest.split()) - _DATA_WORDS:
+    if key == "current_ratio":
+        rest = re.sub(r"\b(year|quarter) end\b", r"\1", rest)
+    if company_count > 1:
+        rest = re.sub(r"\b(?:each|respectively)\b", " ", rest)
+        if company_count == 2:
+            rest = re.sub(r"\bboth\b", " ", rest)
+    if "and" in rest.split() or set(rest.split()) - _DATA_WORDS:
         raise FigureUnavailable(_SCOPE_ERROR)
 
 
@@ -280,7 +327,7 @@ def figure_subjects(question: str, count: int, request: FigureRequest) -> list[s
     if count > 1:
         question = re.sub(r",(?!\s*(?:Inc|Corp|Ltd|Co|plc)\b)", " vs ", question, flags=re.I)
         question = question.replace("&", " _and_ ")
-    text = _figure_words(question)
+    text = _financial_terms(_figure_words(question))
     if not count or (count == 1 and re.search(r"\b(?:compare|vs|versus|against|between)\b", text)):
         raise FigureUnavailable("We couldn’t match both companies. Try using their US tickers.")
     remaining = _YEAR.sub(" ", _TRAILING.sub(" ", _METRIC.sub(" ", text, count=1)), count=1)
@@ -325,7 +372,11 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
     unmatched = list(companies)
     historical = []
     for subject in subjects:
+        # The copied span may include a grammatical possessive. Prefer
+        # literal names (the apostrophe can be part of a registered brand).
         matches = [c for c in unmatched if _current_name(subject, c)]
+        if not matches and re.search(r"['’]s$", subject):
+            matches = [c for c in unmatched if _current_name(subject[:-2], c)]
         if len(matches) > 1:
             raise FigureUnavailable("We couldn’t tell which company you meant. Try using its US ticker.")
         if matches:
