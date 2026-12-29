@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and PRDs for this repository live as GitHub issues. Use the `gh` CLI for all operations.
+Issues and PRDs for this repository live in GitHub Issues. Use the `gh` CLI when available. If no authenticated integration is available, return a draft and say what still needs publishing.
 
 ## Conventions
 
@@ -13,4 +13,4 @@ Issues and PRDs for this repository live as GitHub issues. Use the `gh` CLI for 
 
 Infer the repository from `git remote -v`; `gh` does this automatically inside the clone.
 
-When a skill says to publish to the issue tracker, create a GitHub issue. When it says to fetch the relevant ticket, use `gh issue view <number> --comments`.
+Drafting a PRD, breaking it into tickets, or recommending labels does not authorize a GitHub write. Only publish or modify issues when the user requests that action. Approval of the wording alone is not a request to publish.
