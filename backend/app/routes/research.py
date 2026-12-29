@@ -14,10 +14,13 @@ from app.models.research_follow import ResearchFollow, figures_cik
 from app.models.user import User
 from app.services.activation import BrowserStage, after_save, decision_consent, measurement_allowed, record, visitor_from
 from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
+from app.schemas.research import CompanySearchRequest, CompanySearchResponse
 from app.services.research_follows import create_follow
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaQuestion
 from app.services.company_research import build_company_research
+from app.services.company_search import search_companies
+from app.services.listing_search import ListingSearchUnavailable
 from app.services.edgar import get_company_facts, get_company_profile
 from app.services.idea_research import UnsupportedIdea, explore_idea
 from app.services.research_receipt import with_receipt
@@ -38,6 +41,15 @@ logger = logging.getLogger(__name__)
 class BrowserMilestone(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stage: BrowserStage
+
+
+@router.post("/search", response_model=CompanySearchResponse)
+@limiter.limit("60/minute")
+async def company_search(request: Request, body: CompanySearchRequest):
+    try:
+        return await search_companies(body.query)
+    except ListingSearchUnavailable:
+        raise HTTPException(503, "Company search is temporarily unavailable. Try again.") from None
 
 
 @router.post("/ideas/explore", response_model=ResearchIdea, response_model_exclude_none=True)

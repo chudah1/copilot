@@ -6,7 +6,6 @@ import { useFollowing } from "@/components/research/use-following";
 import { ResearchStart } from "@/components/research/idea-search";
 import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
 import { comparedValues, featuredChange, figureUpdate, followingFeed, quietComparison } from "@/lib/following";
-import { instantCompany } from "@/lib/ticker-matches";
 import { figurePeriod } from "@/components/research/follow-figures";
 import { challengePath } from "@/lib/time-machine-challenge";
 import { SearchExamples } from "./stress-test-search";
@@ -35,11 +34,11 @@ function HomeShortcuts({ feed }: { feed: ReturnType<typeof followingFeed> }) {
       <Link href="/research">View companies you follow</Link>
     </div>;
   }
-  const { ticker, prior, latest } = change;
+  const { ticker, name, prior, latest } = change;
   const [before, after] = comparedValues(prior, latest);
   return <div className={styles.returning}>
     <Link href={"/research?company=" + encodeURIComponent(ticker)} prefetch={false}>
-      <span>{instantCompany(ticker)?.name ?? ticker} · {latest.label}{" "}
+      <span>{name} · {latest.label}{" "}
         {prior.value === latest.value ? "unchanged at " : <>{before} <span aria-hidden>→</span><span className="sr-only">to</span>{" "}</>}<strong>{after}</strong>
       </span>
     </Link>

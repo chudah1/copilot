@@ -44,8 +44,11 @@ test("revisions and new periods with the same value are distinct", () => {
 test("the homepage prefers an actual change over an unchanged new period and uses the last review", () => {
   const unchanged = { ...row, latest: [{ ...original, period_end: "2025-06-30" }] };
   const prior = { ...original, value: 16 };
-  const revised = { ...row, ticker: "NEXT", reviewed: [prior] };
-  assert.deepEqual(featuredChange(followingFeed([unchanged, revised])), { ticker: "NEXT", prior, latest: original });
+  const revised = { ...row, ticker: "NEXT", company_name: "NextDecade Corporation", reviewed: [prior] };
+  assert.deepEqual(featuredChange(followingFeed([unchanged, revised])), {
+    ticker: "NEXT", name: "NextDecade Corporation", prior, latest: original,
+  });
+  assert.equal(featuredChange(followingFeed([{ ...revised, company_name: " " }]))?.name, "NEXT");
   assert.equal(featuredChange(followingFeed([unchanged]))?.ticker, row.ticker);
   assert.equal(featuredChange(followingFeed([row])), undefined);
 });
@@ -70,6 +73,7 @@ test("quiet comparisons rotate pairs, not duplicate tickers, and open the matchi
     href: "/research/V?compare=MA&measure=revenue_growth#compare",
   });
   assert.equal(quietComparison(feed, 1)?.href, "/research/NFLX?compare=COST&measure=free_cash_flow#compare");
+  assert.match(quietComparison(feed, 1)!.question, /Netflix and Costco/);
   assert.deepEqual(quietComparison(feed, 2), quietComparison(feed, 0));
   assert.equal(quietComparison(followingFeed([mastercard]), 0)?.href, "/research/MA?compare=V&measure=revenue_growth#compare");
 });

@@ -14,6 +14,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -65,6 +66,7 @@ _ticker_retry_after = 0.0
 _current_name_owners: dict[str, set[str]] = {}
 _word_owners: dict[str, set[str]] = {}
 _ticker_cik_lock = asyncio.Lock()
+_search_warmup: asyncio.Task[None] | None = None
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _submissions_lock = asyncio.Lock()
@@ -113,7 +115,11 @@ async def _get_http_client() -> httpx.AsyncClient:
 
 async def close_edgar_client() -> None:
     """Close the shared SEC connection pool during application shutdown."""
-    global _http_client
+    global _http_client, _search_warmup
+    if _search_warmup is not None:
+        _search_warmup.cancel()
+        await asyncio.gather(_search_warmup, return_exceptions=True)
+        _search_warmup = None
     async with _http_client_lock:
         client = _http_client
         _http_client = None
@@ -346,6 +352,35 @@ async def get_sec_issuer(ticker: str) -> tuple[str, str, str] | None:
     return symbol, cik, name
 
 
+@dataclass(frozen=True)
+class ListingDirectory:
+    names: Mapping[str, str]
+    ciks: Mapping[str, str]
+
+    def exact_symbol(self, query: str) -> str | None:
+        if "_" in query:  # A broker code isn't a public listing.
+            return None
+        symbol = _issuer_symbol(query, self.ciks)
+        return symbol if symbol in self.ciks else None
+
+
+async def sec_listing_directory() -> ListingDirectory:
+    """Names and issuer IDs from the same directory refresh."""
+    global _search_warmup
+    # A slow refresh must outlive the shorter autocomplete deadline. Share
+    # one task across keystrokes; the normal EDGAR lock also covers startup.
+    if _ticker_cik_cache is None or time.monotonic() >= _ticker_directory_expires:
+        if time.monotonic() < _ticker_retry_after:
+            raise RuntimeError("SEC issuer directory refresh unavailable")
+        if _search_warmup is None or _search_warmup.done():
+            _search_warmup = asyncio.create_task(warm_issuer_directory())
+        await asyncio.shield(_search_warmup)
+        if _ticker_cik_cache is None or time.monotonic() >= _ticker_directory_expires:
+            raise RuntimeError("SEC issuer directory refresh unavailable")
+    # Refresh replaces these maps together rather than mutating them.
+    return ListingDirectory(_ticker_names, _ticker_cik_cache)
+
+
 def issuer_name_key(name: str) -> str:
     """Ignore punctuation and legal endings, never business words like Holdings."""
     name = re.sub(r"^\s*the\s+", "", name.casefold().replace("&", " and "))
@@ -469,11 +504,16 @@ class IssuerNames:
 
 
 async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
+    mapping = await _load_ticker_cik_map()
+    symbol = _issuer_symbol(ticker, mapping)
+    return symbol, mapping.get(symbol)
+
+
+def _issuer_symbol(ticker: str, mapping: Mapping[str, str]) -> str:
     """Prefer the SEC's exact symbol, then only known broker and share-class aliases.
 
     A listing suffix like .L is not an SEC share class like -L.
     """
-    mapping = await _load_ticker_cik_map()
     symbol = ticker.strip().upper()
     if symbol not in mapping:
         symbol = canonical_ticker(symbol)
@@ -483,7 +523,7 @@ async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
         base, share = symbol.split(".")
         if mapping.get(base + "-A") and mapping[base + "-A"] == mapping.get(base + "-B"):
             symbol = f"{base}-{share}"
-    return symbol, mapping.get(symbol)
+    return symbol
 
 
 async def get_cik_for_ticker(ticker: str, *, diagnostics: dict | None = None) -> str | None:

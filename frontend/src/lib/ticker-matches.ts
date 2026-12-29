@@ -4,32 +4,20 @@ export interface TickerResult {
   exchange: string;
 }
 
-// A small fast path for the examples and familiar searches. Keep the full
-// symbol lookup for ambiguous inputs; in particular don't guess a share class.
+export interface CompanySearchResult {
+  matches: TickerResult[];
+  exact_ticker: string | null;
+}
+
+// Editorial links only. Typed names always go through company search.
 export const searchExamples = [
   { ticker: "NVDA", name: "NVIDIA" },
   { ticker: "AAPL", name: "Apple" },
   { ticker: "MSFT", name: "Microsoft" },
 ];
-const commonCompanies = [
-  ...searchExamples,
-  { ticker: "AMZN", name: "Amazon" },
-  { ticker: "COST", name: "Costco" },
-  { ticker: "MCD", name: "McDonald’s" },
-  { ticker: "NFLX", name: "Netflix" },
-  { ticker: "SBUX", name: "Starbucks" },
-  { ticker: "UBER", name: "Uber" },
-  { ticker: "TSLA", name: "Tesla" },
-  { ticker: "META", name: "Meta" },
-  { ticker: "AMD", name: "Advanced Micro Devices" },
-  { ticker: "V", name: "Visa" },
-  { ticker: "MA", name: "Mastercard" },
-];
-const normalize = (term: string) => term.trim().toUpperCase().replace(/['’]/g, "");
 
-export function instantCompany(query: string) {
-  const term = normalize(query);
-  return commonCompanies.find(row => row.ticker === term || normalize(row.name) === term);
+export function selectedTicker({ matches, exact_ticker }: CompanySearchResult, index = -1) {
+  return matches[index]?.ticker ?? matches.find(row => row.ticker === exact_ticker)?.ticker;
 }
 
 export function directSymbol(query: string) {
@@ -42,7 +30,8 @@ export function isResearchQuestion(query: string) {
   const term = query.trim();
   return term.endsWith("?") || /^(?:how|why|what|where|when|who|which)(?:['’](?:s|re|d))?\s/i.test(term)
     || /^(?:explain|compare|describe|tell me|show me|latest|recent|news (?:on|about|for))\s/i.test(term)
-    || /^(?:is|are|can|do|does|did|has|have|was|were|should|would|could|will)\s+(?!&)\S+\s/i.test(term)
+    || /^(?:is|are|can|do|does|did|has|have|was|were|should|would|could|will)\s+(?!&)\S/i.test(term)
+    || /\s(?:vs\.?|versus)(?:\s|$)/i.test(term)
     || /\s(?:today|yesterday|this week|last quarter)$/i.test(term)
     || /\s(?:closing price|last close|stock price|share price)$/i.test(term)
     || /\s(?:earnings|revenue|net income|profit|(?:gross|operating|profit) margin|sales growth|cash flow|news|current ratio)(?:\s|$)/i.test(term);

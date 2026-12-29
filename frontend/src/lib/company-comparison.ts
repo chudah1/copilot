@@ -1,15 +1,18 @@
 import type { ResearchValuation } from "./research-valuation.ts";
 
 const pairs = [
-  ["V", "MA", "Visa and Mastercard run payment networks. Their revenue includes fees for processing payments, not the full amount shoppers spend."],
-  ["NVDA", "AMZN", "Nvidia sells chips for data centres. Amazon rents out computing power. These figures cover the whole company, including Amazon’s retail business."],
-  ["COST", "NFLX", "Costco sells memberships and goods. Netflix sells access to shows. Compare what each keeps after costs, not just what it sells."],
-  ["MCD", "SBUX", "McDonald’s collects rent and royalties from franchisees. Starbucks runs many of its own stores. A customer’s purchase counts differently in each company’s sales."],
+  [["V", "Visa"], ["MA", "Mastercard"], "Visa and Mastercard run payment networks. Their revenue includes fees for processing payments, not the full amount shoppers spend."],
+  [["NVDA", "NVIDIA"], ["AMZN", "Amazon"], "Nvidia sells chips for data centres. Amazon rents out computing power. These figures cover the whole company, including Amazon’s retail business."],
+  [["COST", "Costco"], ["NFLX", "Netflix"], "Costco sells memberships and goods. Netflix sells access to shows. Compare what each keeps after costs, not just what it sells."],
+  [["MCD", "McDonald’s"], ["SBUX", "Starbucks"], "McDonald’s collects rent and royalties from franchisees. Starbucks runs many of its own stores. A customer’s purchase counts differently in each company’s sales."],
 ] as const;
 
 export function comparisonStarter(ticker: string) {
-  const pair = pairs.find(([a, b]) => ticker === a || ticker === b);
-  return pair && { peer: pair[0] === ticker ? pair[1] : pair[0], context: pair[2] };
+  const pair = pairs.find(([a, b]) => ticker === a[0] || ticker === b[0]);
+  if (!pair) return;
+  const [a, b, context] = pair;
+  const [primary, peer] = ticker === a[0] ? [a, b] : [b, a];
+  return { peer: peer[0], companies: primary[1] + " and " + peer[1], context };
 }
 
 export function comparisonPeers(primary: string, raw: string | null) {

@@ -4,6 +4,22 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+class CompanySearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    query: str = Field(min_length=1, max_length=100)
+
+
+class CompanyMatch(BaseModel):
+    ticker: str = Field(pattern=r"^[A-Z0-9][A-Z0-9.-]{0,19}$")
+    name: str
+    exchange: str = ""
+
+
+class CompanySearchResponse(BaseModel):
+    matches: list[CompanyMatch]
+    exact_ticker: str | None = None
+
+
 class FinancialSource(BaseModel):
     filed_at: date
     period_end: date

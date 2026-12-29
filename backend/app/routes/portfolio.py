@@ -38,6 +38,7 @@ from app.schemas.holding import (
 from app.services.broker_sync import ListingConflict, connect_trading212, match_holdings, sync_trading212
 from app.services.trading212 import build_auth_header, canonical_ticker, detect_trading212_base_url
 from app.services.csv_parser import parse_csv_detailed
+from app.services.listing_search import ListingSearchUnavailable, search_listings
 from app.services.market_data import detect_native_currency, fetch_company_overview, fetch_live_quote
 from app.services.quote_units import normalize_currency
 from app.services.display_currency import (
@@ -106,29 +107,10 @@ async def _import_holding(
 @router.get("/search")
 @limiter.limit("30/minute")
 async def search_tickers(request: Request, q: str):
-    """Proxy Yahoo Finance ticker search for the manual add holding flow."""
-    if not q or len(q.strip()) < 1:
-        return []
+    """Include international listings and ETFs when adding holdings."""
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.get(
-                "https://query2.finance.yahoo.com/v1/finance/search",
-                params={"q": q, "quotesCount": 10, "newsCount": 0, "enableFuzzyQuery": "false"},
-                headers={"User-Agent": "Mozilla/5.0"},
-            )
-        if not r.is_success:
-            return []
-        quotes = r.json().get("quotes", [])
-        return [
-            {
-                "ticker": item["symbol"],
-                "name": item.get("longname") or item.get("shortname") or item["symbol"],
-                "exchange": item.get("exchange", ""),
-            }
-            for item in quotes
-            if item.get("quoteType") in ("EQUITY", "ETF")
-        ][:8]
-    except Exception:
+        return await search_listings(q)
+    except ListingSearchUnavailable:
         return []
 
 

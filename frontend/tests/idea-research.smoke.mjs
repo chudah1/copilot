@@ -48,11 +48,12 @@ async function ideaBrowser(t, answer = idea, initialSaved) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   t.after(() => browser.close());
   const submissions = [];
+  const searches = [];
   const saves = [];
   const reports = new Set();
   let saved = initialSaved;
 
-  async function openIdeas(signedIn) {
+  async function openIdeas(signedIn, lookup) {
     const page = await browser.newPage({ baseURL, viewport: { width: 375, height: 812 } });
     if (signedIn) {
       await page.context().addCookies([{ name: "access_token", value: "test-session", url: baseURL }]);
@@ -72,6 +73,11 @@ async function ideaBrowser(t, answer = idea, initialSaved) {
       if (path === "/api/auth/me" && signedIn) return reply({ id: "test-user" });
       if (path === "/api/portfolio/holdings" || path === "/api/theses/current") return reply([]);
       if (path === "/api/research/following") return reply([]);
+      if (path === "/api/research/search" && request.method() === "POST" && lookup) {
+        const body = request.postDataJSON();
+        searches.push(body);
+        return Promise.resolve(lookup(body.query)).then(reply);
+      }
       if (path === "/api/research/ideas/explore" && request.method() === "POST") {
         const body = request.postDataJSON();
         submissions.push(body);
@@ -103,7 +109,7 @@ async function ideaBrowser(t, answer = idea, initialSaved) {
     await page.goto("/research/ideas");
     return page;
   }
-  return { openIdeas, submissions, saves, reports };
+  return { openIdeas, submissions, searches, saves, reports };
 }
 
 test("a paused follow hides mismatched figures and can be stopped without deleting the idea", browserTest, async t => {
@@ -301,27 +307,95 @@ test("an unsuccessful question keeps the wording and can be corrected in place",
 });
 
 test("the default Research lookup sends questions privately, not to ticker search", browserTest, async t => {
-  const { openIdeas, submissions } = await ideaBrowser(t);
-  const page = await openIdeas(false);
+  const { openIdeas, submissions, searches } = await ideaBrowser(t);
+  const page = await openIdeas(false, () => ({
+    matches: [{ ticker: "V", name: "Visa Inc.", exchange: "NYSE" }], exact_ticker: "V",
+  }));
   const urls = [];
   page.on("request", req => urls.push(req.url()));
   await page.goto("/research");
   const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill("Will Apple");
+  await page.getByRole("button", { name: "Ask", exact: true }).waitFor();
+  await page.waitForTimeout(350); // Pause longer than the company lookup debounce.
   await input.fill(example);
   await input.press("Enter");
   await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
   assert.deepEqual(submissions, [{ question: example }]);
-  assert.ok(!urls.some(url => url.includes("/portfolio/search") || decodeURIComponent(url).includes(example)));
   await page.goto("/research");
   await input.fill(example);
   await input.press("Enter");
   await page.getByText(idea.explanation).waitFor({ timeout: 8000 });
   assert.deepEqual(submissions, [{ question: example }], "Reopening the same question should reuse its tab draft");
+  assert.ok(!urls.some(url => url.includes("/portfolio/search") || url.includes("/research/search") || decodeURIComponent(url).includes(example)));
   await page.goto("/research");
   await input.fill("Visa");
   await input.press("Enter");
   await page.waitForURL(url => url.pathname === "/research/V", { timeout: 8000 });
+  assert.deepEqual(searches, [{ query: "Visa" }]);
   assert.deepEqual(submissions, [{ question: example }]);
+});
+
+test("an ambiguous company name waits for a choice even when Enter beats autocomplete", browserTest, async t => {
+  const matches = [
+    { ticker: "BRK-A", name: "Berkshire Hathaway Inc.", exchange: "" },
+    { ticker: "BRK-B", name: "Berkshire Hathaway Inc.", exchange: "" },
+  ];
+  const { openIdeas, searches, reports } = await ideaBrowser(t, { ...idea, companies: [matches[1]] });
+  const page = await openIdeas(false, () => ({ matches, exact_ticker: null }));
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill("Berkshire Hathaway");
+  await input.press("Enter");
+  await page.getByRole("option", { name: /BRK-B/ }).waitFor();
+  await page.getByText("Choose a listing to continue.").waitFor();
+  await input.press("Enter");
+  assert.deepEqual(searches, [{ query: "Berkshire Hathaway" }]);
+  assert.equal(new URL(page.url()).pathname, "/research");
+  assert.equal(reports.size, 0);
+  await input.press("ArrowDown");
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await page.waitForURL(url => url.pathname === "/research/BRK-B");
+  assert.ok(!reports.has("/api/research/companies/BRK-A"));
+});
+
+const eaton = { ticker: "ETN", name: "Eaton Corporation plc", exchange: "NYSE" };
+const eatonSearch = { matches: [eaton], exact_ticker: eaton.ticker };
+
+test("Enter opens an exact company match outside the example list", browserTest, async t => {
+  const { openIdeas, searches, submissions } = await ideaBrowser(t, { ...idea, companies: [eaton] });
+  const page = await openIdeas(false, () => eatonSearch);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  await input.fill(eaton.name);
+  await input.press("Enter");
+  await page.waitForURL(url => url.pathname === "/research/ETN", { timeout: 8000 });
+  assert.deepEqual(searches, [{ query: eaton.name }]);
+  assert.deepEqual(submissions, []);
+});
+
+test("a late exact company match cannot open a report over a new question", browserTest, async t => {
+  const { openIdeas, searches, submissions, reports } = await ideaBrowser(t);
+  const pending = Promise.withResolvers();
+  const page = await openIdeas(false, () => pending.promise);
+  page.setDefaultTimeout(8000);
+  await page.goto("/research");
+  const input = page.getByRole("combobox", { name: /company or ticker/ });
+  const started = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/research/search");
+  await input.fill(eaton.name);
+  await input.press("Enter");
+  const request = await started;
+  await input.fill(example);
+  pending.resolve(eatonSearch);
+  const response = await request.response();
+  await response?.finished(); // Aborted requests are safe too.
+  await input.press("Enter");
+  await page.getByText(idea.explanation).waitFor();
+  assert.deepEqual(searches, [{ query: eaton.name }]);
+  assert.deepEqual(submissions, [{ question: example }]);
+  assert.ok(!reports.has("/api/research/companies/ETN"));
 });
 
 test("mobile idea research stays private, survives a report visit, and can be saved and reopened", browserTest, async t => {

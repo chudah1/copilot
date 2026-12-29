@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, LoaderCircle, Search, X } from "lucide-react";
-import { api } from "@/lib/api";
-import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchExamples, type TickerResult } from "@/lib/ticker-matches";
+import { searchCompanies } from "@/lib/company-search";
+import { directSymbol, isResearchQuestion, selectedTicker, searchExamples, type CompanySearchResult } from "@/lib/ticker-matches";
 import { useResearchField, useResearchQuestion } from "@/components/research/idea-search";
 import { startResearch } from "@/lib/research-timing";
 import { prepareReport } from "@/lib/report-request";
@@ -25,11 +25,12 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
 } = {}) {
   const router = useRouter();
   const { field, attach, ready, value: query, setText: setQuery } = useResearchField<HTMLInputElement>();
-  const request = useRef(0);
+  const active = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const submitPending = useRef(false);
-  const [matches, setMatches] = useState<TickerResult[]>([]);
-  const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [result, setResult] = useState<CompanySearchResult | null>(null);
+  const matches = result?.matches ?? [];
+  const [status, setStatus] = useState<"idle" | "loading" | "done" | "choose" | "error" | "invalid">("idle");
   const [index, setIndex] = useState(-1);
   const [open, setOpen] = useState(false);
   const { explore, working, error, clearError } = useResearchQuestion();
@@ -37,13 +38,13 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
   const show = open && Boolean(query.trim());
   const direct = !onSelect && !matches.length && (status === "done" || status === "error") ? directSymbol(query) : null;
 
-  useEffect(() => () => { clearTimeout(timer.current); request.current++; }, []);
+  useEffect(() => () => { clearTimeout(timer.current); active.current?.abort(); }, []);
 
   function close() {
     setOpen(false);
     setIndex(-1);
     clearTimeout(timer.current);
-    request.current++;
+    active.current?.abort();
   }
 
   function go(ticker: string) {
@@ -59,11 +60,11 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
 
   function lookup(value: string, submit = false) {
     const term = value.trim();
-    const version = ++request.current;
+    active.current?.abort();
     submitPending.current = submit;
     clearTimeout(timer.current);
     setIndex(-1);
-    setMatches([]);
+    setResult(null);
     clearError();
     if (!onSelect && isResearchQuestion(term)) {
       setOpen(false);
@@ -73,39 +74,37 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
     setOpen(Boolean(term));
     setStatus(term ? "loading" : "idle");
     if (!term) return;
+    if (term.length > 100 || isResearchQuestion(term)) {
+      setStatus("invalid");
+      return;
+    }
     if (!onSelect) {
       startResearch();
       recordVisit("research_started");
     }
-    const instant = instantCompany(term);
-    if (instant) {
-      setMatches([{ ...instant, exchange: "" }]);
-      setStatus("done");
-      return;
-    }
     timer.current = setTimeout(async () => {
       timer.current = undefined;
+      const request = new AbortController();
+      active.current = request;
       try {
-        const results = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(term)}`);
-        if (version !== request.current) return;
-        const ranked = rankMatches(term, results);
-        if (submitPending.current && ranked.length) return go(ranked[0].ticker);
-        setMatches(ranked);
-        setStatus("done");
+        const response = await searchCompanies(term, request.signal);
+        if (request.signal.aborted) return;
+        const exact = selectedTicker(response);
+        if (submitPending.current && exact) return go(exact);
+        setResult(response);
+        setStatus(submitPending.current && response.matches.length ? "choose" : "done");
       } catch {
-        if (version === request.current) setStatus("error");
+        if (!request.signal.aborted) setStatus("error");
       }
     }, submit ? 0 : 220);
   }
 
   function submitSearch() {
-    const term = query.trim().toUpperCase();
-    const example = instantCompany(term);
-    if (!term) field.current?.focus();
+    const choice = result && selectedTicker(result, index);
+    if (!query.trim()) field.current?.focus();
     else if (asking) void explore(query);
-    else if (matches[index]) go(matches[index].ticker);
-    else if (example) go(example.ticker);
-    else if (matches.length) go(matches[0].ticker);
+    else if (show && choice) go(choice);
+    else if (show && matches.length) setStatus("choose");
     else if (show && status === "loading" && !timer.current) submitPending.current = true;
     else lookup(query, true);
   }
@@ -136,8 +135,10 @@ export function StressTestSearch({ showExamples = true, onSelect, disabled }: {
         <span>{asking ? "Ask" : "Search"}</span>{working || (show && status === "loading") ? <LoaderCircle size={18} className="motion-safe:animate-spin" /> : <ArrowRight size={19} />}
       </button>
       {show && <div className={styles.dropdown}>
-        <div role="status" className={matches.length ? "sr-only" : styles.message}>
+        <div role="status" className={matches.length && status !== "choose" ? "sr-only" : styles.message}>
           {status === "loading" ? "Searching…" : status === "error" ? "Search is unavailable. Please try again." :
+            status === "invalid" ? "Enter a company name or ticker." :
+            status === "choose" ? "Choose a listing to continue." :
             matches.length ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}` : "No results. Try another name or ticker."}
         </div>
         {direct && <button type="button" className={styles.direct} onMouseDown={e => e.preventDefault()} onClick={() => go(direct)}>

@@ -4,7 +4,8 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import { rankMatches, type TickerResult } from "@/lib/ticker-matches";
+import { searchCompanies } from "@/lib/company-search";
+import { isResearchQuestion, rankMatches, type TickerResult } from "@/lib/ticker-matches";
 
 interface TickerSearchProps {
   value: string;
@@ -12,6 +13,7 @@ interface TickerSearchProps {
   onChange?: (value: string) => void;
   placeholder?: string;
   autoFocus?: boolean;
+  research?: boolean;
 }
 
 interface MenuPosition {
@@ -22,13 +24,14 @@ interface MenuPosition {
   maxHeight: number;
 }
 
-export function TickerSearch({ value, onSelect, onChange, autoFocus, placeholder = "NVDA or Nvidia" }: TickerSearchProps) {
+export function TickerSearch({ value, onSelect, onChange, autoFocus, research = false, placeholder = "NVDA or Nvidia" }: TickerSearchProps) {
   const [results, setResults] = useState<TickerResult[]>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const active = useRef<AbortController | null>(null);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
 
   const updateMenuPosition = useCallback(() => {
@@ -48,34 +51,36 @@ export function TickerSearch({ value, onSelect, onChange, autoFocus, placeholder
     });
   }, []);
 
-  const search = useCallback((q: string) => {
+  const cancel = useCallback(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (q.length < 1) {
-      setResults([]);
-      setOpen(false);
-      return;
-    }
+    active.current?.abort();
+  }, []);
+
+  const search = (q: string) => {
+    cancel();
+    setOpen(false);
+    setResults([]);
+    setActiveIndex(-1);
+    if (!q.trim() || q.length > 100 || (research && isResearchQuestion(q))) return;
     debounceRef.current = setTimeout(async () => {
+      const request = new AbortController();
+      active.current = request;
       try {
-        const data = await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(q)}`);
-        const ranked = rankMatches(q, data);
+        const ranked = research
+          ? (await searchCompanies(q, request.signal)).matches
+          : rankMatches(q, await api.get<TickerResult[]>(`/api/portfolio/search?q=${encodeURIComponent(q)}`));
+        if (request.signal.aborted) return;
         setResults(ranked);
         setOpen(ranked.length > 0);
-        setActiveIndex(-1);
       } catch {
+        if (request.signal.aborted) return;
         setResults([]);
         setOpen(false);
       }
     }, 300);
-  }, []);
+  };
 
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-    };
-  }, []);
+  useEffect(() => cancel, [cancel]);
 
   useEffect(() => {
     if (!open) {
@@ -100,20 +105,27 @@ export function TickerSearch({ value, onSelect, onChange, autoFocus, placeholder
         !containerRef.current.contains(target) &&
         !menuRef.current?.contains(target)
       ) {
+        cancel();
         setOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [cancel]);
 
   const select = (result: TickerResult) => {
+    cancel();
     onChange?.(result.ticker);
     setOpen(false);
     onSelect(result.ticker, result.name);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      cancel();
+      setOpen(false);
+      return;
+    }
     if (!open || results.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -124,8 +136,6 @@ export function TickerSearch({ value, onSelect, onChange, autoFocus, placeholder
     } else if (e.key === "Enter" && activeIndex >= 0) {
       e.preventDefault();
       select(results[activeIndex]);
-    } else if (e.key === "Escape") {
-      setOpen(false);
     }
   };
 

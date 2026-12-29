@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directSymbol, instantCompany, isResearchQuestion, rankMatches, searchExamples } from "../src/lib/ticker-matches.ts";
+import { directSymbol, selectedTicker, isResearchQuestion, rankMatches } from "../src/lib/ticker-matches.ts";
 
 test("questions bypass ticker suggestions but ordinary names and symbols still use lookup", () => {
   for (const term of ["How does Apple make money?", "why does Costco charge a fee", "Explain Apple's services",
-    "Apple vs Meta?", "What's Apple's revenue", "How’s Apple doing", "Nvidia yesterday", "Apple revenue",
+    "Apple vs Meta?", "Apple vs Meta", "Will Apple", "What's Apple's revenue", "How’s Apple doing", "Nvidia yesterday", "Apple revenue",
     "Latest earnings for Costco", "News about data centres", "Why is everyone suddenly interested in nuclear energy",
     "Has Microsoft reported earnings", "Tesla this week", "What was Apple’s latest annual revenue?",
     "NVDA gross margin in 2025", "AAPL revenue for FY 2025", "NVDA news last month", "AAPL last close",
@@ -16,16 +16,13 @@ test("questions bypass ticker suggestions but ordinary names and symbols still u
   }
 });
 
-test("exact names and symbols open locally without guessing incomplete or ambiguous names", () => {
-  for (const row of searchExamples) {
-    assert.equal(instantCompany(row.name.toUpperCase())?.ticker, row.ticker);
-    assert.equal(instantCompany(row.ticker.toLowerCase())?.ticker, row.ticker);
-  }
-  assert.equal(instantCompany("  costco ")?.ticker, "COST");
-  assert.equal(instantCompany("McDonald's")?.ticker, "MCD");
-  for (const term of ["", "Alphabet", "Goog", "micros", "AAPL.L", "McDonald’s Corp"]) {
-    assert.equal(instantCompany(term), undefined);
-  }
+test("enter respects a manual choice, otherwise only an exact listing in the results", () => {
+  const matches = ["SAMPLE-A", "SAMPLE-B"].map(ticker => ({ ticker, name: "Sample", exchange: "" }));
+  assert.equal(selectedTicker({ matches, exact_ticker: null }), undefined);
+  assert.equal(selectedTicker({ matches: matches.slice(0, 1), exact_ticker: null }), undefined);
+  assert.equal(selectedTicker({ matches, exact_ticker: "OTHER" }), undefined);
+  assert.equal(selectedTicker({ matches, exact_ticker: "SAMPLE-B" }), "SAMPLE-B");
+  assert.equal(selectedTicker({ matches, exact_ticker: "SAMPLE-A" }, 1), "SAMPLE-B");
 });
 
 test("direct lookup after a failed search only offers a ticker-shaped option", () => {

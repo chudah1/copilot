@@ -72,7 +72,7 @@ export function CompareCompanies({ ticker, cutoff, primary, caps, setCap }: {
         <p>Last 12 months · US dollars{rows[0] && " · As of " + dateLabel(rows[0].as_of)}</p>
       </div>
       {peers.length < 2 && <div>
-        <TickerSearch value={query} onChange={text => { setQuery(text); setError(""); }} onSelect={add} placeholder="Add a company or ticker" />
+        <TickerSearch research value={query} onChange={text => { setQuery(text); setError(""); }} onSelect={add} placeholder="Add a company or ticker" />
         {error && <p role="alert">{error}</p>}
       </div>}
     </div>

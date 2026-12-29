@@ -1,6 +1,5 @@
 import { isQuestionSelection, metricValue, type ResearchPeriod, type ResearchQuestion } from "./research-intent.ts";
 import { comparisonStarter, measures } from "./company-comparison.ts";
-import { instantCompany } from "./ticker-matches.ts";
 
 export interface Follow {
   ticker: string;
@@ -28,7 +27,9 @@ export function followingFeed(rows: Follow[]) {
 }
 
 export function featuredChange({ updates }: ReturnType<typeof followingFeed>) {
-  const figures = updates.flatMap(({ row, changes }) => changes.map(change => ({ ticker: row.ticker, ...change })));
+  const figures = updates.flatMap(({ row, changes }) => changes.map(change => ({
+    ticker: row.ticker, name: row.company_name?.trim() || row.ticker, ...change,
+  })));
   return figures.find(({ prior, latest }) => prior.value !== latest.value) ?? figures[0];
 }
 
@@ -41,11 +42,10 @@ export function quietComparison(feed: ReturnType<typeof followingFeed>, week: nu
     const starter = comparisonStarter(row.ticker);
     if (!starter || seen.has(row.ticker) || !row.latest.some(Boolean)) return [];
     seen.add(starter.peer);
-    return [{ row, peer: starter.peer }];
+    return [{ row, peer: starter.peer, companies: starter.companies }];
   });
   if (!choices.length) return null;
-  const { row, peer } = choices[((week % choices.length) + choices.length) % choices.length];
-  const companies = (instantCompany(row.ticker)?.name ?? row.ticker) + " and " + (instantCompany(peer)?.name ?? peer);
+  const { row, peer, companies } = choices[((week % choices.length) + choices.length) % choices.length];
   const measure = row.latest.flatMap(q => measures.filter(m => m.key === q?.key))[0]?.key ?? "net_income";
   const question = {
     revenue_growth: `How did sales growth compare at ${companies}?`,
