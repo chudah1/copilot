@@ -1,6 +1,6 @@
 import asyncio
 from datetime import date
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -68,6 +68,47 @@ async def test_issuer_warmup_failure_allows_on_demand_retry(monkeypatch):
         await edgar.warm_issuer_directory()
         assert await edgar.get_sec_issuer("AAPL") == ("123", "Apple Inc.")
         assert request.await_count == 2
+
+
+async def test_expired_directory_does_not_return_stale_identity_or_stampede_on_failure(monkeypatch):
+    clock = MagicMock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(edgar, "time", clock)
+    old = {"0": {"ticker": "ABC", "cik_str": 123, "title": "First Inc."}}
+    new = {"0": {"ticker": "ABC", "cik_str": 456, "title": "Second Inc."}}
+    with patch.object(edgar, "_request_json", side_effect=[old, TimeoutError(), new]) as request:
+        assert await edgar.get_sec_issuer("ABC") == ("123", "First Inc.")
+        clock.monotonic.return_value += 86401
+        with pytest.raises(TimeoutError):
+            await edgar.get_sec_issuer("ABC")
+        with pytest.raises(RuntimeError):
+            await edgar.get_sec_issuer("ABC")
+        assert request.await_count == 2
+        clock.monotonic.return_value += 61
+        assert await edgar.get_sec_issuer("ABC") == ("456", "Second Inc.")
+
+
+@pytest.mark.parametrize(("form", "file", "text", "accepted", "downloads"), [
+    ("8-K12G3", "report.htm", "Oak, Inc., the predecessor issuer, converted.", True, 1),
+    ("8-K12B", "report.htm", "Oak Corp was an adviser. Pine Inc, the predecessor registrant, merged.", False, 1),
+    ("8-K12B", "report.htm", "Blue Oak Inc., the predecessor registrant, merged.", False, 1),
+    ("8-K12B", "report.htm", "Oak, the new parent, bought the predecessor issuer.", False, 1),
+    ("8-K12B", "../report.htm", "Oak Corp, the predecessor issuer, merged.", False, 0),
+    ("8-K", "report.htm", "Oak Corp, the predecessor issuer, merged.", False, 0),
+])
+async def test_successor_requires_explicit_predecessor_in_its_own_filing(form, file, text, accepted, downloads):
+    directory = {"0": {"ticker": "ABC", "cik_str": 123, "title": "Oak Holdings Inc."}}
+    profile = {
+        "cik": "123", "name": "Oak Holdings Inc.", "tickers": ["ABC"], "formerNames": [],
+        "filings": {"recent": {"form": [form], "accessionNumber": ["0000000123-25-000001"], "primaryDocument": [file]}},
+    }
+    with (
+        patch.object(edgar, "_request_json", return_value=directory),
+        patch.object(edgar, "_get_submissions", return_value=profile),
+        patch.object(edgar, "fetch_sec_text", return_value=text) as document,
+    ):
+        assert await edgar.verify_sec_previous_name("ABC", "123", "oakholdings", "oak") is accepted
+        assert document.await_count == downloads
 
 
 async def test_shared_document_fetch_survives_one_cancelled_reader_and_reuses_only_public_text():

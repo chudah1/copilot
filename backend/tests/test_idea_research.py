@@ -33,6 +33,8 @@ def isolated(monkeypatch):
     monkeypatch.setattr(settings, "research_web_search_enabled", True)
     monkeypatch.setattr(edgar, "_ticker_cik_cache", None)
     monkeypatch.setattr(edgar, "_ticker_names", {})
+    monkeypatch.setattr(edgar, "_submissions_cache", {})
+    monkeypatch.setattr(edgar, "_submissions_inflight", {})
     directory = AsyncMock(return_value={
         "0": {"ticker": "NFLX", "cik_str": 1, "title": "NETFLIX INC"},
         "1": {"ticker": "DIS", "cik_str": 2, "title": "Walt Disney Co"},
@@ -280,14 +282,63 @@ async def test_unverified_issuer_does_not_blame_the_question(client, model, draf
     assert model[1].await_count == 2
 
 
+@pytest.mark.parametrize(("ticker", "cik", "title", "former", "proposed"), [
+    ("META", 1326801, "Meta Platforms, Inc.", "FACEBOOK INC", "Facebook, Inc."),
+    ("AXON", 1069183, "Axon Enterprise, Inc.", "TASER INTERNATIONAL INC", "TASER International"),
+    ("XYZ", 1512673, "Block, Inc.", "Square, Inc.", "Square"),
+])
+async def test_research_verifies_former_names_from_the_same_sec_record(
+    client, model, draft, isolated, ticker, cik, title, former, proposed,
+):
+    directory = isolated.return_value
+    directory["4"] = {"ticker": ticker, "cik_str": cik, "title": title}
+    profile = {
+        "cik": f"{cik:010d}", "name": title, "tickers": [ticker],
+        "formerNames": [{"name": former}], "filings": {"recent": {"form": []}},
+    }
+    isolated.side_effect = [directory, profile]
+    draft["companies"][0].update(ticker=ticker, name=proposed)
+    model[2].content = json.dumps({"idea": draft})
+    question = f"How does {proposed} earn money?"
+    result = await client.post(_URL, json={"question": question})
+    assert result.status_code == 200, result.text
+    assert result.json()["companies"][0]["name"] == title
+    model[1].assert_awaited_once()
+    assert [call.args[0] for call in isolated.await_args_list] == [
+        edgar.TICKERS_URL, f"{edgar.EDGAR_BASE}/submissions/CIK{cik:010d}.json",
+    ]
+    assert (await client.post(_URL, json={"question": question})).status_code == 200
+    assert isolated.await_count == 2
+
+
 @pytest.mark.parametrize("slb_name", ["Schlumberger Limited", "SLB Ltd.", "SLB N.V."])
 async def test_oil_industry_examples_use_current_sec_names_without_regenerating(
-    client, model, draft, isolated, slb_name,
+    client, model, draft, isolated, slb_name, monkeypatch,
 ):
     isolated.return_value.update({
         "4": {"ticker": "XOM", "cik_str": 2115436, "title": "ExxonMobil Holdings Corp"},
         "5": {"ticker": "SLB", "cik_str": 87347, "title": "SLB LIMITED/NV"},
     })
+    profiles = {
+        "2115436": {
+            "cik": "0002115436", "name": "ExxonMobil Holdings Corp", "tickers": ["XOM"],
+            "formerNames": [], "filings": {"recent": {
+                "form": ["8-K", "8-K12B"], "accessionNumber": ["", "0001193125-26-291990"],
+                "primaryDocument": ["", "d71068d8k12b.htm"],
+            }},
+        },
+        "87347": {
+            "cik": "0000087347", "name": "SLB LIMITED/NV", "tickers": ["SLB"],
+            "formerNames": [{"name": "SCHLUMBERGER LIMITED/NV"}],
+        },
+    }
+    profile = AsyncMock(side_effect=profiles.__getitem__)
+    document = AsyncMock(return_value=(
+        "<p>On July&nbsp;1, 2026, Exxon Mobil Corporation, a New Jersey corporation "
+        "and the <b>predecessor registrant</b> (“ExxonMobil”), completed the merger.</p>"
+    ))
+    monkeypatch.setattr(edgar, "_get_submissions", profile)
+    monkeypatch.setattr(edgar, "fetch_sec_text", document)
     draft["companies"][0].update(ticker="XOM", name="Exxon Mobil Corporation")
     draft["companies"][1].update(ticker="SLB", name=slb_name)
     model[2].content = json.dumps({"idea": draft})
@@ -296,6 +347,12 @@ async def test_oil_industry_examples_use_current_sec_names_without_regenerating(
     assert [c["name"] for c in result.json()["companies"]] == ["ExxonMobil Holdings Corp", "SLB LIMITED/NV"]
     model[1].assert_awaited_once()
     isolated.assert_awaited_once()
+    assert {call.args[0] for call in profile.await_args_list} == (
+        {"2115436", "87347"} if slb_name == "Schlumberger Limited" else {"2115436"}
+    )
+    document.assert_awaited_once_with(
+        "https://www.sec.gov/Archives/edgar/data/2115436/000119312526291990/d71068d8k12b.htm"
+    )
 
 
 @pytest.mark.parametrize(("ticker", "cik", "title", "model_name"), [
@@ -311,6 +368,46 @@ async def test_former_names_do_not_bypass_issuer_verification(client, model, dra
     model[2].content = json.dumps({"idea": draft})
     result = await client.post(_URL, json={"question": "Who benefits when oil prices rise?"})
     assert result.status_code == 422 and "verify" in result.json()["detail"]
+
+
+@pytest.mark.parametrize(("changes", "proposed"), [
+    ({"cik": "0000000099"}, "Old Studio"),
+    ({"tickers": ["OTHER"]}, "Old Studio"),
+    ({"name": "Another company"}, "Old Studio"),
+    ({"formerNames": [None, {"name": 7}, "Old Studio"]}, "Old Studio"),
+    ({"formerNames": [{"name": "Old Studio Media Inc"}]}, "Old Studio"),
+    ({"formerNames": [{"name": "Apple Inc"}]}, "Apple"),  # A current issuer owns the name.
+    ({"formerNames": [{"name": "Sun Acquisition Corp."}]}, "Sun Acquisition"),
+    ({"formerNames": [{"name": "Studio SPAC Ltd."}]}, "Studio SPAC"),
+])
+async def test_unproven_or_ambiguous_name_is_not_an_alias(client, model, draft, monkeypatch, changes, proposed):
+    profile = AsyncMock(return_value={
+        "cik": "0000000001", "name": "NETFLIX INC", "tickers": ["NFLX"],
+        "formerNames": [{"name": "Old Studio Inc"}], **changes,
+    })
+    monkeypatch.setattr(edgar, "_get_submissions", profile)
+    draft["companies"][0]["name"] = proposed
+    model[2].content = json.dumps({"idea": draft})
+    result = await client.post(_URL, json={"question": _QUESTION})
+    assert result.status_code == 422 and "verify" in result.json()["detail"]
+    assert model[1].await_count == 2
+    profile.assert_awaited_once_with("1")
+
+
+async def test_history_timeout_leaves_time_to_correct_the_name(client, model, draft, monkeypatch):
+    async def stalled(_cik):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(idea_research, "_HISTORY_TIMEOUT", 0.01)
+    monkeypatch.setattr(edgar, "_get_submissions", stalled)
+    draft["companies"][0]["name"] = "Old Studio"
+    first = deepcopy(model[1].return_value)
+    first.choices[0].message.content = json.dumps({"idea": draft})
+    model[1].side_effect = [first, model[1].return_value]
+    async with asyncio.timeout(1):
+        result = await client.post(_URL, json={"question": _QUESTION})
+    assert result.status_code == 200 and result.json()["companies"][0]["name"] == "NETFLIX INC"
+    assert model[1].await_count == 2
 
 
 async def test_even_valid_sec_links_cannot_be_invented_by_the_model(client, model, draft, isolated):

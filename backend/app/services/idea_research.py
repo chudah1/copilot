@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompanyDraft
-from app.services.edgar import get_sec_issuer
+from app.services.edgar import get_sec_issuer, issuer_name_key, verify_sec_previous_name
 from app.services.idea_figures import FigureUnavailable, figure_request, filing_idea
 from app.services.idea_guides import find_guide
 from app.services.idea_quotes import quote_idea, quote_request
@@ -139,6 +139,7 @@ _TRADE_LANGUAGE = re.compile(
 )
 _ISSUER_MESSAGE = "We couldn’t verify the company against SEC records. Try its full name or US ticker."
 _MODEL_TIMEOUT = 12.0
+_HISTORY_TIMEOUT = 4.0
 _TOTAL_TIMEOUT = 22.0
 _SEARCH_TIMEOUT = 30.0
 _TOKEN_LIMIT = 1600
@@ -185,21 +186,17 @@ async def _anthropic(prompt: str, system: str) -> _Reply:
     raise ValueError("Missing idea response")
 
 
-def _issuer_key(name: str) -> str:
-    # Tolerate punctuation and corporate suffixes, not unrelated names for a real ticker.
-    cleaned = re.sub(r"\b(?:the|inc|incorporated|corp|corporation|company|co|plc|ltd|limited|de)\b", "", name.casefold())
-    return re.sub(r"[^a-z0-9]", "", cleaned)
+async def _verified_history(ticker: str, cik: str, issuer: str, proposed: str) -> bool:
+    # An optional history lookup must leave time for a corrected, current name.
+    try:
+        async with asyncio.timeout(_HISTORY_TIMEOUT):
+            return await verify_sec_previous_name(ticker, cik, issuer, proposed)
+    except Exception as exc:
+        logger.warning("SEC name history unavailable for %s (%s)", ticker, type(exc).__name__)
+        return False
 
 
-# Bind former names to the current SEC identity, not just a reusable ticker.
-# XOM: 2026 holding company reorganisation; SLB: 2025 change of name.
-_ISSUER_ALIASES = {
-    ("XOM", "2115436", "exxonmobilholdings"): {"exxonmobil"},
-    ("SLB", "87347", "slbnv"): {"slb", "schlumberger", "schlumbergernv"},
-}
-
-
-async def _checked_answer(question: str, reply: _Reply) -> ResearchIdea:
+async def _checked_answer(question: str, reply: _Reply, history: dict) -> ResearchIdea:
     draft = reply.idea
     if draft is None:
         raise UnsupportedIdea
@@ -209,22 +206,27 @@ async def _checked_answer(question: str, reply: _Reply) -> ResearchIdea:
     if any(_UNSOURCED.search(field) or _UNSAFE_COPY.search(field) or _TRADE_LANGUAGE.search(field) for field in prose):
         raise _InvalidAnswer("We couldn’t give a factual answer without a forecast or trade suggestion. Try asking how the business works.")
 
-    # One shared SEC directory download, not a filing/profile call per example.
+    # Exact matches need only the shared SEC directory. Look up mismatches together.
     seen = set()
-    mismatches = {}
+    checks = {}
     for company in draft.companies:
         identity = await get_sec_issuer(company.ticker)
         if not identity:
             raise _InvalidAnswer(_ISSUER_MESSAGE)
         cik, name = identity
-        issuer = _issuer_key(name)
+        issuer = issuer_name_key(name)
         if cik in seen or not issuer:
             raise _InvalidAnswer(_ISSUER_MESSAGE)
-        proposed = _issuer_key(company.name)
-        if issuer != proposed and proposed not in _ISSUER_ALIASES.get((company.ticker, cik, issuer), ()):
-            mismatches[company.ticker] = name
+        proposed = issuer_name_key(company.name)
+        if issuer != proposed:
+            checks[company.ticker, cik, issuer, proposed] = name
         seen.add(cik)
         company.name = name
+    pending = [key for key in checks if key not in history]
+    if pending:
+        results = await asyncio.gather(*(_verified_history(*key) for key in pending))
+        history.update(zip(pending, results))
+    mismatches = {key[0]: name for key, name in checks.items() if not history[key]}
     if mismatches:
         raise _InvalidAnswer(
             _ISSUER_MESSAGE,
@@ -244,6 +246,7 @@ async def _outline(question: str, system: str) -> tuple[ResearchIdea, bool]:
     # Don't retry refusals, null answers, or outages of the SEC directory.
     prompt = json.dumps({"question": question})
     needs_search = False
+    history = {}
     for attempt in range(2):
         try:
             reply = await provider(prompt, system)
@@ -263,7 +266,7 @@ async def _outline(question: str, system: str) -> tuple[ResearchIdea, bool]:
             # to an answer from model memory.
             needs_search |= reply.needs_search
             try:
-                return await _checked_answer(question, reply), needs_search
+                return await _checked_answer(question, reply, history), needs_search
             except _InvalidAnswer as exc:
                 if attempt:
                     raise UnsupportedIdea(str(exc)) from None

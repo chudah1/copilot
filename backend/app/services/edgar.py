@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.text_cleaning import clean_text
 from app.services.trading212 import canonical_ticker
 
 logger = logging.getLogger(__name__)
@@ -57,6 +59,9 @@ _ADMIN_ONLY_ITEMS = {"9.01"}
 
 _ticker_cik_cache: dict[str, str] | None = None
 _ticker_names: dict[str, str] = {}
+_ticker_directory_expires = 0.0
+_ticker_retry_after = 0.0
+_current_name_owners: dict[str, set[str]] = {}
 _ticker_cik_lock = asyncio.Lock()
 _submissions_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _submissions_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -287,15 +292,28 @@ async def _get_submissions(cik: str) -> dict[str, Any]:
 
 
 async def _load_ticker_cik_map() -> dict[str, str]:
-    global _ticker_cik_cache, _ticker_names
+    global _ticker_cik_cache, _ticker_names, _ticker_directory_expires, _ticker_retry_after
     async with _ticker_cik_lock:
         if _ticker_cik_cache is not None:
-            return _ticker_cik_cache
-        data = await _request_json(TICKERS_URL)
-        if not data:
-            raise ValueError("Empty SEC issuer directory")
-        _ticker_names = {v["ticker"].upper(): v["title"].strip() for v in data.values() if isinstance(v.get("title"), str)}
-        _ticker_cik_cache = {v["ticker"].upper(): str(v["cik_str"]) for v in data.values()}
+            if time.monotonic() < _ticker_directory_expires:
+                return _ticker_cik_cache
+            if time.monotonic() < _ticker_retry_after:
+                raise RuntimeError("SEC issuer directory refresh unavailable")
+        try:
+            data = await _request_json(TICKERS_URL)
+            if not data:
+                raise ValueError("Empty SEC issuer directory")
+            names = {v["ticker"].upper(): v["title"].strip() for v in data.values() if isinstance(v.get("title"), str)}
+            mapping = {v["ticker"].upper(): str(v["cik_str"]) for v in data.values()}
+        except Exception:
+            # Never verify a recycled ticker against stale data or have each
+            # queued caller start its own retry sequence during a refresh outage.
+            _ticker_retry_after = time.monotonic() + 60
+            raise
+        _ticker_names, _ticker_cik_cache = names, mapping
+        _current_name_owners.clear()  # Rebuilt lazily on the first historical match.
+        _ticker_retry_after = 0.0
+        _ticker_directory_expires = time.monotonic() + 24 * 60 * 60
         return _ticker_cik_cache
 
 
@@ -315,6 +333,76 @@ async def get_sec_issuer(symbol: str) -> tuple[str, str] | None:
     if not (name := _ticker_names.get(symbol)):
         raise ValueError("SEC issuer directory is missing a company name")
     return mapping[symbol], name
+
+
+def issuer_name_key(name: str) -> str:
+    """Ignore punctuation and legal endings, never business words like Holdings."""
+    name = re.sub(r"^\s*the\s+", "", name.casefold())
+    name = re.sub(r"/[a-z]{2}/\s*$", "", name)
+    name = re.sub(
+        r"(?:\b(?:inc|incorporated|corp|corporation|company|co|plc|ltd|limited|de|n\.?v)\b[\s.,/]*)+$",
+        "", name,
+    )
+    return "".join(c for c in name if c.isalnum())
+
+
+_PREDECESSOR = re.compile(
+    r"(?:^|,\s+|\.\s+)(?P<name>[^,;\n]{1,160}?(?:,\s*(?:Inc|Corp|Ltd)\.?)?)"
+    r"(?:,\s+|\s+\()(?:(?:an? [a-z ]{1,45} corporation|an? [a-z ]{1,45} company),?\s+(?:and )?)?"
+    r'(?:the )?["“]?predecessor (?:registrant|issuer)\b', re.I | re.M,
+)
+_SHELL_NAME = re.compile(r"\b(?:acquisition|spac|blank[ -]check)\b", re.I)
+
+
+async def _named_predecessor(cik: str, recent: dict, proposed: str) -> bool:
+    """A new CIK has no previous name. Require an explicit link in a succession filing."""
+    forms = recent.get("form", [])
+    accessions = recent.get("accessionNumber", [])
+    documents = recent.get("primaryDocument", [])
+    if not all(isinstance(column, list) for column in (forms, accessions, documents)):
+        return False
+    for form, accession, doc in zip(forms, accessions, documents):
+        if form not in ("8-K12B", "8-K12G3", "8-K15D5"):
+            continue
+        if not (isinstance(accession, str) and re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)
+                and isinstance(doc, str) and re.fullmatch(r"[\w-]{1,120}\.html?", doc, re.I)):
+            return False
+        # Only the latest succession, never an arbitrary filing mentioning the company.
+        html = await fetch_sec_text(_filing_url(cik, accession, doc))
+        text = clean_text(html[:250_000])
+        return any(_historical_match(m["name"], proposed) for m in _PREDECESSOR.finditer(text))
+    return False
+
+
+def _historical_match(name: str, proposed: str) -> bool:
+    # A shell's CIK can outlive the shell; its name isn't the operating business.
+    return not _SHELL_NAME.search(name) and issuer_name_key(name) == proposed
+
+
+async def verify_sec_previous_name(symbol: str, cik: str, issuer: str, proposed: str) -> bool:
+    """Verify normalised names against this exact listing, using shared SEC caches."""
+    if not proposed:
+        return False
+    data = await _get_submissions(cik)
+    if not (str(data.get("cik", "")).lstrip("0") == cik
+            and isinstance(data.get("tickers"), list) and symbol in data["tickers"]
+            and isinstance(data.get("name"), str) and issuer_name_key(data["name"]) == issuer):
+        return False
+    former = data.get("formerNames")
+    matched = isinstance(former, list) and any(
+        isinstance(item, dict) and isinstance(item.get("name"), str) and _historical_match(item["name"], proposed)
+        for item in former
+    )
+    if not matched and not await _named_predecessor(cik, data.get("filings", {}).get("recent", {}), proposed):
+        return False
+    # A former name may now belong to another listed company. Never guess which one.
+    directory = await _load_ticker_cik_map()
+    if directory.get(symbol) != cik or issuer_name_key(_ticker_names.get(symbol, "")) != issuer:
+        return False
+    if not _current_name_owners:
+        for ticker, name in _ticker_names.items():
+            _current_name_owners.setdefault(issuer_name_key(name), set()).add(directory[ticker])
+    return not (_current_name_owners.get(proposed, set()) - {cik})
 
 
 async def _resolve_issuer(ticker: str) -> tuple[str, str | None]:
