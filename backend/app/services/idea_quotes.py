@@ -1,13 +1,12 @@
 """Dated share prices use the same licensed quote path as company reports."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import re
-from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany
 from app.services.edgar import IssuerNames, current_issuer_name, get_company_profile, listing_pattern
 from app.services.idea_figures import FigureUnavailable, IssuerMismatch, _subject, _words
-from app.services.research_valuation import fetch_research_quote, verified_us_listing
+from app.services.research_valuation import US_EASTERN, completed_us_session, fetch_research_quote, verified_us_listing
 
 
 _PRICE = re.compile(
@@ -169,9 +168,8 @@ async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
     explicit = await _explicit_listing(lookup, company, history or IssuerNames(), subject)
     ticker = company.ticker
     now = datetime.now(timezone.utc)
-    eastern = now.astimezone(ZoneInfo("America/New_York"))
-    # Don't identify a partial daily bar as a closing price before the bell.
-    cutoff = eastern.date() - timedelta(days=int(eastern.hour < 16))
+    eastern_today = now.astimezone(US_EASTERN).date()
+    cutoff = completed_us_session(now)
     try:
         profile = await get_company_profile(ticker)
         if not verified_us_listing(profile, ticker, company.cik):
@@ -187,9 +185,9 @@ async def quote_idea(question: str, companies: list[ResearchIdeaCompany], *,
         raise
     except Exception:
         raise FigureUnavailable(_NO_QUOTE) from None
-    if not quote or quote["date"].weekday() >= 5 or not 0 <= (eastern.date() - quote["date"]).days <= 4:
+    if not quote or not 0 <= (eastern_today - quote["date"]).days <= 4:
         raise FigureUnavailable(_NO_QUOTE)
-    if "today" in text.split() and quote["date"] != eastern.date():
+    if "today" in text.split() and quote["date"] != eastern_today:
         raise FigureUnavailable("We couldn’t verify today’s close yet. Ask for the last available closing price.")
     amount = format(quote["price"], ",.2f" if quote["price"] >= 1 else ",.4f")
     return ResearchIdea(

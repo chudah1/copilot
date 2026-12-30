@@ -11,21 +11,27 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only
 
 from app.models.claim_review import ClaimReview
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
+from app.models.thesis_claim import ThesisClaim
+from app.models.thesis_decomposition import ThesisDecomposition
+from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_review import ThesisReview
+from app.models.thesis_signal import ThesisSignal
 from app.services.conviction_log import EVIDENCE_REVIEWED, append_log_entry
 from app.services.decision_mirror import _norm
-from app.services.signal_matching import load_active_decomposition
+from app.services.monitoring_guard import on_current_case
+from app.services.signal_matching import ACTIVE_DECOMPOSITION_STATUSES
 
 CLAIM_REVIEW_STATUSES = frozenset({"holds", "weakened", "broken"})
 THESIS_ACTIONS = frozenset({"keep_lowered", "invalidate", "rewrite"})
@@ -105,64 +111,103 @@ def _needs_review(threatens: list[MonitoringEvent]) -> tuple[bool, str]:
     return False, ""
 
 
-async def _signal_to_claim_map(db: AsyncSession, thesis: Thesis) -> tuple[dict[uuid.UUID, uuid.UUID], list]:
-    """Map signal_id -> parent claim_id via the claim -> entity -> signal tree."""
-    decomposition = await load_active_decomposition(db, thesis.id)
-    if decomposition is None:
-        return {}, []
-    mapping: dict[uuid.UUID, uuid.UUID] = {}
-    for claim in decomposition.claims:
-        for entity in claim.entities:
-            for signal in entity.signals:
-                mapping[signal.id] = claim.id
-    return mapping, list(decomposition.claims)
-
-
-async def _latest_reviews_by_claim(db: AsyncSession, thesis_id: uuid.UUID) -> dict[uuid.UUID | None, ClaimReview]:
-    rows = await db.execute(
-        select(ClaimReview)
-        .where(ClaimReview.thesis_id == thesis_id)
-        .order_by(ClaimReview.created_at.asc())
-    )
-    latest: dict[uuid.UUID | None, ClaimReview] = {}
-    for row in rows.scalars().all():
-        latest[row.claim_id] = row  # ascending order: last write wins
-    return latest
+@dataclass
+class _CheckInInputs:
+    thesis: Thesis
+    claims: dict[uuid.UUID, ThesisClaim] = field(default_factory=dict)
+    signal_map: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    latest_reviews: dict[uuid.UUID | None, ClaimReview] = field(default_factory=dict)
+    events: list[MonitoringEvent] = field(default_factory=list)
 
 
 async def compute_check_in(db: AsyncSession, thesis: Thesis) -> list[ClaimCheckInState]:
-    signal_map, claims = await _signal_to_claim_map(db, thesis)
-    latest_reviews = await _latest_reviews_by_claim(db, thesis.id)
+    return (await compute_check_ins(db, [thesis]))[thesis.id]
 
-    event_rows = await db.execute(
+
+async def compute_check_ins(
+    db: AsyncSession, theses: Iterable[Thesis]
+) -> dict[uuid.UUID, list[ClaimCheckInState]]:
+    """Load claim mappings, reviews and unreviewed evidence once for all requested cases."""
+    inputs = {thesis.id: _CheckInInputs(thesis) for thesis in theses}
+    if not inputs:
+        return {}
+
+    # Filter before taking the maximum: a newer draft does not replace the live map.
+    latest = (
+        select(ThesisDecomposition.thesis_id, func.max(ThesisDecomposition.version).label("version"))
+        .where(
+            ThesisDecomposition.thesis_id.in_(inputs),
+            ThesisDecomposition.status.in_(ACTIVE_DECOMPOSITION_STATUSES),
+        )
+        .group_by(ThesisDecomposition.thesis_id)
+        .subquery()
+    )
+    # Outer joins retain claims without signals. Avoid loading the tree's embeddings.
+    claim_rows = await db.execute(
+        select(ThesisDecomposition.thesis_id, ThesisClaim, ThesisSignal.id)
+        .select_from(ThesisDecomposition)
+        .join(
+            latest,
+            (ThesisDecomposition.thesis_id == latest.c.thesis_id)
+            & (ThesisDecomposition.version == latest.c.version),
+        )
+        .join(ThesisDecomposition.claims)
+        .outerjoin(ThesisClaim.entities)
+        .outerjoin(ThesisEntity.signals)
+        .options(load_only(ThesisClaim.claim_text, ThesisClaim.raw_extraction_json))
+        .order_by(ThesisClaim.position)
+    )
+    for thesis_id, claim, signal_id in claim_rows:
+        case = inputs[thesis_id]
+        case.claims[claim.id] = claim
+        if signal_id is not None:
+            case.signal_map[signal_id] = claim.id
+
+    reviews = await db.scalars(
+        select(ClaimReview)
+        .join(ClaimReview.thesis)
+        .where(ClaimReview.thesis_id.in_(inputs), on_current_case(ClaimReview.created_at))
+        .order_by(ClaimReview.created_at.asc())
+    )
+    for review in reviews:
+        inputs[review.thesis_id].latest_reviews[review.claim_id] = review
+
+    events = await db.scalars(
         select(MonitoringEvent)
-        .where(MonitoringEvent.thesis_id == thesis.id)
-        .options(selectinload(MonitoringEvent.reviews))
+        .join(MonitoringEvent.thesis)
+        .where(
+            MonitoringEvent.thesis_id.in_(inputs),
+            on_current_case(MonitoringEvent.created_at),
+            ~MonitoringEvent.reviews.any(),
+        )
         .order_by(MonitoringEvent.created_at.desc())
     )
-    events = [event for event in event_rows.scalars().all() if not event.reviews]
+    for event in events:
+        inputs[event.thesis_id].events.append(event)
+    return {thesis_id: _check_in_states(case) for thesis_id, case in inputs.items()}
 
+
+def _check_in_states(case: _CheckInInputs) -> list[ClaimCheckInState]:
     states: list[ClaimCheckInState] = []
     buckets: list[tuple[uuid.UUID | None, str, str | None]] = [
-        (claim.id, claim.claim_text, _case_section_for_claim(claim, thesis))
-        for claim in claims
+        (claim.id, claim.claim_text, _case_section_for_claim(claim, case.thesis))
+        for claim in case.claims.values()
     ]
     buckets.append((None, GENERAL_BUCKET, None))
-    claim_ids = {claim.id for claim in claims}
 
     def bucket_for(event: MonitoringEvent) -> uuid.UUID | None:
-        if event.claim_id and event.claim_id in claim_ids:
+        if event.claim_id and event.claim_id in case.claims:
             return event.claim_id
-        if event.signal_id and event.signal_id in signal_map:
-            return signal_map[event.signal_id]
+        if event.signal_id:
+            return case.signal_map.get(event.signal_id)
         return None
 
     events_by_bucket: dict[uuid.UUID | None, list[MonitoringEvent]] = {}
-    for event in events:
+    for event in case.events:
         events_by_bucket.setdefault(bucket_for(event), []).append(event)
 
     for claim_id, label, case_section in buckets:
-        review = latest_reviews.get(claim_id)
+        review = case.latest_reviews.get(claim_id)
         cutoff = _norm(review.created_at) if review else None
         bucket_events = [
             event

@@ -1,4 +1,4 @@
-import { classifyCaseQuality, getDecisionState } from "./decision-state.ts";
+import { classifyCaseQuality, getDecisionState, isCurrentThesis, pulseForCase } from "./decision-state.ts";
 import type { CaseQuality, DecisionState } from "@/lib/decision-state";
 import type { Holding, HoldingPulse, Thesis, UpcomingEarnings } from "@/types";
 
@@ -41,8 +41,12 @@ export function buildDecisionInbox(args: {
   now?: number;
 }): DecisionInbox {
   const { holdings, theses, pulses, upcomingEarnings, now } = args;
-  const thesisByHoldingId = Object.fromEntries(theses.map((thesis) => [thesis.holding_id, thesis]));
-  const pulseByHoldingId = Object.fromEntries(pulses.map((pulse) => [pulse.holding_id, pulse]));
+  const thesisByHoldingId = Object.fromEntries(theses.filter(isCurrentThesis).map((thesis) => [thesis.holding_id, thesis]));
+  const pulseByHoldingId: Record<string, HoldingPulse> = {};
+  for (const pulse of pulses) {
+    const current = pulseForCase(pulse, thesisByHoldingId[pulse.holding_id]);
+    if (current) pulseByHoldingId[pulse.holding_id] = current;
+  }
   const earningsByHoldingId = Object.fromEntries(upcomingEarnings.map((earnings) => [earnings.holding_id, earnings]));
 
   const entries = holdings.map((holding) => {

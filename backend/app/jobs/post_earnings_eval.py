@@ -1,166 +1,122 @@
-"""Daily job: run monitoring for tickers that reported earnings yesterday."""
+"""Evaluate recent releases, including missed runs and unavailable sources."""
 import logging
-from html import escape
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
-from sqlalchemy import select, and_
+from sqlalchemy import or_, select
 
 from app.database import async_session
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
-from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.services.check_now import run_check_now
-from app.services.email import send_earnings_alert_email, render_alert_evidence
-from app.services.evidence_alert import EvidenceAlert, evidence_review_path
-from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+CATCH_UP_DAYS = 3
 
-def event_requires_post_earnings_email(event: MonitoringEvent) -> bool:
-    """Only adverse evidence should interrupt the user after earnings."""
+
+def _active_cases():
     return (
-        event.severity in {"warning", "thesis_breaking"}
-        and event.verdict not in {"supports", "neutral"}
+        select(Holding, Thesis).select_from(Holding)
+        .join(Thesis, (Thesis.holding_id == Holding.id) & (Thesis.user_id == Holding.user_id))
+        .join(User, User.id == Holding.user_id)
+        .where(Thesis.status.in_(("active", "needs_review")), Thesis.invalidated_at.is_(None))
     )
 
 
-async def run_post_earnings_evaluation() -> None:
-    logger.info("Running post-earnings evaluation job")
-    now = datetime.now(timezone.utc)
-    yesterday_start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    yesterday_end = yesterday_start + timedelta(days=1)
+async def _release_targets(today: datetime):
+    start = today - timedelta(days=CATCH_UP_DAYS)
 
-    async with async_session() as db:
-        # Find tickers that reported yesterday
-        earnings_result = await db.execute(
-            select(EarningsCalendar).where(
-                EarningsCalendar.report_date >= yesterday_start,
-                EarningsCalendar.report_date < yesterday_end,
+    def releases(column):
+        return (
+            _active_cases()
+            .join(EarningsCalendar, EarningsCalendar.ticker == Holding.ticker)
+            .where(column >= start, column < today)
+            .with_only_columns(
+                Holding.id.label("holding_id"), Thesis.id.label("thesis_id"),
+                Holding.user_id, Holding.ticker, column.label("report_at"),
             )
         )
-        reported = earnings_result.scalars().all()
 
-    if not reported:
-        logger.info("No earnings reported yesterday, skipping")
-        return
-
-    reported_tickers = {e.ticker for e in reported}
-    logger.info("Post-earnings evaluation for: %s", ", ".join(reported_tickers))
-
+    # A calendar refresh may have replaced the reported date with the next
+    # quarter. Both fields can also describe the same day at different times.
     async with async_session() as db:
-        # Find all user holdings + active theses for these tickers
-        holdings_result = await db.execute(
-            select(Holding, Thesis)
-            .join(Thesis, and_(
-                Thesis.holding_id == Holding.id,
-                Thesis.status.in_(["active", "needs_review"]),
-            ))
-            .where(Holding.ticker.in_(reported_tickers))
+        rows = (await db.execute(
+            releases(EarningsCalendar.report_date).union_all(releases(EarningsCalendar.previous_report_date))
+        )).all()
+    targets = {}
+    for row in rows:
+        report_at = row.report_at
+        if report_at.tzinfo is None:  # SQLite reads UTC timestamps as naive.
+            report_at = report_at.replace(tzinfo=timezone.utc)
+        day = report_at.astimezone(timezone.utc).date()
+        targets[row.holding_id, row.thesis_id, day] = (row, day)
+    return targets.values()
+
+
+async def run_post_earnings_evaluation() -> dict:
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    counts = dict(targets=0, evaluated=0, already_checked=0, skipped=0, deferred=0,
+                  no_data=0, failed=0, emails_sent=0, email_failures=0)
+    try:
+        targets = await _release_targets(today)
+    except Exception:
+        logger.exception("Post-earnings target lookup failed")
+        return {"status": "error", **counts}
+
+    counts["targets"] = len(targets)
+    for target, report_day in targets:
+        ticker = target.ticker
+        cutoff = datetime.combine(report_day + timedelta(days=1), time.min, timezone.utc)
+        # A later case (including a rewrite in place) cannot inherit this release.
+        live_case = _active_cases().where(
+            Holding.id == target.holding_id, Holding.user_id == target.user_id,
+            Holding.ticker == ticker, Thesis.id == target.thesis_id,
+            Thesis.created_at < cutoff,
+            or_(Thesis.case_changed_at.is_(None), Thesis.case_changed_at < cutoff),
         )
-        pairs = holdings_result.all()
-
-        user_ids = {h.user_id for h, _ in pairs}
-        users_map: dict = {}
-        if user_ids:
-            users_result = await db.execute(select(User).where(User.id.in_(user_ids)))
-            users_map = {u.id: u for u in users_result.scalars().all()}
-
-        targets: list[dict] = []
-        for holding, thesis in pairs:
-            holding_user_id = holding.user_id
-            user = users_map.get(holding_user_id)
-            targets.append(
-                {
-                    "holding_id": holding.id,
-                    "thesis_id": thesis.id,
-                    "ticker": holding.ticker,
-                    "company_name": holding.name,
-                    "user_id": holding_user_id,
-                    "email": user.email if user else None,
-                    "preferences": dict(user.preferences or {}) if user else {},
-                }
-            )
-
-    evaluated = 0
-    for target in targets:
-        ticker = target["ticker"]
-        company_name = target["company_name"]
-        holding_user_id = target["user_id"]
-        user_email = target["email"]
-        prefs = target["preferences"]
         try:
             # run_check_now deliberately rolls back its caller-owned session
             # before external work. Give every target a fresh session so that
             # rollback cannot expire the ORM objects for the next holding.
             async with async_session() as db:
-                holding = (
-                    await db.execute(
-                        select(Holding).where(Holding.id == target["holding_id"])
-                    )
-                ).scalar_one_or_none()
-                thesis = (
-                    await db.execute(
-                        select(Thesis).where(Thesis.id == target["thesis_id"])
-                    )
-                ).scalar_one_or_none()
-                if holding is None or thesis is None:
+                pair = (await db.execute(live_case)).one_or_none()
+                if pair is None:
+                    counts["skipped"] += 1
                     continue
+                holding, thesis = pair
 
-                # This job owns the single post-earnings email. Suppress the
-                # normal immediate alert from check-now so one event cannot
-                # produce two messages.
-                result = await run_check_now(holding, thesis, db, send_alerts=False)
-                adverse_events: list[MonitoringEvent] = []
-                if result.created_event_ids:
-                    created_rows = await db.execute(
-                        select(MonitoringEvent).where(
-                            MonitoringEvent.id.in_(result.created_event_ids)
-                        )
-                    )
-                    adverse_events = [
-                        event
-                        for event in created_rows.scalars().all()
-                        if event_requires_post_earnings_email(event)
-                    ]
-            if adverse_events:
-                adverse_count = len(adverse_events)
-                logger.info(
-                    "Post-earnings: %d events for %s (user %s)",
-                    adverse_count,
-                    ticker,
-                    holding_user_id,
+                # The check queues one earnings email alongside its evidence
+                # and receipt. A later catch-up must not send another copy.
+                result = await run_check_now(
+                    holding, thesis, db, trigger="post_earnings", report_day=report_day,
                 )
-                if user_email and prefs.get("email_enabled", True) and prefs.get("earnings_alerts", True):
-                    subject = f"{ticker} reported — {adverse_count} signal{'s' if adverse_count != 1 else ''} affected your reason"
-                    strongest = min(adverse_events, key=lambda event: event.severity != "thesis_breaking")
-                    html = _build_post_earnings_email(ticker, company_name, adverse_count, EvidenceAlert.from_event(ticker, strongest))
-                    await send_earnings_alert_email(user_email, subject, html)
-            evaluated += 1
+                if result.status != "completed":
+                    if result.status in {"already_checked", "no_data"}:
+                        counts[result.status] += 1
+                    elif result.status in {"running", "rate_limited"}:
+                        counts["deferred"] += 1
+                    else:
+                        counts["failed"] += 1
+                    continue
+                counts["evaluated"] += 1
+                if result.email_sent is not None:
+                    counts["emails_sent" if result.email_sent else "email_failures"] += 1
         except Exception as exc:
+            counts["failed"] += 1
             logger.error(
                 "Post-earnings eval failed for %s / user %s: %s",
                 ticker,
-                holding_user_id,
+                target.user_id,
                 exc,
                 exc_info=True,
             )
 
-    logger.info("Post-earnings evaluation complete: %d holdings evaluated", evaluated)
-
-
-def _build_post_earnings_email(ticker: str, name: str | None, events_created: int, evidence: EvidenceAlert | None = None) -> str:
-    company = name or ticker
-    position_url = escape(f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}")
-    signal_word = f"{events_created} signal{'s' if events_created != 1 else ''}"
-    return f"""
-    <div style="font-family:Georgia,serif;max-width:600px;margin:0 auto;background:#faf8f5;padding:40px 32px;">
-      <p style="font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#8b7355;font-family:monospace;margin:0 0 28px;">penKeep &middot; Post-Earnings Review</p>
-      <h1 style="font-size:26px;font-weight:400;color:#2d1f0e;margin:0 0 16px;font-style:italic;line-height:1.3;">{escape(ticker)} reported — {signal_word} touched your reason</h1>
-      <p style="color:#5c4a2a;font-size:15px;line-height:1.7;margin:0 0 24px;">{escape(company)} has reported earnings. We evaluated the results against your reason and found {signal_word} worth reviewing.</p>
-      {render_alert_evidence(evidence) if evidence else ""}
-      <a href="{position_url}" style="display:inline-block;font-family:monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#8b4513;text-decoration:none;border:1px solid #8b4513;padding:10px 20px;">Review what changed &rarr;</a>
-      <p style="margin:40px 0 0;font-size:11px;color:#b8a89a;font-family:monospace;">You're receiving this because earnings alerts are enabled. <a href="{settings.frontend_url}/settings" style="color:#8b7355;">Manage preferences</a></p>
-    </div>"""
+    status = "ok"
+    if counts["failed"] or counts["no_data"]:
+        status = "partial" if counts["evaluated"] or counts["already_checked"] else "error"
+    elif counts["deferred"] or counts["email_failures"]:
+        status = "partial"
+    logger.info("Post-earnings evaluation %s: %s", status, counts)
+    return {"status": status, **counts}

@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.embeddings import embed_text_map
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,7 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
             from openai import AsyncOpenAI
 
             client = AsyncOpenAI(api_key=settings.openai_api_key)
-            resp = await client.chat.completions.create(
+            call = client.chat.completions.create(
                 model=settings.openai_fast_model,
                 max_completion_tokens=512,
                 messages=[
@@ -258,6 +259,7 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
                 extra_body={"reasoning_effort": "low"},
                 timeout=30.0,
             )
+            resp = await measured_call("openai", "news_watch", settings.openai_fast_model, call)
             text = (resp.choices[0].message.content or "").strip()
             data = json.loads(strip_code_fences(text))
             if not isinstance(data.get("matches"), bool):
@@ -278,13 +280,14 @@ async def judge_news_watch(evidence_text: str, watch_for: str, direction: str) -
             import anthropic
 
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            resp = await client.messages.create(
+            call = client.messages.create(
                 model=settings.anthropic_model,
                 max_tokens=256,
                 system=_JUDGE_SYSTEM,
                 messages=[{"role": "user", "content": prompt}],
                 timeout=30.0,
             )
+            resp = await measured_call("anthropic", "news_watch", settings.anthropic_model, call)
             data = json.loads(strip_code_fences(resp.content[0].text.strip()))
             if not isinstance(data.get("matches"), bool):
                 raise ValueError("Missing news watch verdict")

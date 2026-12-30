@@ -14,6 +14,7 @@ from app.models.thesis_decomposition import ThesisDecomposition
 from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
 from app.services.macro_series import mentions_series, watched_series
+from app.services.model_usage import measured_call
 from app.services.text_cleaning import clean_text
 
 # Used by upcoming_earnings + earnings_call_transcript events, which reveal
@@ -35,6 +36,7 @@ EPS_SIGNAL_TYPES = {"earnings_growth", "earnings_surprise", "guidance_change"}
 MANAGEMENT_CLAIM_KEYWORDS = {"management", "governance", "leadership", "ceo", "founder", "insider"}
 MANAGEMENT_SIGNAL_TYPES = {"insider_transaction"}
 NEWS_SIGNAL_TYPES = {"news_topic", "news_watch"}
+ACTIVE_DECOMPOSITION_STATUSES = ("confirmed", "partially_confirmed")
 
 
 async def load_active_decomposition(
@@ -45,7 +47,7 @@ async def load_active_decomposition(
         select(ThesisDecomposition)
         .where(
             ThesisDecomposition.thesis_id == thesis_id,
-            ThesisDecomposition.status.in_(["confirmed", "partially_confirmed"]),
+            ThesisDecomposition.status.in_(ACTIVE_DECOMPOSITION_STATUSES),
         )
         .order_by(ThesisDecomposition.version.desc())
         .limit(1)
@@ -383,7 +385,7 @@ async def _adjudicate_one(client, *, signal_label: str, claim_text: str, headlin
         summary=(summary or "").strip()[:400],
     )
     try:
-        response = await client.chat.completions.create(
+        call = client.chat.completions.create(
             model=_ADJUDICATION_MODEL,
             messages=[{"role": "user", "content": prompt}],
             max_completion_tokens=256,
@@ -391,6 +393,7 @@ async def _adjudicate_one(client, *, signal_label: str, claim_text: str, headlin
             response_format={"type": "json_object"},
             timeout=15.0,
         )
+        response = await measured_call("openai", "signal_adjudication", _ADJUDICATION_MODEL, call)
         raw = (response.choices[0].message.content or "{}").strip()
         parsed = json.loads(raw)
     except Exception:

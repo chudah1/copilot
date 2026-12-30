@@ -5,6 +5,7 @@ import re
 import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +304,7 @@ async def classify_event(
             from openai import AsyncOpenAI
 
             client = AsyncOpenAI(api_key=settings.openai_api_key)
-            response = await client.chat.completions.create(
+            call = client.chat.completions.create(
                 model=settings.openai_reasoning_model,
                 max_completion_tokens=4096,
                 messages=[
@@ -313,6 +314,7 @@ async def classify_event(
                 extra_body={"reasoning_effort": "low"},
                 timeout=30.0,
             )
+            response = await measured_call("openai", "classify_event", settings.openai_reasoning_model, call)
             text = (response.choices[0].message.content or "").strip()
             parsed = _normalize_classification_result(_parse_classification_response(text))
             if parsed.severity == "skip":
@@ -342,7 +344,7 @@ async def classify_event(
     if settings.anthropic_api_key:
         try:
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            response = await client.messages.create(
+            call = client.messages.create(
                 model=settings.anthropic_model,
                 max_tokens=1024,
                 system=_CLASSIFY_SYSTEM,
@@ -350,6 +352,7 @@ async def classify_event(
                 timeout=30.0,
                 temperature=0.0,
             )
+            response = await measured_call("anthropic", "classify_event", settings.anthropic_model, call)
             text = response.content[0].text.strip()
             parsed = _normalize_classification_result(_parse_classification_response(text))
             if diagnostics and openai_failed:

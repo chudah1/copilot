@@ -26,7 +26,7 @@ def _stub_analyst_consensus(request, monkeypatch):
     monkeypatch.setattr(
         market_data,
         "_fetch_analyst_consensus_sync",
-        lambda ticker, previous_target=None: None,
+        lambda ticker, previous_target=None, *, now=None: None,
     )
 
 

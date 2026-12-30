@@ -4,13 +4,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.models.holding import Holding
 from app.models.onboarding_draft import OnboardingDraft
-from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
@@ -22,12 +20,14 @@ from app.schemas.dashboard import (
     DashboardCommandCenterResponse,
     DashboardCommandCenterSectionResponse,
     DashboardCommandCenterSummaryResponse,
+    DashboardOpenLoopResponse,
 )
 from app.schemas.holding import HoldingResponse
 from app.services.case_state import classify_case_quality
-from app.services.display_currency import get_display_currency_context, serialize_holdings
+from app.services.dashboard_data import DashboardData, latest_drafts, load_dashboard_data
 from app.services.open_loops import list_open_loops
-from app.services.pulse import HoldingPulse, compute_portfolio_pulse
+from app.services.monitoring_guard import on_current_case
+from app.services.pulse import HoldingPulse
 from app.services.support_evidence import (
     SupportingItem,
     curate_supporting_items,
@@ -35,7 +35,6 @@ from app.services.support_evidence import (
 )
 
 
-ACTIVE_THESIS_STATUSES = ("draft", "active", "needs_review")
 COMMAND_CENTER_MAX_ITEMS = 5
 
 
@@ -77,21 +76,6 @@ def _sort_key(context: _HoldingContext) -> tuple[int, int, int, float]:
         context.case_quality_rank,
         -_holding_value(context.holding),
     )
-
-
-def _pending_signal_confirmation(decomposition: ThesisDecomposition | None) -> bool:
-    if decomposition is None:
-        return False
-    if decomposition.status == "partially_confirmed":
-        return True
-    for claim in decomposition.claims or []:
-        for entity in claim.entities or []:
-            if entity.confirmation_required and entity.user_confirmed is None:
-                return True
-            for signal in entity.signals or []:
-                if signal.confirmation_required and signal.user_confirmed is None:
-                    return True
-    return False
 
 
 def _build_workflow_state(
@@ -224,66 +208,31 @@ def _section(
     )
 
 
-async def _load_current_theses(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    holding_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, Thesis]:
-    if not holding_ids:
-        return {}
-    result = await db.execute(
-        select(Thesis)
-        .where(
-            Thesis.user_id == user_id,
-            Thesis.holding_id.in_(holding_ids),
-            Thesis.status.in_(ACTIVE_THESIS_STATUSES),
-        )
-        .order_by(Thesis.created_at.desc())
-    )
-    theses_by_holding: dict[uuid.UUID, Thesis] = {}
-    for thesis in result.scalars().all():
-        theses_by_holding.setdefault(thesis.holding_id, thesis)
-    return theses_by_holding
-
-
-async def _load_latest_decompositions(
-    db: AsyncSession,
-    *,
-    thesis_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, ThesisDecomposition]:
+async def _pending_confirmations(db: AsyncSession, thesis_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Only the latest current map can request confirmation. Never fetch raw maps or embeddings."""
     if not thesis_ids:
-        return {}
-    result = await db.execute(
-        select(ThesisDecomposition)
-        .where(ThesisDecomposition.thesis_id.in_(thesis_ids))
-        .options(
-            selectinload(ThesisDecomposition.claims)
-            .selectinload(ThesisClaim.entities)
-            .selectinload(ThesisEntity.signals)
-        )
-        .order_by(ThesisDecomposition.version.desc())
+        return set()
+    latest = (
+        select(ThesisDecomposition.thesis_id, func.max(ThesisDecomposition.version).label("version"))
+        .join(Thesis, Thesis.id == ThesisDecomposition.thesis_id)
+        .where(ThesisDecomposition.thesis_id.in_(thesis_ids), on_current_case(ThesisDecomposition.created_at))
+        .group_by(ThesisDecomposition.thesis_id)
+        .subquery()
     )
-    latest: dict[uuid.UUID, ThesisDecomposition] = {}
-    for decomposition in result.scalars().all():
-        latest.setdefault(decomposition.thesis_id, decomposition)
-    return latest
-
-
-async def _load_drafts(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-) -> dict[uuid.UUID, OnboardingDraft]:
-    result = await db.execute(
-        select(OnboardingDraft)
-        .where(OnboardingDraft.user_id == user_id)
-        .order_by(OnboardingDraft.updated_at.desc(), OnboardingDraft.created_at.desc())
+    ids = await db.scalars(
+        select(ThesisDecomposition.thesis_id)
+        .join(latest, (latest.c.thesis_id == ThesisDecomposition.thesis_id)
+              & (latest.c.version == ThesisDecomposition.version))
+        .where(or_(
+            ThesisDecomposition.status == "partially_confirmed",
+            ThesisDecomposition.claims.any(ThesisClaim.entities.any(or_(
+                ThesisEntity.confirmation_required.is_(True) & ThesisEntity.user_confirmed.is_(None),
+                ThesisEntity.signals.any(ThesisSignal.confirmation_required.is_(True)
+                                         & ThesisSignal.user_confirmed.is_(None)),
+            ))),
+        ))
     )
-    latest: dict[uuid.UUID, OnboardingDraft] = {}
-    for draft in result.scalars().all():
-        latest.setdefault(draft.holding_id, draft)
-    return latest
+    return set(ids)
 
 
 async def _load_supporting_by_holding(
@@ -342,31 +291,21 @@ async def build_dashboard_command_center(
     db: AsyncSession,
     *,
     user: User,
+    data: DashboardData | None = None,
+    open_loops: list[DashboardOpenLoopResponse] | None = None,
 ) -> DashboardCommandCenterResponse:
     now = datetime.now(timezone.utc)
-    holdings_result = await db.execute(
-        select(Holding).where(Holding.user_id == user.id).order_by(Holding.current_value.desc().nulls_last(), Holding.ticker.asc())
+    data = data or await load_dashboard_data(db, user)
+    raw_holdings = data.cases.holdings
+    holdings_by_id = {holding.id: holding for holding in data.holdings}
+    theses_by_holding = data.cases.theses
+    pending_confirmations = await _pending_confirmations(
+        db, thesis_ids=[thesis.id for thesis in theses_by_holding.values()],
     )
-    raw_holdings = list(holdings_result.scalars().all())
-    display = await get_display_currency_context(user)
-    holdings = serialize_holdings(raw_holdings, display)
-    holdings_by_id = {holding.id: holding for holding in holdings}
-    holding_ids = [holding.id for holding in raw_holdings]
-
-    theses_by_holding = await _load_current_theses(db, user_id=user.id, holding_ids=holding_ids)
-    latest_decompositions = await _load_latest_decompositions(
-        db,
-        thesis_ids=[thesis.id for thesis in theses_by_holding.values()],
-    )
-    drafts_by_holding = await _load_drafts(db, user_id=user.id)
-    onboarding_state = (
-        await db.execute(
-            select(OnboardingState).where(OnboardingState.user_id == user.id)
-        )
-    ).scalar_one_or_none()
-    pulses, _next_digest = await compute_portfolio_pulse(user.id, db)
-    pulses_by_holding = {pulse.holding_id: pulse for pulse in pulses}
-    open_loops = await list_open_loops(db, user=user, now=now)
+    drafts_by_holding = latest_drafts(data.drafts)
+    pulses_by_holding = {pulse.holding_id: pulse for pulse in data.pulses}
+    if open_loops is None:
+        open_loops = await list_open_loops(db, user=user, now=now, data=data)
     loops_by_holding: dict[uuid.UUID, list] = {}
     for loop in open_loops:
         loops_by_holding.setdefault(loop.holding_id, []).append(loop)
@@ -385,8 +324,7 @@ async def build_dashboard_command_center(
         case_quality = classify_case_quality(thesis, now=now)
         draft = drafts_by_holding.get(raw_holding.id)
         loops = loops_by_holding.get(raw_holding.id, [])
-        decomposition = latest_decompositions.get(thesis.id) if thesis else None
-        has_pending_signal_confirmation = _pending_signal_confirmation(decomposition)
+        has_pending_signal_confirmation = thesis is not None and thesis.id in pending_confirmations
         workflow = _build_workflow_state(
             holding=holding,
             thesis=thesis,
@@ -434,7 +372,7 @@ async def build_dashboard_command_center(
     )
 
     return DashboardCommandCenterResponse(
-        investor_profile=onboarding_state.investor_profile if onboarding_state else None,
+        investor_profile=data.investor_profile,
         summary=DashboardCommandCenterSummaryResponse(
             needs_review_count=len(needs_review),
             held_up_count=len(held_up),

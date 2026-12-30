@@ -6,17 +6,21 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import useSWR, { useSWRConfig } from "swr";
 import { api } from "@/lib/api";
+import { useInvalidateDashboardOverview } from "@/lib/dashboard-overview";
 import { afterFirstReview } from "@/lib/onboarding-wizard";
-import { getErrorMessage } from "@/lib/errors";
+import { ApiError, getErrorMessage } from "@/lib/errors";
 import { latestEvidenceCheck, pickFirstEvidence, type EvidenceCheckPass } from "@/lib/first-evidence-check";
-import { getCaseReviewPressure } from "@/lib/decision-state";
+import { getCaseReviewPressure, pulseForCase } from "@/lib/decision-state";
 import {
   clearPreActionCheckpointDraft,
   loadPreActionCheckpointDraft,
   type PreActionCheckpointDraft,
 } from "@/lib/pre-action-checkpoint";
 import {
+  caseConflictMessage,
+  currentCaseEvents,
   loadPositionWorkspace,
+  savePositionCase,
   selectActiveThesis,
   selectLatestInvalidatedThesis,
 } from "@/lib/position-workspace";
@@ -93,6 +97,7 @@ function PositionDetailInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { mutate: mutateSWR } = useSWRConfig();
+  const invalidateOverview = useInvalidateDashboardOverview();
   const requestedTab = searchParams.get("tab");
   const initialRequestedTab = useRef(requestedTab);
   const editRequested = searchParams.get("edit") === "1";
@@ -107,9 +112,10 @@ function PositionDetailInner() {
   const [holdings, setHoldings] = useState<Holding[]>([]);
   const [theses, setTheses] = useState<Thesis[]>([]);
   const [openLoops, setOpenLoops] = useState<DashboardOpenLoop[]>([]);
-  const [events, setEvents] = useState<MonitoringEvent[]>([]);
-  const [decompositionEnvelope, setDecompositionEnvelope] = useState<ThesisDecompositionEnvelope | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [holdingEvents, setEvents] = useState<MonitoringEvent[]>([]);
+  const [loadedEnvelope, setDecompositionEnvelope] = useState<ThesisDecompositionEnvelope | null>(null);
+  const [editSession, setEditSession] = useState<{ base?: Thesis; conflict?: boolean } | null>(null);
+  const editing = editSession !== null;
   const [invalidateOpen, setInvalidateOpen] = useState(false);
   const [invalidateReason, setInvalidateReason] = useState("");
   const [reaffirming, setReaffirming] = useState(false);
@@ -120,7 +126,7 @@ function PositionDetailInner() {
   const [noteSaving, setNoteSaving] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [upcomingEarnings, setUpcomingEarnings] = useState<UpcomingEarnings | null>(null);
-  const [pulse, setPulse] = useState<HoldingPulse | null>(null);
+  const [holdingPulse, setPulse] = useState<HoldingPulse | null>(null);
   const [reviewedItems, setReviewedItems] = useState<ReviewedItem[]>([]);
   const [supportingItems, setSupportingItems] = useState<SupportingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -139,6 +145,7 @@ function PositionDetailInner() {
   const [historicalAuditThesisId, setHistoricalAuditThesisId] = useState<string | null>(null);
   const [firstCheck, setFirstCheck] = useState<{
     thesisId: string;
+    caseChangedAt: string | undefined;
     pass: EvidenceCheckPass | null;
     stoppedWaiting: boolean;
   } | null>(null);
@@ -149,6 +156,12 @@ function PositionDetailInner() {
 
   const holding = holdings.find((h) => h.ticker === ticker);
   const activeThesis = selectActiveThesis(theses);
+  const caseChangedAt = activeThesis?.case_changed_at ?? activeThesis?.created_at;
+  const pulse = holdingPulse ? pulseForCase(holdingPulse, activeThesis) ?? null : null;
+  const events = currentCaseEvents(holdingEvents, activeThesis);
+  const signalMap = loadedEnvelope?.decomposition;
+  const decompositionEnvelope = signalMap && (signalMap.thesis_id !== activeThesis?.id ||
+    (caseChangedAt && Date.parse(signalMap.created_at) < Date.parse(caseChangedAt))) ? null : loadedEnvelope;
   const currentHistoricalAudit =
     historicalAuditThesisId === activeThesis?.id ? historicalAudit : null;
   const fromOnboarding = searchParams.get("source") === "onboarding";
@@ -156,21 +169,21 @@ function PositionDetailInner() {
     ? activeThesis?.id
     : undefined;
   const firstCheckHoldingId = firstCheckThesisId ? holding?.id : undefined;
-  const currentFirstCheck = firstCheck?.thesisId === firstCheckThesisId ? firstCheck : null;
+  const currentFirstCheck = firstCheck?.thesisId === firstCheckThesisId && firstCheck?.caseChangedAt === caseChangedAt ? firstCheck : null;
   // The first-check flow already polls this receipt. Otherwise fetch it only on
   // tabs that show source details and refresh it when Check now finishes.
   const showCoverage = activeTab === "monitoring" || thesisSubTab === "signals";
   const { data: passes, error: coverageError, isLoading: loadingCoverage } = useSWR<EvidenceCheckPass[]>(
     activeThesis && !editing && showCoverage && !firstCheckThesisId
       ? [`/api/monitoring/theses/${activeThesis.id}/coverage/passes?live_only=true&limit=1`,
-        pulse?.last_checked_at, pulse?.last_check_now_at]
+        caseChangedAt, pulse?.last_checked_at, pulse?.last_check_now_at]
       : null,
     ([path]: [string, ...unknown[]]) => api.get<EvidenceCheckPass[]>(path),
     { shouldRetryOnError: false },
   );
   const latestPass = firstCheckThesisId
     ? currentFirstCheck?.pass ?? null
-    : coverageError ? null : latestEvidenceCheck(passes ?? []);
+    : coverageError ? null : latestEvidenceCheck(passes ?? [], activeThesis?.id, caseChangedAt);
   const fromBlindSpot = searchParams.get("source") === "dashboard_blind_spot";
   const fromSimulateCheckpoint = searchParams.get("source") === "simulate_checkpoint";
   const arrivedOnDecisionTrail = requestedTab === "decisions";
@@ -180,13 +193,14 @@ function PositionDetailInner() {
     [fromSimulateCheckpoint, ticker],
   );
 
-  const beginEditing = (forceGuided = false) => {
+  const beginEditing = (forceGuided = false, base = activeThesis) => {
+    if (editing) return;
     setGuidedPreviousMapId(null);
     setGuidedReuseExistingMap(false);
     setGuidedSetupActive(
-      forceGuided || !activeThesis || activeThesis.status === "draft",
+      forceGuided || !base || base.status === "draft",
     );
-    setEditing(true);
+    setEditSession({ base });
   };
 
   const refreshPulse = async (holdingId: string) => {
@@ -336,7 +350,7 @@ function PositionDetailInner() {
         setGuidedSetupActive(
           guidedSetupRequested || !activeThesis || activeThesis.status === "draft",
         );
-        setEditing(true);
+        setEditSession({ base: activeThesis });
       });
 
       // Consume the one-shot command so saving the edit does not reopen it.
@@ -367,7 +381,7 @@ function PositionDetailInner() {
       startTransition(() => {
         setActiveTab("thesis");
         setGuidedSetupActive(true);
-        setEditing(true);
+        setEditSession({});
         setHasPromptedBlindSpotEditor(true);
       });
     }, 0);
@@ -397,7 +411,7 @@ function PositionDetailInner() {
       startTransition(() => {
         setActiveTab("thesis");
         setGuidedSetupActive(true);
-        setEditing(true);
+        setEditSession({});
       });
     }, 0);
 
@@ -419,7 +433,7 @@ function PositionDetailInner() {
       try {
         const passes = await api.get<EvidenceCheckPass[]>(`/api/monitoring/theses/${firstCheckThesisId}/coverage/passes?live_only=true&limit=1`);
         if (cancelled) return;
-        const pass = latestEvidenceCheck(passes);
+        const pass = latestEvidenceCheck(passes, firstCheckThesisId, caseChangedAt);
         if (pass) {
           const [fresh, freshPulse, freshSupporting] = await Promise.all([
             api.get<MonitoringEvent[]>(`/api/monitoring/holdings/${firstCheckHoldingId}/events`),
@@ -427,13 +441,14 @@ function PositionDetailInner() {
             api.get<SupportingItem[]>(`/api/monitoring/holdings/${firstCheckHoldingId}/supporting`).catch(() => null),
           ]);
           if (cancelled) return;
+          void invalidateOverview();
           setEvents(fresh);
           if (freshSupporting) setSupportingItems(freshSupporting);
           if (freshPulse) {
             setPulse(freshPulse.pulses.find((item) => item.holding_id === firstCheckHoldingId) ?? null);
             void mutateSWR("/api/portfolio/pulse", freshPulse, { revalidate: false });
           }
-          setFirstCheck({ thesisId: firstCheckThesisId, pass, stoppedWaiting: false });
+          setFirstCheck({ thesisId: firstCheckThesisId, caseChangedAt, pass, stoppedWaiting: false });
           return;
         }
       } catch {
@@ -441,7 +456,7 @@ function PositionDetailInner() {
       }
       if (!cancelled) {
         if (attempts < maxAttempts) timer = window.setTimeout(poll, 5000);
-        else setFirstCheck({ thesisId: firstCheckThesisId, pass: null, stoppedWaiting: true });
+        else setFirstCheck({ thesisId: firstCheckThesisId, caseChangedAt, pass: null, stoppedWaiting: true });
       }
     };
 
@@ -450,7 +465,7 @@ function PositionDetailInner() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loading, firstCheckHoldingId, firstCheckThesisId, firstCheckRefresh, mutateSWR]);
+  }, [loading, firstCheckHoldingId, firstCheckThesisId, caseChangedAt, firstCheckRefresh, mutateSWR, invalidateOverview]);
 
   useEffect(() => {
     if (!activeThesis) return;
@@ -501,10 +516,34 @@ function PositionDetailInner() {
     }
   };
 
+  const cacheCurrentCase = (holdingId: string, thesis?: Thesis) => mutateSWR<Thesis[]>(
+    "/api/theses/current",
+    cached => {
+      if (!cached) return cached;
+      const others = cached.filter(item => item.holding_id !== holdingId);
+      return thesis ? [thesis, ...others] : others;
+    },
+    { revalidate: false },
+  );
+
+  const clearPriorEvidence = () => {
+    setSupportingItems([]);
+    setReviewedItems([]);
+    setHealthCheck(null);
+    setHistoricalAudit(null);
+    setHistoricalAuditThesisId(null);
+  };
+
   const refreshCurrentThesis = async () => {
     if (!holding) return;
     const refreshed = await api.get<Thesis[]>(`/api/theses/holding/${holding.id}`);
+    const current = selectActiveThesis(refreshed);
+    if (current?.id !== activeThesis?.id || current?.case_changed_at !== activeThesis?.case_changed_at) {
+      clearPriorEvidence();
+    }
     setTheses(refreshed);
+    void cacheCurrentCase(holding.id, current);
+    return current;
   };
 
   const refreshEvents = async () => {
@@ -529,6 +568,7 @@ function PositionDetailInner() {
 
   const refreshOpenLoops = async () => {
     if (!holding) return;
+    void invalidateOverview();
     const refreshed = await api.get<DashboardOpenLoop[]>(`/api/dashboard/open-loops?holding_id=${holding.id}`);
     setOpenLoops(refreshed);
   };
@@ -560,81 +600,51 @@ function PositionDetailInner() {
     source: "user" | "ai_assisted";
     status: "active";
   }, options: { continueSetup?: boolean } = {}): Promise<Thesis | null> => {
+    if (!holding || !editSession) return null;
     const previousMapId = decompositionEnvelope?.decomposition?.id ?? null;
-    const caseTextChanged = Boolean(
-      activeThesis && (
-        data.why_own_it !== activeThesis.why_own_it ||
-        data.must_remain_true !== activeThesis.must_remain_true ||
-        data.what_would_change_my_mind !== activeThesis.what_would_change_my_mind
-      ),
-    );
+    let savedThesis: Thesis;
     try {
-      let savedThesis: Thesis | null = null;
-      let savedThesisId: string | null = null;
-      if (activeThesis) {
-        const updated = await api.put<Thesis>(`/api/theses/${activeThesis.id}`, data);
-        setTheses((current) => current.map((t) => (t.id === updated.id ? updated : t)));
-        savedThesis = updated;
-        savedThesisId = updated.id;
-      } else if (holding) {
-        try {
-          const created = await api.post<Thesis>("/api/theses", { holding_id: holding.id, ...data });
-          setTheses((current) => [created, ...current]);
-          savedThesis = created;
-          savedThesisId = created.id;
-        } catch (error) {
-          const message = getErrorMessage(error, "");
-          if (message === "A current thesis already exists for this holding") {
-            const refreshed = await api.get<Thesis[]>(`/api/theses/holding/${holding.id}`);
-            setTheses(refreshed);
-            const existing = refreshed.find((item) => item.status === "active" || item.status === "draft" || item.status === "needs_review");
-            if (!existing) {
-              throw error;
-            }
-            const updated = await api.put<Thesis>(`/api/theses/${existing.id}`, data);
-            setTheses((current) => current.map((t) => (t.id === updated.id ? updated : t)));
-            savedThesis = updated;
-            savedThesisId = updated.id;
-            toast.message("Updated the existing reason for this holding.");
-          } else {
-            throw error;
-          }
-        }
-      }
-      if (!previousMapId) {
-        setDecompositionEnvelope(null);
-      }
-      setHistoricalAudit(null);
-      setHistoricalAuditThesisId(null);
-      if (savedThesisId) {
-        clearPreActionCheckpointDraft(ticker);
-        if (previousMapId) {
-          if (options.continueSetup) {
-            setGuidedPreviousMapId(caseTextChanged ? previousMapId : null);
-            setGuidedReuseExistingMap(!caseTextChanged);
-          } else {
-            void waitForRebuiltSignalMap(savedThesisId, previousMapId);
-          }
-        }
-        runHealthCheck(savedThesisId);
-        if (!options.continueSetup) {
-          setEditing(false);
-          setShowCounterThesis(true);
-          setShowAnalysis(true);
-          openThesisSubTab("thesis");
-          setNextStepNotice(buildPostSaveNotice({
-            investorProfile: onboardingState?.investor_profile ?? null,
-            blindSpotStart: fromBlindSpot && !activeThesis && !latestInvalidatedThesis,
-          }));
-        }
-      }
-      await Promise.all([refreshConvictionLog(), refreshOpenLoops()]);
-      return savedThesis;
+      savedThesis = await savePositionCase(api, holding.id, editSession.base, activeThesis, data);
     } catch (err) {
-      console.error(err);
-      toast.error("Couldn’t save your reason. Please try again.");
+      if (err instanceof ApiError && err.status === 409) {
+        setEditSession(current => current === editSession ? { ...current, conflict: true } : current);
+        toast.error(caseConflictMessage);
+      } else {
+        toast.error("Couldn’t save your reason. Please try again.");
+      }
       return null;
     }
+    const caseTextChanged = activeThesis && (
+      savedThesis.case_changed_at !== activeThesis.case_changed_at ||
+      savedThesis.thesis_kind !== activeThesis.thesis_kind ||
+      savedThesis.why_own_it !== activeThesis.why_own_it ||
+      savedThesis.must_remain_true !== activeThesis.must_remain_true ||
+      savedThesis.what_would_change_my_mind !== activeThesis.what_would_change_my_mind
+    );
+    setTheses(current => [savedThesis, ...current.filter(t => t.id !== savedThesis.id)]);
+    void cacheCurrentCase(holding.id, savedThesis);
+    if (!activeThesis || caseTextChanged) clearPriorEvidence();
+    if (!previousMapId || caseTextChanged) setDecompositionEnvelope(null);
+    clearPreActionCheckpointDraft(ticker);
+    if (previousMapId && caseTextChanged && !options.continueSetup) {
+      void waitForRebuiltSignalMap(savedThesis.id, previousMapId);
+    }
+    void runHealthCheck(savedThesis.id);
+    if (options.continueSetup) {
+      setGuidedPreviousMapId(caseTextChanged ? previousMapId : null);
+      setGuidedReuseExistingMap(Boolean(previousMapId && !caseTextChanged));
+    } else {
+      setEditSession(null);
+      setShowCounterThesis(true);
+      setShowAnalysis(true);
+      openThesisSubTab("thesis");
+      setNextStepNotice(buildPostSaveNotice({
+        investorProfile: onboardingState?.investor_profile ?? null,
+        blindSpotStart: fromBlindSpot && !activeThesis && !latestInvalidatedThesis,
+      }));
+    }
+    void Promise.allSettled([refreshConvictionLog(), refreshOpenLoops(), refreshPulse(holding.id)]);
+    return savedThesis;
   };
 
   const handleInvalidate = async () => {
@@ -642,6 +652,8 @@ function PositionDetailInner() {
     try {
       const updated = await api.post<Thesis>(`/api/theses/${activeThesis.id}/invalidate`, { reason: invalidateReason });
       setTheses(theses.map((t) => (t.id === updated.id ? updated : t)));
+      void cacheCurrentCase(updated.holding_id);
+      clearPriorEvidence();
       setDecompositionEnvelope(null);
       setInvalidateOpen(false);
       setInvalidateReason("");
@@ -768,7 +780,7 @@ function PositionDetailInner() {
     result: SubmitClaimReviewsResponse,
     thesisAction: "keep_lowered" | "rewrite" | "invalidate" | null,
   ) => {
-    const [portfolioPulse] = await Promise.all([
+    const [portfolioPulse, , , refreshedThesis] = await Promise.all([
       holding ? refreshPulse(holding.id) : null,
       refreshEvents(),
       refreshConvictionLog(),
@@ -782,7 +794,7 @@ function PositionDetailInner() {
       setNextStepNotice(buildPostInvalidationNotice(onboardingState?.investor_profile ?? null));
     } else if (thesisAction === "rewrite") {
       openThesisSubTab("thesis");
-      beginEditing();
+      if (refreshedThesis) beginEditing(false, refreshedThesis);
     } else {
       const next = holding && convictionLog?.review_count === 0 && result.thesis_status === "active"
         ? afterFirstReview(holdings, portfolioPulse, holding.id) : null;
@@ -821,6 +833,7 @@ function PositionDetailInner() {
   };
 
   const handleCheckNowComplete = async (result: CheckNowResponse) => {
+    void invalidateOverview();
     await refreshEvents();
     await refreshCurrentThesis();
     if (holding) {
@@ -1018,7 +1031,7 @@ function PositionDetailInner() {
   };
   const invalidatedTheses = theses.filter((t) => t.status === "invalidated");
   const blindSpotArrivalCopy = getBlindSpotArrivalCopy(onboardingState?.investor_profile ?? null);
-  const editorSeedThesis = activeThesis ?? latestInvalidatedThesis ?? null;
+  const editorSeedThesis = editSession?.base ?? latestInvalidatedThesis ?? null;
   const stalePressure = getCaseReviewPressure(activeThesis);
   const editorMode: "write" | "first_write" | "tighten" | "rewrite" =
     !activeThesis && latestInvalidatedThesis
@@ -1342,7 +1355,7 @@ function PositionDetailInner() {
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10">
         <AnimatePresence mode="wait">
           <motion.div
-            key={activeTab}
+            key={editing ? "editor" : activeTab}
             initial={{ opacity: 0, y: 5 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -5 }}
@@ -1351,8 +1364,8 @@ function PositionDetailInner() {
           >
 
             {/* ─── THESIS TAB ──────────────────────────────────────────── */}
-            {activeTab === "thesis" && (
-              <>
+            {(activeTab === "thesis" || editing) && (
+              <div hidden={activeTab !== "thesis"} className="space-y-8">
                 {/* Action prompt */}
                 {thesisInsights.canReaffirm && !editing && !suppressSecondaryThesisPrompts && (
                   <div className="product-panel border border-primary/20 bg-primary/[0.04] px-5 py-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
@@ -1406,6 +1419,11 @@ function PositionDetailInner() {
                 )}
 
                 {/* Editor */}
+                {editSession?.conflict && (
+                  <p role="alert" className="border border-red-500/25 bg-red-500/5 px-4 py-3 text-sm text-red-700">
+                    {caseConflictMessage}
+                  </p>
+                )}
                 {editing && guidedSetupActive && (
                   <GuidedThesisSetup
                     ticker={cleanTicker(ticker)}
@@ -1430,13 +1448,13 @@ function PositionDetailInner() {
                       setGuidedPreviousMapId(null);
                       setGuidedReuseExistingMap(false);
                       setGuidedSetupActive(false);
-                      setEditing(false);
+                      setEditSession(null);
                     }}
                     onComplete={() => {
                       setGuidedPreviousMapId(null);
                       setGuidedReuseExistingMap(false);
                       setGuidedSetupActive(false);
-                      setEditing(false);
+                      setEditSession(null);
                       setShowCounterThesis(true);
                       setShowAnalysis(true);
                       openMainTab("monitoring");
@@ -1454,7 +1472,7 @@ function PositionDetailInner() {
                     onAssist={handleAssist}
                     onCancel={() => {
                       setGuidedSetupActive(false);
-                      setEditing(false);
+                      setEditSession(null);
                     }}
                   />
                 )}
@@ -1504,6 +1522,7 @@ function PositionDetailInner() {
                                   dismiss_for_days: 7,
                                 });
                                 setOpenLoops((current) => current.filter((loop) => loop.loop_key !== loopKey));
+                                void invalidateOverview();
                                 toast.success("Follow-up hidden for a week.");
                               }}
                             />
@@ -1743,7 +1762,7 @@ function PositionDetailInner() {
                   </div>
                 )}
 
-              </>
+              </div>
             )}
 
             {/* ─── MONITORING TAB ──────────────────────────────────────── */}

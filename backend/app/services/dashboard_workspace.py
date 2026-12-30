@@ -10,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.decision_snapshot import DecisionSnapshot
 from app.models.holding import Holding
-from app.models.onboarding_draft import OnboardingDraft
-from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.schemas.dashboard import (
@@ -34,8 +32,8 @@ from app.services.conviction_log import (
 )
 from app.services.case_state import CaseQuality, classify_case_quality
 from app.services.decision_mirror import get_decision_patterns
-from app.services.display_currency import get_display_currency_context, serialize_holdings
-from app.services.pulse import HoldingPulse, compute_portfolio_pulse
+from app.services.dashboard_data import DashboardData, load_dashboard_data
+from app.services.pulse import HoldingPulse
 
 
 @dataclass
@@ -199,33 +197,15 @@ async def _load_decision_memory(
     )
 
 
-async def build_dashboard_workspace(db: AsyncSession, *, user: User) -> DashboardWorkspaceResponse:
+async def build_dashboard_workspace(
+    db: AsyncSession, *, user: User, data: DashboardData | None = None,
+) -> DashboardWorkspaceResponse:
     now = datetime.now().astimezone()
-
-    holdings_result = await db.execute(
-        select(Holding).where(Holding.user_id == user.id).order_by(Holding.current_value.desc().nulls_last())
-    )
-    raw_holdings = list(holdings_result.scalars().all())
-
-    display = await get_display_currency_context(user)
-    holdings = serialize_holdings(raw_holdings, display)
+    data = data or await load_dashboard_data(db, user)
+    display, holdings = data.display, data.holdings
     holdings_by_id = {holding.id: holding for holding in holdings}
-
-    holding_ids = [holding.id for holding in raw_holdings]
-    theses_by_holding: dict[uuid.UUID, Thesis] = {}
-    if holding_ids:
-        theses_result = await db.execute(
-            select(Thesis).where(
-                Thesis.user_id == user.id,
-                Thesis.holding_id.in_(holding_ids),
-                Thesis.status.in_(["draft", "active", "needs_review"]),
-            ).order_by(Thesis.created_at.desc())
-        )
-        for thesis in theses_result.scalars().all():
-            theses_by_holding.setdefault(thesis.holding_id, thesis)
-
-    pulses, _next_digest_at = await compute_portfolio_pulse(user.id, db)
-    pulses_by_holding = {pulse.holding_id: pulse for pulse in pulses}
+    theses_by_holding = data.cases.theses
+    pulses_by_holding = {pulse.holding_id: pulse for pulse in data.pulses}
 
     entries = [
         _WorkspaceEntry(
@@ -253,16 +233,10 @@ async def build_dashboard_workspace(db: AsyncSession, *, user: User) -> Dashboar
     ]
     blind_spot_entries.sort(key=lambda entry: (entry.case_quality.rank, -_holding_value(entry.holding)))
 
-    draft_rows = (
-        await db.execute(
-            select(OnboardingDraft.status).where(OnboardingDraft.user_id == user.id)
-        )
-    ).scalars().all()
+    draft_rows = [draft.status for draft in data.drafts]
     drafts_ready_count = sum(1 for status in draft_rows if status == "ready")
     drafts_pending_count = sum(1 for status in draft_rows if status == "pending")
 
-    state_result = await db.execute(select(OnboardingState).where(OnboardingState.user_id == user.id))
-    onboarding_state = state_result.scalar_one_or_none()
 
     total_value = sum(_holding_value(holding) for holding in holdings)
     total_cost = sum(float(holding.quantity) * float(holding.average_cost_basis) for holding in holdings)
@@ -292,7 +266,7 @@ async def build_dashboard_workspace(db: AsyncSession, *, user: User) -> Dashboar
         )
 
     workspace = DashboardWorkspaceResponse(
-        investor_profile=onboarding_state.investor_profile if onboarding_state else None,
+        investor_profile=data.investor_profile,
         portfolio_state=DashboardPortfolioStateResponse(
             kind=(
                 "needs_decision" if needs_decision_count > 0

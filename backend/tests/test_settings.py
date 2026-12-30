@@ -246,7 +246,7 @@ async def test_digest_skips_user_with_email_disabled(db, job_session_factory):
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock) as mock_send:
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock) as mock_send:
             from app.jobs.digest_builder import run_digest_builder
             await run_digest_builder()
 
@@ -285,7 +285,7 @@ async def test_digest_skips_fortnightly_user_if_sent_recently(db, job_session_fa
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock) as mock_send:
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock) as mock_send:
             from app.jobs.digest_builder import run_digest_builder
             await run_digest_builder()
 
@@ -324,7 +324,7 @@ async def test_digest_sends_fortnightly_user_after_threshold(db, job_session_fac
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as mock_send:
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True) as mock_send:
             from app.jobs.digest_builder import run_digest_builder
             await run_digest_builder()
 

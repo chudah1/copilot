@@ -1,5 +1,6 @@
 import { getApiBaseUrl } from "./api-base";
 import { activationHeaders } from "./activation";
+import { ApiError } from "./errors";
 import { getStoredAccessToken, getStoredRefreshToken, storeTokens, clearStoredTokens } from "./auth-tokens";
 
 class ApiClient {
@@ -49,7 +50,7 @@ class ApiClient {
         : typeof detail === "string"
         ? detail
         : "Something went wrong. Please try again.";
-      throw new Error(message);
+      throw new ApiError(response.status, message);
     }
 
     if (response.status === 204) {

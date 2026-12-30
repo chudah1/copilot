@@ -14,6 +14,7 @@ from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_review import ThesisReview
 from app.models.thesis_signal import ThesisSignal
 from app.services.conviction_log import EVIDENCE_REVIEWED, append_log_entry
+from app.services.decision_mirror import _norm
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,10 @@ VALID_REVIEW_ACTIONS = {
 
 IGNORE_ACTIONS = {"ignored", "not_relevant"}
 SIGNAL_DECAY_THRESHOLD = 3
+
+
+class StaleMonitoringReviewError(ValueError):
+    """The event no longer describes the current reason for this position."""
 
 
 def _lower_confidence(current: str) -> str:
@@ -97,11 +102,9 @@ async def _clear_automatic_review(db: AsyncSession, thesis: Thesis, event: Monit
     if any(state.needs_review for state in await compute_check_in(db, thesis)):
         return
 
-    last_decision = await db.scalar(
-        select(DecisionSnapshot).where(
-            DecisionSnapshot.user_id == thesis.user_id, DecisionSnapshot.thesis_id == thesis.id,
-            DecisionSnapshot.bucket != "dismissed",
-        ).order_by(DecisionSnapshot.decided_at.desc()).limit(1)
+    decisions = select(DecisionSnapshot).where(
+        DecisionSnapshot.user_id == thesis.user_id, DecisionSnapshot.thesis_id == thesis.id,
+        DecisionSnapshot.bucket != "dismissed",
     )
     # The event that opened the review may have been dismissed first. Look
     # back only as far as the last explicit decision on the case.
@@ -109,6 +112,10 @@ async def _clear_automatic_review(db: AsyncSession, thesis: Thesis, event: Monit
         MonitoringEvent.thesis_id == thesis.id, MonitoringEvent.severity == "thesis_breaking",
         MonitoringEvent.raw_data["opened_evidence_review"].as_string().in_(["active", "draft"]),
     )
+    if thesis.case_changed_at is not None:
+        decisions = decisions.where(DecisionSnapshot.decided_at >= thesis.case_changed_at)
+        opened = opened.where(MonitoringEvent.created_at >= thesis.case_changed_at)
+    last_decision = await db.scalar(decisions.order_by(DecisionSnapshot.decided_at.desc()).limit(1))
     if last_decision:
         opened = opened.where(MonitoringEvent.created_at > last_decision.decided_at)
     marker = await db.scalar(opened.order_by(MonitoringEvent.created_at.desc()).limit(1))
@@ -216,6 +223,13 @@ async def review_monitoring_event(
 ) -> ThesisReview:
     if action not in VALID_REVIEW_ACTIONS:
         raise ValueError("Invalid review action")
+    if (
+        not thesis.is_current
+        or event.thesis_id != thesis.id
+        or event.holding_id != thesis.holding_id
+        or (thesis.case_changed_at is not None and _norm(event.created_at) < _norm(thesis.case_changed_at))
+    ):
+        raise StaleMonitoringReviewError("This evidence belongs to an earlier reason. Reopen the position to review it.")
 
     review_time = now or datetime.now(timezone.utc)
     review = ThesisReview(

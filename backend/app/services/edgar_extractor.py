@@ -20,6 +20,7 @@ from typing import Any
 from app.config import settings
 from app.models.thesis import Thesis
 from app.services.edgar import fetch_sec_text
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -236,13 +237,15 @@ async def _extract_with_claude(content: str, thesis: Thesis) -> dict[str, Any] |
             content=relevant,
             limit=len(relevant),
         )
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
+        model = "claude-haiku-4-5-20251001"
+        call = client.messages.create(
+            model=model,
             max_tokens=700,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             timeout=20,
         )
+        response = await measured_call("anthropic", "edgar_extraction", model, call)
         text = (response.content[0].text if response.content else "").strip()
         text = re.sub(r"```(?:json)?\s*", "", text).strip().rstrip("`").strip()
         return json.loads(text)

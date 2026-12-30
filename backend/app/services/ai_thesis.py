@@ -14,6 +14,7 @@ import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.market_data import fetch_company_data
+from app.services.model_usage import measured_call
 from app.services.thesis_patterns import (
     infer_story_watch_hints as infer_pattern_story_watch_hints,
 )
@@ -947,7 +948,7 @@ async def _call_anthropic_json(
     schema_name: str = "output",
 ) -> dict[str, Any]:
     effective_schema = schema or THESIS_ASSIST_JSON_SCHEMA
-    response = await _get_anthropic_client().messages.create(
+    call = _get_anthropic_client().messages.create(
         model=model,
         max_tokens=max_tokens,
         temperature=0.2,
@@ -962,6 +963,7 @@ async def _call_anthropic_json(
         messages=[{"role": "user", "content": prompt}],
         timeout=30.0,
     )
+    response = await measured_call("anthropic", schema_name, model, call)
     if response.stop_reason == "max_tokens":
         raise MaxTokensError(f"Response truncated by max_tokens for tool '{schema_name}'")
     for block in response.content:
@@ -1055,7 +1057,7 @@ async def _call_openai_json(
         # fully consumed by reasoning, yielding empty content.
         request_kwargs[token_param_key] = max(max_tokens, 4096)
         request_kwargs["extra_body"] = {"reasoning_effort": "low"}
-    response = await client.chat.completions.create(**request_kwargs)
+    response = await measured_call("openai", schema_name, model, client.chat.completions.create(**request_kwargs))
     content = strip_code_fences(response.choices[0].message.content or "")
     if not content.strip():
         # Coercing empty content to {} lets junk parse "successfully" and

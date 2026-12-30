@@ -28,6 +28,8 @@ interface EvidenceSource {
 }
 
 export interface EvidenceCheckPass {
+  thesis_id?: string;
+  started_at?: string;
   triggered_by: string;
   finished_at: string | null;
   payload: {
@@ -45,9 +47,13 @@ export interface EvidenceCheckPass {
   };
 }
 
-export function latestEvidenceCheck(passes: EvidenceCheckPass[]) {
+const liveEvidenceTriggers = new Set(["check_now", "monitoring_run", "first_pulse", "post_earnings"]);
+
+export function latestEvidenceCheck(passes: EvidenceCheckPass[], thesisId?: string, caseChangedAt?: string) {
   return passes.find((pass) =>
-    pass.finished_at && (pass.triggered_by === "check_now" || pass.triggered_by === "monitoring_run")
+    pass.finished_at && liveEvidenceTriggers.has(pass.triggered_by) &&
+    (!thesisId || !pass.thesis_id || pass.thesis_id === thesisId) &&
+    (!caseChangedAt || Date.parse(pass.started_at ?? pass.finished_at) >= Date.parse(caseChangedAt))
   ) ?? null;
 }
 
@@ -55,7 +61,7 @@ export function manualCheckResult(
   pulse: Pick<HoldingPulse, "last_check_now_at" | "last_check_now_status" | "last_check_now_events"> | undefined,
   since: number,
 ): CheckNowResponse | null {
-  // A scheduled check can finish while the user's request is still in flight.
+  // Automatic checks can finish while the user's manual request is in flight.
   if (!pulse?.last_check_now_at || !pulse.last_check_now_status) return null;
   if (!(Date.parse(pulse.last_check_now_at) >= since)) return null;
   return {

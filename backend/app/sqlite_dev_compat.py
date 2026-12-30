@@ -77,12 +77,39 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
 
     if "theses" in tables:
         thesis_columns = {column["name"] for column in inspector.get_columns("theses")}
+        if "case_changed_at" not in thesis_columns:
+            conn.execute(text("ALTER TABLE theses ADD COLUMN case_changed_at DATETIME"))
+        # create_all skips indexes on existing tables. Unversioned dev databases
+        # also skip the case-revision migration, so apply its history repair here.
+        required = {"id", "holding_id", "created_at", "updated_at", "status", "invalidated_at", "invalidation_reason"}
+        if required <= thesis_columns and "uq_current_thesis_per_holding" not in {
+            i["name"] for i in inspector.get_indexes("theses")
+        }:
+            current = "status IN ('draft', 'active', 'needs_review') AND invalidated_at IS NULL"
+            conn.execute(text("""UPDATE theses SET status = 'invalidated'
+                WHERE invalidated_at IS NOT NULL AND status IN ('draft', 'active', 'needs_review')"""))
+            conn.execute(text(f"""
+                WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY holding_id ORDER BY created_at DESC, updated_at DESC, id DESC
+                    ) AS position FROM theses WHERE {current}
+                )
+                UPDATE theses SET status = 'invalidated', invalidated_at = CURRENT_TIMESTAMP,
+                    invalidation_reason = 'Superseded by a newer written case.'
+                WHERE id IN (SELECT id FROM ranked WHERE position > 1)
+            """))
+            conn.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_current_thesis_per_holding "
+                              f"ON theses(holding_id) WHERE {current}"))
         if "health_score" not in thesis_columns:
             conn.execute(text("ALTER TABLE theses ADD COLUMN health_score INTEGER"))
             logger.info("Added missing theses.health_score column for local SQLite compatibility")
         if "health_label" not in thesis_columns:
             conn.execute(text("ALTER TABLE theses ADD COLUMN health_label VARCHAR(10)"))
             logger.info("Added missing theses.health_label column for local SQLite compatibility")
+
+    if "earnings_calendar" in tables:
+        if "previous_report_date" not in {c["name"] for c in inspector.get_columns("earnings_calendar")}:
+            conn.execute(text("ALTER TABLE earnings_calendar ADD COLUMN previous_report_date DATETIME"))
 
     if "monitoring_events" in tables:
         monitoring_event_columns = {column["name"] for column in inspector.get_columns("monitoring_events")}

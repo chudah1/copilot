@@ -7,6 +7,7 @@ from unittest.mock import patch
 from app.config import settings
 from app.schemas.research_idea import ResearchSource
 from app.services import edgar, idea_figures, idea_quotes, idea_research, research_valuation
+from app.services.reasoning.simple_cache import TTLCache
 from app.services.research_search import SearchResult
 
 
@@ -17,6 +18,7 @@ _ISSUERS = {
     1326801: (["META"], "Meta Platforms, Inc.", "Facebook Inc."),
     815556: (["FAST"], "Fastenal Co", None),
     1000697: (["WAT"], "Waters Corp", None),
+    320193: (["AAPL"], "Apple Inc.", None),
     90001: (["BLUE-A", "BLUE-B"], "Blue Sky Inc.", None),
     90002: (["NWIN"], "Northwind Instruments, Inc.", None),
     90003: (["NWH"], "Northwind Health, Inc.", None),
@@ -82,13 +84,25 @@ async def _name_index() -> bytes:
     return ("\n".join([*rows, "Old filing agent:0000999999:"]) + "\n").encode()
 
 
-async def _news(question: str, *, retry: bool = False) -> SearchResult:
+async def _news(question: str, *, retry: bool = False, companies=()) -> SearchResult:
     title, text, path = {
         "Did Fastenal miss revenue expectations?": (
             "Fastenal results", "Fastenal reported sales below analysts’ estimates.", "results",
         ),
         "What sent Fastenal shares lower?": (
             "Fastenal market update", "Fastenal shares fell after the company reported weaker demand.", "market",
+        ),
+        "What did Apple say about revenue in its latest earnings call?": (
+            "Apple earnings", "Apple said services helped revenue grow.", "apple-call",
+        ),
+        "What did Apple highlight in its latest earnings release?": (
+            "Fastenal earnings", "Fastenal reported higher sales of industrial supplies.", "fastenal-results",
+        ),
+        "What drove Apple's results in its latest quarter?": (
+            "Apple results", "Apple attributed the increase in sales to services.", "apple-results",
+        ),
+        "How did shipping delays affect suppliers last quarter?": (
+            "Shipping delays", "Fastenal and Waters reported higher freight costs amid shipping delays.", "shipping",
         ),
     }[question]
     return SearchResult(
@@ -111,7 +125,7 @@ def fixed_evidence():
             _submissions_cache={}, _submissions_inflight={}, _submissions_lock=asyncio.Lock(),
             _company_facts_cache={}, _company_facts_inflight={}, _company_facts_lock=asyncio.Lock(),
         ),
-        patch.object(research_valuation, "_daily_series", _daily_series),
+        patch.multiple(research_valuation, _daily_series=_daily_series, _close_series=TTLCache(ttl_seconds=60)),
         patch.multiple(idea_research, search_news=_news, datetime=_Clock),
         patch.object(idea_figures, "datetime", _Clock),
         patch.object(idea_quotes, "datetime", _Clock),

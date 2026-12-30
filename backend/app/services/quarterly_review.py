@@ -11,11 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.holding import Holding
 from app.models.quarterly_review import QuarterlyReview
 from app.models.quarterly_review_response import QuarterlyReviewResponse
-from app.models.thesis import Thesis
+from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 from app.services.conviction_log import QUARTERLY_REVIEW, append_log_entry
 
 VALID_RESPONSES = {"yes_absolutely", "probably", "not_sure", "no"}
-ACTIVE_THESIS_STATUSES = {"draft", "active", "needs_review"}
 
 
 @dataclass
@@ -107,7 +106,8 @@ async def _load_current_theses_by_holding(
         .where(
             Thesis.user_id == user_id,
             Thesis.holding_id.in_(holding_ids),
-            Thesis.status.in_(list(ACTIVE_THESIS_STATUSES)),
+            Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         )
         .order_by(Thesis.created_at.desc())
     )
@@ -119,7 +119,7 @@ async def _load_current_theses_by_holding(
     return current_thesis_by_holding
 
 
-async def _load_responses_by_holding(
+async def _load_responses_by_thesis(
     db: AsyncSession,
     *,
     review_id: uuid.UUID,
@@ -128,24 +128,27 @@ async def _load_responses_by_holding(
         select(QuarterlyReviewResponse).where(QuarterlyReviewResponse.review_id == review_id)
     )
     responses = responses_result.scalars().all()
-    return {response.holding_id: response for response in responses}
+    return {response.thesis_id: response for response in responses}
 
 
 def _build_review_items(
     *,
     holdings: list[Holding],
     thesis_by_holding: dict[uuid.UUID, Thesis],
-    response_by_holding: dict[uuid.UUID, QuarterlyReviewResponse],
+    response_by_thesis: dict[uuid.UUID, QuarterlyReviewResponse],
     now: datetime,
 ) -> list[QuarterlyReviewHoldingItem]:
     items: list[QuarterlyReviewHoldingItem] = []
     review_period_start = quarterly_review_period_start(now)
     for holding in holdings:
         thesis = thesis_by_holding.get(holding.id)
-        if thesis is None or _normalize_datetime(thesis.created_at) >= review_period_start:
+        if thesis is None:
+            continue
+        reason_since = thesis.case_changed_at or thesis.created_at
+        if _normalize_datetime(reason_since) >= review_period_start:
             continue
 
-        response = response_by_holding.get(holding.id)
+        response = response_by_thesis.get(thesis.id)
         items.append(
             QuarterlyReviewHoldingItem(
                 holding_id=holding.id,
@@ -154,7 +157,7 @@ def _build_review_items(
                 name=holding.name,
                 currency=holding.currency,
                 current_price=_resolve_price(holding),
-                reason_age_days=_age_in_days(thesis.created_at, now=now),
+                reason_age_days=_age_in_days(reason_since, now=now),
                 why_own_it=thesis.why_own_it,
                 response=response.response if response is not None else None,
                 response_notes=response.notes if response is not None else None,
@@ -214,11 +217,11 @@ async def build_current_review_snapshot(
         user_id=user_id,
         holding_ids=holding_ids,
     )
-    response_by_holding = await _load_responses_by_holding(db, review_id=review.id)
+    response_by_thesis = await _load_responses_by_thesis(db, review_id=review.id)
     items = _build_review_items(
         holdings=holdings,
         thesis_by_holding=current_thesis_by_holding,
-        response_by_holding=response_by_holding,
+        response_by_thesis=response_by_thesis,
         now=reference_now,
     )
     _update_review_status(review, items)
@@ -252,17 +255,26 @@ async def submit_quarterly_review_response(
     if holding is None:
         raise ValueError("Holding not found")
 
-    thesis_result = await db.execute(
-        select(Thesis).where(Thesis.id == item.thesis_id, Thesis.user_id == user_id)
+    # The snapshot is not a lock. Recheck the current reason after waiting
+    # for any in-flight rewrite or retirement to finish.
+    thesis = await db.scalar(
+        select(Thesis)
+        .where(Thesis.id == item.thesis_id, Thesis.holding_id == holding_id, Thesis.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    thesis = thesis_result.scalar_one_or_none()
-    if thesis is None:
-        raise ValueError("Thesis not found")
+    if (
+        thesis is None
+        or not thesis.is_current
+        or _normalize_datetime(thesis.case_changed_at or thesis.created_at) >= quarterly_review_period_start(reference_now)
+    ):
+        raise ValueError("Holding is not eligible for the current quarterly review")
 
     response_result = await db.execute(
         select(QuarterlyReviewResponse).where(
             QuarterlyReviewResponse.review_id == review.id,
             QuarterlyReviewResponse.holding_id == holding_id,
+            QuarterlyReviewResponse.thesis_id == thesis.id,
         )
     )
     review_response = response_result.scalar_one_or_none()
@@ -277,7 +289,6 @@ async def submit_quarterly_review_response(
         )
         db.add(review_response)
     else:
-        review_response.thesis_id = thesis.id
         review_response.response = response_value
         review_response.price_at_review = _resolve_price(holding)
         review_response.notes = notes

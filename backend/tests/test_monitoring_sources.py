@@ -4,9 +4,10 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from app.jobs.monitoring_run import run_monitoring
+from app.jobs.monitoring_run import enqueue_daily_monitoring, process_daily_monitoring, run_monitoring
+from app.models.background_work import BackgroundWork
 from app.models.coverage_pass import CoveragePass
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
@@ -167,3 +168,130 @@ async def test_daily_pipeline_error_records_failure_instead_of_reusing_last_succ
     assert receipt.payload["events_persisted"] == 0
     await db.refresh(holding)
     assert holding.last_monitored_at is None
+
+
+async def test_daily_enqueue_resumes_interrupted_pages_and_stops_after_completion(db, test_user, job_session_factory):
+    revision = datetime.now(timezone.utc)
+    cases = [
+        Thesis(
+            holding=Holding(
+                user_id=test_user.id, ticker=f"T{i}", name="Test", quantity=1,
+                average_cost_basis=10, currency="USD",
+            ),
+            user_id=test_user.id, status=status, why_own_it="Distribution", case_changed_at=revision,
+        )
+        for i, status in enumerate(["active"] * 100 + ["needs_review", "draft", "active"])
+    ]
+    cases[-1].invalidated_at = revision
+    db.add_all(cases)
+    await db.commit()
+
+    with patch("app.jobs.monitoring_run.async_session", job_session_factory):
+        # Simulate the database failing on the first row of the second page.
+        if db.get_bind().dialect.name == "sqlite":
+            from sqlalchemy.exc import IntegrityError
+
+            await db.execute(text("""
+                CREATE TRIGGER fail_page BEFORE INSERT ON background_work
+                WHEN (SELECT COUNT(*) FROM background_work) >= 100
+                BEGIN SELECT RAISE(ABORT, 'second page unavailable'); END
+            """))
+            await db.commit()
+            with pytest.raises(IntegrityError, match="second page unavailable"):
+                await enqueue_daily_monitoring()
+            assert len((await db.scalars(select(BackgroundWork))).all()) == 100
+            await db.execute(text("DROP TRIGGER fail_page"))
+            await db.commit()
+        summary = await enqueue_daily_monitoring()
+        cases[101].status = "active"
+        await db.commit()
+        await enqueue_daily_monitoring()
+
+    rows = (await db.scalars(select(BackgroundWork))).all()
+    assert len(rows) == summary["eligible"] == 101
+    assert {(row.thesis_id, row.holding_id) for row in rows} == {(t.id, t.holding_id) for t in cases[:101]}
+    assert all(
+        row.kind == "daily" and row.period == summary["period"]
+        and row.user_id == test_user.id and row.revision == revision for row in rows
+    )
+
+
+async def test_daily_worker_retries_failures_but_not_committed_period(db, test_user, job_session_factory):
+    holding, thesis = await _position(db, test_user)
+    # A lost acknowledgement may be retried after the scheduled UTC day.
+    work = (thesis.id, job_session_factory, "2000-01-01")
+
+    async def collect(*, coverage, **_):
+        if source.await_count == 1:
+            raise TimeoutError("sensitive")
+        coverage.record_source("edgar_8k", error="Outage")
+        if source.await_count > 2:
+            coverage.record_source("news", candidates_returned=0)
+        return None, []
+
+    with patch("app.jobs.monitoring_run.collect_monitoring_sources", side_effect=collect) as source:
+        with pytest.raises(TimeoutError):
+            await process_daily_monitoring(*work, revision=None)
+        with pytest.raises(RuntimeError, match="No evidence sources"):
+            await process_daily_monitoring(*work, revision=None)
+        await db.refresh(holding)
+        assert holding.last_monitored_at is None
+        await process_daily_monitoring(*work, revision=None)
+        await process_daily_monitoring(*work, revision=None)
+
+    assert source.await_count == 3
+    receipts = (await db.scalars(select(CoveragePass).order_by(CoveragePass.started_at))).all()
+    assert [row.payload["status"] for row in receipts] == ["unavailable", "unavailable", "partial"]
+    assert "sensitive" not in str(receipts[0].payload)
+
+
+async def test_daily_worker_retries_changed_signal_map_without_publishing_stale_check(
+    db, test_user, job_session_factory,
+):
+    _, thesis = await _position(db, test_user)
+    work = (thesis.id, job_session_factory, "2026-09-12")
+
+    async def collect(*, coverage, **_):
+        coverage.record_source("edgar_8k", candidates_returned=0)
+        if source.await_count == 1:
+            thesis.interpretation = {"watch_hints": []}
+            await db.commit()
+        return None, []
+
+    with patch("app.jobs.monitoring_run.collect_monitoring_sources", side_effect=collect) as source:
+        with pytest.raises(RuntimeError, match="changed"):
+            await process_daily_monitoring(*work, revision=None)
+        assert await db.scalar(select(CoveragePass)) is None
+        await process_daily_monitoring(*work, revision=None)
+        await process_daily_monitoring(*work, revision=None)
+    assert source.await_count == 2
+    assert (await db.scalars(select(CoveragePass))).one().payload["status"] == "complete"
+
+
+async def test_daily_worker_checks_revision_before_providers_and_before_reusing_receipts(
+    db, test_user, job_session_factory,
+):
+    _, thesis = await _position(db, test_user)
+
+    async def collect(*, coverage, **_):
+        coverage.record_source("edgar_8k", candidates_returned=0)
+        return None, []
+
+    with (
+        patch("app.jobs.monitoring_run.async_session", job_session_factory),
+        patch("app.jobs.monitoring_run.collect_monitoring_sources", side_effect=collect) as source,
+    ):
+        await run_monitoring()
+        started = await db.scalar(select(CoveragePass.started_at))
+        work = (thesis.id, job_session_factory, started.date().isoformat())
+        await process_daily_monitoring(*work, revision=None)
+        assert source.await_count == 1
+
+        revision = datetime.now(timezone.utc)
+        thesis.case_changed_at = revision
+        await db.commit()
+        await process_daily_monitoring(*work, revision=None)
+        assert source.await_count == 1
+        await process_daily_monitoring(*work, revision=revision.replace(tzinfo=None))
+        await process_daily_monitoring(*work, revision=revision)
+        assert source.await_count == 2

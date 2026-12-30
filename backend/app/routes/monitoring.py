@@ -17,7 +17,7 @@ from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.monitoring_gap import MonitoringGap
-from app.models.thesis import Thesis
+from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 from app.models.thesis_signal import ThesisSignal
 from app.models.user import User
 from app.schemas.holding import CheckNowResponse
@@ -47,12 +47,8 @@ from app.services.adjacency import (
     curate_reviewed_but_dropped,
     load_reviewed_but_dropped,
 )
-from app.services.check_now import (
-    RATE_LIMIT_HOURS,
-    check_now_started_at,
-    claim_check_now_slot,
-    run_check_now_background,
-)
+from app.services.background_work import enqueue_work
+from app.services.check_now import next_check_available_at
 from app.services.conviction_log import REASON_CREATED
 from app.services.support_evidence import load_curated_supporting_items_for_holding
 from app.services.coverage import (
@@ -71,7 +67,7 @@ from app.services.soak_monitor import (
     soak_window_for_days,
 )
 from app.services.evidence_retrieval import retrieve_similar_chunks_for_thesis
-from app.services.monitoring_review import review_monitoring_event
+from app.services.monitoring_review import StaleMonitoringReviewError, review_monitoring_event
 
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 
@@ -393,6 +389,8 @@ async def review_event(
             action=body.action,
             notes=body.notes,
         )
+    except StaleMonitoringReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -421,18 +419,7 @@ async def check_now(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Kick off an on-demand monitoring pass for a single holding.
-
-    Historically this ran the pipeline synchronously and returned the full
-    result — but on fresh theses that mean fetching transcripts, calling
-    Gemini, and classifying with Sonnet, which routinely took 60-125s.
-    Cloudflare's edge times out around 100s, so the client saw a 524 even
-    when the backend was still working. Now: the rate-limit check runs
-    inline (fast), and the actual pipeline fires as a BackgroundTask. The
-    handler returns status='running' immediately; the frontend polls
-    /pulse.last_check_now_at to know when the manual pass has landed and to refresh
-    events / reviewed / supporting.
-    """
+    """Queue an on-demand pass. The frontend polls /pulse.last_check_now_at."""
     # Load holding and verify ownership
     holding_result = await db.execute(
         select(Holding).where(Holding.id == holding_id, Holding.user_id == user.id)
@@ -446,7 +433,8 @@ async def check_now(
         select(Thesis).where(
             Thesis.holding_id == holding_id,
             Thesis.user_id == user.id,
-            Thesis.status.in_(["active", "draft", "needs_review"]),
+            Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         ).order_by(Thesis.created_at.desc()).limit(1)
     )
     thesis = thesis_result.scalar_one_or_none()
@@ -456,22 +444,9 @@ async def check_now(
     # Inline rate-limit check — mirrors the guard inside run_check_now so
     # the frontend still gets a proper "rate_limited" verdict without ever
     # spinning up the background task.
-    now = _normalize_datetime(datetime.now(timezone.utc))
-    cutoff = now - timedelta(hours=RATE_LIMIT_HOURS)
-    rate_limit_result = await db.execute(
-        select(MonitoringEvent.created_at)
-        .where(
-            MonitoringEvent.holding_id == holding.id,
-            MonitoringEvent.created_at >= cutoff,
-            MonitoringEvent.event_type != "monitoring_inactive",
-        )
-        .order_by(MonitoringEvent.created_at.asc())
-        .limit(1)
-    )
-    earliest = rate_limit_result.scalar_one_or_none()
-    if earliest is not None:
-        earliest_norm = _normalize_datetime(earliest)
-        next_available = earliest_norm + timedelta(hours=RATE_LIMIT_HOURS)
+    now = datetime.now(timezone.utc)
+    next_available = await next_check_available_at(db, thesis, now=now)
+    if next_available is not None:
         return CheckNowResponse(
             status="rate_limited",
             events_created=0,
@@ -479,31 +454,17 @@ async def check_now(
             snapshot=None,
         )
 
-    # A pass already in flight has persisted nothing yet, so the event-based
-    # rate limit above can't see it — claim the in-flight slot before
-    # scheduling or a poll-happy client spawns one LLM pipeline per POST.
-    if not claim_check_now_slot(holding.id, now=now):
-        return CheckNowResponse(
-            status="running",
-            started_at=check_now_started_at(holding.id) or now,
-            events_created=0,
-            next_available_at=None,
-            snapshot=None,
-        )
-
-    # Fire the pipeline in the background so the response returns before
-    # Cloudflare's ~100s edge timeout. Poll for this manual pass, not any
-    # unrelated scheduled check or historical audit.
-    background_tasks.add_task(
-        run_check_now_background,
-        user.id,
-        holding.id,
-        thesis.id,
+    # Repeated POSTs, even on different workers, poll from the same timestamp.
+    job = await enqueue_work(
+        db, background_tasks, "manual", user_id=user.id, holding_id=holding.id,
+        thesis_id=thesis.id, revision=thesis.case_changed_at,
     )
+    started_at = job.created_at
+    await db.commit()
 
     return CheckNowResponse(
         status="running",
-        started_at=now,
+        started_at=started_at,
         events_created=0,
         next_available_at=None,
         snapshot=None,
@@ -785,6 +746,14 @@ def require_metrics_token(x_metrics_token: str | None = Header(default=None)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     if not secrets.compare_digest((x_metrics_token or "").encode(), settings.metrics_token.encode()):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid metrics token")
+
+
+@router.get("/performance", dependencies=[Depends(require_metrics_token)])
+async def performance_metrics(response: Response, db: AsyncSession = Depends(get_db)):
+    """Recent process samples and database-wide queue backlog, without user content."""
+    from app.services.performance import performance_report
+    response.headers["Cache-Control"] = "no-store"
+    return await performance_report(db)
 
 
 @router.get("/activation", dependencies=[Depends(require_metrics_token)])

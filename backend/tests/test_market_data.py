@@ -74,6 +74,85 @@ def test_analyst_prices_and_targets_share_the_same_unit(yahoo):
     assert result["previous_target"] == 2.4
 
 
+@pytest.mark.real_analyst_fetch
+def test_analyst_cache_keeps_previous_targets_and_decisions_private(yahoo):
+    import yfinance as yf
+
+    now = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+    first = market_data._fetch_analyst_consensus_sync("vod_uk_eq", 2.0, now=now)
+    assert first["previous_target"] == 2.0
+    first["mean_target"] = 9.0
+    assert not shortlist_qualitative_candidates(
+        [], None, None, ticker="VOD.L", now=now, previous_analyst_target=2.74,
+    )
+    [revision] = shortlist_qualitative_candidates(
+        [], None, None, ticker="VOD.L", now=now, previous_analyst_target=2.2,
+    )
+    assert revision["evidence"]["previous_target"] == 2.2
+    assert revision["evidence"]["mean_target"] == 2.75
+    yf.Ticker.assert_called_once_with("VOD.L")
+    assert market_data._fetch_analyst_consensus_sync("VOD", None, now=now) is None
+
+
+@pytest.mark.real_analyst_fetch
+def test_analyst_cache_preserves_exact_window_and_expires(yahoo, monkeypatch):
+    import pandas as pd
+    import yfinance as yf
+
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(market_data, "time", SimpleNamespace(monotonic=clock))
+    now = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+    yahoo.upgrades_downgrades = pd.DataFrame(
+        {"Firm": ["A", "B"], "Action": ["up", "down"]},
+        index=[now - timedelta(days=30), now + timedelta(seconds=1)],
+    )
+    fetch = market_data._fetch_analyst_consensus_sync
+    assert fetch("VOD.L", None, now=now)["net_changes_30d"] == 1
+    assert fetch("VOD.L", None, now=now.replace(tzinfo=None, second=1))["net_changes_30d"] == -1
+    yf.Ticker.assert_called_once_with("VOD.L")
+    fetch("VOD.L", None, now=now + timedelta(days=1))
+    assert yf.Ticker.call_count == 2
+    clock.return_value += market_data._CACHE_TTL_PRICE + 1
+    yahoo.analyst_price_targets["mean"] = 300
+    assert fetch("VOD.L", None, now=now)["mean_target"] == 3.0
+    assert yf.Ticker.call_count == 3
+
+
+@pytest.mark.real_analyst_fetch
+def test_analyst_cache_retries_unavailable_empty_and_partial_responses(yahoo):
+    import yfinance as yf
+
+    empty = SimpleNamespace(**{**vars(yahoo), "analyst_price_targets": {}})
+    partial = SimpleNamespace(**vars(yahoo), upgrades_downgrades=object())
+    yf.Ticker.side_effect = [TimeoutError(), empty, partial, yahoo]
+    fetch = market_data._fetch_analyst_consensus_sync
+    assert fetch("VOD.L", None) is None
+    assert fetch("VOD.L", None) is None
+    assert fetch("VOD.L", None)["mean_target"] == 2.75
+    assert fetch("VOD.L", None)["mean_target"] == 2.75
+    assert yf.Ticker.call_count == 4
+
+
+@pytest.mark.real_analyst_fetch
+def test_analyst_cache_coalesces_concurrent_misses(yahoo):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import yfinance as yf
+
+    gate = Barrier(4, timeout=5)
+    now = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+
+    def fetch(target):
+        gate.wait()
+        return market_data._fetch_analyst_consensus_sync("VOD.L", target, now=now)
+
+    targets = [None, 1.5, 2.1, 2.7]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(fetch, targets))
+    assert [result["previous_target"] for result in results] == targets
+    yf.Ticker.assert_called_once_with("VOD.L")
+
+
 async def test_empty_quote_does_not_retry_another_share_class(yahoo, monkeypatch):
     info = Mock(side_effect=lambda ticker: {} if ticker == "GOOGL" else {"symbol": "GOOG"})
     monkeypatch.setattr(market_data, "_yfinance_info_sync", info)
@@ -473,6 +552,7 @@ def test_merge_company_data_preserves_transcript_enrichment():
 
 @pytest.fixture
 def transcript_providers(monkeypatch):
+    monkeypatch.setattr("app.services.market_data._cache", _TTLCache())
     # Keep the May call inside the production freshness window as the calendar advances.
     class FixtureDateTime(datetime):
         @classmethod
@@ -1199,36 +1279,33 @@ def test_expanded_keywords_include_founder_and_executive_terms():
 
 
 @pytest.mark.real_analyst_fetch
-def test_analyst_revision_candidate_fires_on_net_downgrades():
+def test_unchanged_buy_ratings_are_not_upgrades(yahoo):
     import pandas as pd
-    from unittest.mock import patch, MagicMock
-    from app.services.market_data import _fetch_analyst_consensus_sync
 
-    mock_ticker = MagicMock()
-    mock_ticker.recommendations = pd.DataFrame({
-        "period": ["0m", "-1m", "-2m"],
-        "strongBuy": [1, 2, 3],
-        "buy": [2, 3, 3],
-        "hold": [5, 4, 4],
-        "sell": [4, 2, 1],
-        "strongSell": [3, 1, 0],
-    })
-    mock_ticker.analyst_price_targets = {
-        "current": 100.0,
-        "mean": 90.0,
-        "low": 70.0,
-        "high": 110.0,
-    }
-    mock_ticker.fast_info = MagicMock()
-    mock_ticker.fast_info.last_price = 100.0
-    mock_ticker.history_metadata = {"symbol": "NVDA", "currency": "USD"}
+    yahoo.recommendations = pd.DataFrame({"period": ["0m", "-1m"], "buy": [10, 10]})
+    yahoo.upgrades_downgrades = pd.DataFrame()
+    assert market_data.shortlist_qualitative_candidates([], None, None, ticker="VOD.L") == []
 
-    with patch("yfinance.Ticker", return_value=mock_ticker):
-        result = _fetch_analyst_consensus_sync("NVDA", previous_target=None)
 
-    assert result is not None
-    assert result["net_changes_30d"] < 0  # net downgrades (sell+strongSell > buy+strongBuy in recent periods)
-    assert result["mean_target"] == 90.0
+@pytest.mark.real_analyst_fetch
+@pytest.mark.parametrize("direction, opposite, expected", [("down", "up", -2), ("up", "down", 2)])
+def test_analyst_revision_counts_only_recent_unique_actions(yahoo, direction, opposite, expected):
+    import pandas as pd
+
+    now = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+    yahoo.upgrades_downgrades = pd.DataFrame(
+        {
+            "Firm": ["A", " a ", "B", "C", "D", "E", "F", "G", "H", "I"],
+            "Action": [direction, direction, direction, direction, opposite,
+                       "main", "init", direction, direction, direction],
+        },
+        index=[now.replace(tzinfo=None), now, now - timedelta(days=30),
+               now - timedelta(days=1), now, now, now, now + timedelta(seconds=1),
+               now - timedelta(days=30, seconds=1), pd.NaT],
+    )
+    [event] = market_data.shortlist_qualitative_candidates([], None, None, ticker="VOD.L", now=now)
+    assert event["event_type"] == "analyst_revision"
+    assert event["evidence"]["net_changes_30d"] == expected
 
 
 def test_build_analyst_revision_candidate_warning_on_downgrades():
@@ -1262,26 +1339,12 @@ def test_analyst_revision_not_fired_below_threshold():
 
 
 @pytest.mark.real_analyst_fetch
-def test_fetch_analyst_consensus_handles_missing_columns():
+def test_fetch_analyst_consensus_handles_missing_columns(yahoo):
     import pandas as pd
-    from unittest.mock import patch, MagicMock
-    from app.services.market_data import _fetch_analyst_consensus_sync
 
-    mock_ticker = MagicMock()
-    # DataFrame missing strongBuy/strongSell columns
-    mock_ticker.recommendations = pd.DataFrame({
-        "period": ["0m", "-1m"],
-        "buy": [3, 2],
-        "hold": [5, 4],
-        "sell": [2, 1],
-    })
-    mock_ticker.analyst_price_targets = {"mean": 95.0}
-    mock_ticker.fast_info = MagicMock()
-    mock_ticker.fast_info.last_price = 90.0
-    mock_ticker.history_metadata = {"symbol": "NVDA", "currency": "USD"}
-
-    with patch("yfinance.Ticker", return_value=mock_ticker):
-        result = _fetch_analyst_consensus_sync("NVDA", previous_target=None)
-
-    assert result is not None  # Should not raise or return None
-    assert result["net_changes_30d"] == (3 + 2) - (2 + 1)  # upgrades - downgrades (no strongBuy/strongSell)
+    yahoo.upgrades_downgrades = pd.DataFrame({"Firm": ["A", "B"]})
+    result = market_data._fetch_analyst_consensus_sync("VOD.L", previous_target=2.0)
+    assert result["net_changes_30d"] == 0
+    assert result["mean_target"] == 2.75
+    _, event = market_data._build_analyst_revision_candidate(result)
+    assert "target revision" in event["description"]

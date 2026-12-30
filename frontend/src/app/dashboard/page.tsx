@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import useSWR from "swr";
 import { api, fetcher } from "@/lib/api";
+import { useDashboardOverview } from "@/lib/dashboard-overview";
 import { formatAssumptionLabel } from "@/lib/assumption-label";
 import { buildDecisionInbox } from "@/lib/decision-inbox";
 import { Allocation } from "@/components/portfolio/allocation";
@@ -37,10 +38,7 @@ import { deriveDashboardCoach } from "@/lib/dashboard-coach";
 import { buildDashboardActionQueue, type DashboardAction } from "@/lib/dashboard-action-queue";
 import { toast } from "sonner";
 import type {
-  DashboardCommandCenter,
   DashboardCoachMemory,
-  DashboardOpenLoop,
-  DashboardWorkspace,
   Digest,
   Holding,
   LivePrice,
@@ -154,13 +152,11 @@ function DashboardInner() {
   const { data: summary, error: summaryError, mutate: mutateSummary } = useSWR<PortfolioSummary>("/api/portfolio/summary", fetcher);
   const { data: trend = null } = useSWR<PortfolioTrend>("/api/portfolio/summary/trend", fetcher);
   const { data: currentTheses, mutate: mutateTheses } = useSWR<Thesis[]>("/api/theses/current", fetcher);
-  const { data: workspace = null, mutate: mutateWorkspace } = useSWR<DashboardWorkspace>("/api/dashboard/workspace", fetcher);
-  const { data: commandCenter = null, mutate: mutateCommandCenter } = useSWR<DashboardCommandCenter>("/api/dashboard/command-center", fetcher);
+  const { data: overview, mutate: mutateOverview } = useDashboardOverview();
+  const { workspace = null, command_center: commandCenter = null, pulse, open_loops: openLoops = [] } = overview ?? {};
   const { data: coachMemory = null, mutate: mutateCoachMemory } = useSWR<DashboardCoachMemory>("/api/dashboard/coach-memory", fetcher);
-  const { data: pulse, mutate: mutatePulse } = useSWR<PortfolioPulse>("/api/portfolio/pulse", fetcher);
   const { data: upcomingEarnings = [] } = useSWR<UpcomingEarnings[]>("/api/portfolio/upcoming-earnings", fetcher, { fallbackData: [] });
   const { data: quarterlyReview = null } = useSWR<QuarterlyReviewCurrent>("/api/quarterly-review/current", fetcher);
-  const { data: openLoops = [] } = useSWR<DashboardOpenLoop[]>("/api/dashboard/open-loops", fetcher);
   const { data: digests = [], mutate: mutateDigests } = useSWR<Digest[]>("/api/digests", fetcher);
   const { data: onboardingState = null } = useSWR<OnboardingState>("/api/onboarding/state", fetcher);
   const { data: userPrefs = null } = useSWR<UserPreferences>("/api/settings", fetcher);
@@ -185,9 +181,7 @@ function DashboardInner() {
       mutateHoldings(),
       mutateSummary(),
       mutateTheses(),
-      mutateWorkspace(),
-      mutateCommandCenter(),
-      mutatePulse(),
+      mutateOverview(),
       mutateCoachMemory(),
       mutateDigests(),
     ]);

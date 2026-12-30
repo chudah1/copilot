@@ -11,6 +11,7 @@ import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.market_data import CompanyData
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ async def run_earnings_review(
             from openai import AsyncOpenAI
 
             client = AsyncOpenAI(api_key=settings.openai_api_key)
-            response = await client.chat.completions.create(
+            call = client.chat.completions.create(
                 model=settings.openai_reasoning_model,
                 max_completion_tokens=4096,
                 extra_body={"reasoning_effort": "low"},
@@ -222,6 +223,7 @@ async def run_earnings_review(
                 messages=[{"role": "user", "content": prompt}],
                 timeout=45.0,
             )
+            response = await measured_call("openai", "earnings_review", settings.openai_reasoning_model, call)
             data = json.loads(strip_code_fences(response.choices[0].message.content or ""))
             result = _parse_review_output(data, claims)
             result.earnings_surprise_pct = surprise
@@ -234,12 +236,13 @@ async def run_earnings_review(
     if settings.anthropic_api_key:
         try:
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            response = await client.messages.create(
+            call = client.messages.create(
                 model=settings.anthropic_model,
                 max_tokens=1500,
                 messages=[{"role": "user", "content": prompt}],
                 timeout=45.0,
             )
+            response = await measured_call("anthropic", "earnings_review", settings.anthropic_model, call)
             data = json.loads(strip_code_fences(response.content[0].text))
             result = _parse_review_output(data, claims)
             result.earnings_surprise_pct = surprise

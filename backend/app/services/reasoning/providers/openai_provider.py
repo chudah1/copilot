@@ -4,6 +4,7 @@ import time
 from hashlib import sha256
 
 from app.config import settings
+from app.services.model_usage import measured_call
 from app.services.reasoning.prompts import (
     DECOMPOSITION_JSON_SCHEMA,
     DECOMPOSITION_PROMPT_VERSION,
@@ -77,7 +78,7 @@ class OpenAIReasoningProvider:
             extra: dict = {}
             if self.temperature is not None:
                 extra["temperature"] = self.temperature
-            response = await client.chat.completions.create(
+            call = client.chat.completions.create(
                 model=self.model,
                 # Reasoning tokens count against this budget. Leave enough
                 # room for the strict decomposition payload after reasoning.
@@ -105,6 +106,7 @@ class OpenAIReasoningProvider:
                 timeout=self.timeout_seconds,
                 **extra,
             )
+            response = await measured_call("openai", "thesis_decomposition", self.model, call)
             text = response.choices[0].message.content or "{}"
             raw = json.loads(text)
             # Only cache if claims were actually extracted — don't poison the

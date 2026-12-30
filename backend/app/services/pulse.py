@@ -6,14 +6,16 @@ import re
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.coverage_pass import CoveragePass
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.thesis_signal import ThesisSignal
-from app.services.claim_review import ClaimCheckInState, compute_check_in
-from app.services.coverage import coverage_status, successful_sources
+from app.services.claim_review import ClaimCheckInState, compute_check_ins
+from app.services.coverage import LIVE_TRIGGERS, coverage_status, successful_sources
+from app.services.monitoring_guard import MONITORABLE_THESIS_STATUSES, on_current_case
 from app.services.valuation import compute_pnl
 from app.services.digest_schedule import next_run
 
@@ -255,10 +257,12 @@ async def latest_live_passes(
                 order_by=(CoveragePass.finished_at.desc(), CoveragePass.started_at.desc(), CoveragePass.id.desc()),
             ).label("rank"),
         )
+        .join(Thesis, Thesis.id == CoveragePass.thesis_id)
         .where(
             CoveragePass.thesis_id.in_(thesis_ids),
-            CoveragePass.triggered_by.in_(("check_now", "monitoring_run")),
+            CoveragePass.triggered_by.in_(LIVE_TRIGGERS),
             CoveragePass.finished_at.is_not(None),
+            on_current_case(CoveragePass.started_at),
         )
         .subquery()
     )
@@ -315,44 +319,64 @@ def _combined_event_summary(
     return f"{len(recent_batch)} new signals today: {preview}."
 
 
-async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple[list[HoldingPulse], datetime]:
-    """Compute pulse status for all holdings. Returns (pulses, next_digest_at)."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+@dataclass
+class PortfolioCases:
+    """One user's cases, scoped to a single read. Never cached across requests."""
+    user_id: uuid.UUID
+    holdings: list[Holding]
+    theses: dict[uuid.UUID, Thesis]
+    stamp_floor: dict[uuid.UUID, datetime | None]
+    check_ins: dict[uuid.UUID, list[ClaimCheckInState]]
 
-    # Load holdings
-    holdings_result = await db.execute(
-        select(Holding).where(Holding.user_id == user_id)
-    )
-    holdings = list(holdings_result.scalars().all())
 
+async def load_portfolio_cases(
+    db: AsyncSession, user_id: uuid.UUID, *, holding_id: uuid.UUID | None = None,
+) -> PortfolioCases:
+    query = select(Holding).where(Holding.user_id == user_id)
+    if holding_id is not None:
+        query = query.where(Holding.id == holding_id)
+    holdings = list(await db.scalars(query.order_by(Holding.current_value.desc().nulls_last(), Holding.ticker.asc())))
     if not holdings:
-        return [], next_run(datetime.now(timezone.utc))
+        return PortfolioCases(user_id, [], {}, {}, {})
 
     holding_ids = [h.id for h in holdings]
 
-    # Load latest thesis per holding (active/draft/needs_review)
+    # Holding-level stamps predate per-thesis receipts. For a replacement
+    # we can only trust a stamp from after the new thesis began.
+    other = aliased(Thesis)
+    has_other_case = select(other.id).where(
+        other.holding_id == Thesis.holding_id, other.user_id == Thesis.user_id, other.id != Thesis.id,
+    ).exists()
     theses_result = await db.execute(
-        select(Thesis).where(
+        select(Thesis, has_other_case).where(
             Thesis.user_id == user_id,
             Thesis.holding_id.in_(holding_ids),
-            Thesis.status.in_(["active", "draft", "needs_review"]),
+            Thesis.status.in_(MONITORABLE_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         ).order_by(Thesis.created_at.desc())
     )
-    all_theses = list(theses_result.scalars().all())
     thesis_by_holding: dict[uuid.UUID, Thesis] = {}
-    for t in all_theses:
+    stamp_floor: dict[uuid.UUID, datetime | None] = {}
+    for t, has_other in theses_result:
         thesis_by_holding.setdefault(t.holding_id, t)
-    active_thesis_ids = [thesis.id for thesis in thesis_by_holding.values()]
+        stamp_floor[t.id] = _normalize_datetime(t.case_changed_at or (t.created_at if has_other else None))
+    check_ins = await compute_check_ins(db, thesis_by_holding.values())
+    return PortfolioCases(user_id, holdings, thesis_by_holding, stamp_floor, check_ins)
 
-    # Portfolio and position review must share one definition of "unresolved."
-    # Claim check-in state applies per-claim review cutoffs and accumulation
-    # thresholds; reading MonitoringEvent rows directly caused the dashboard to
-    # resurface evidence after the investor had already ruled on it.
-    check_in_by_thesis: dict[uuid.UUID, list[ClaimCheckInState]] = {}
+
+async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple[list[HoldingPulse], datetime]:
+    return await pulse_for_cases(db, await load_portfolio_cases(db, user_id))
+
+
+async def pulse_for_cases(db: AsyncSession, cases: PortfolioCases) -> tuple[list[HoldingPulse], datetime]:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    if not cases.holdings:
+        return [], next_run(datetime.now(timezone.utc))
+    holdings, thesis_by_holding, stamp_floor = cases.holdings, cases.theses, cases.stamp_floor
+    check_in_by_thesis = cases.check_ins
+    active_thesis_ids = list(check_in_by_thesis)
     all_events: list[MonitoringEvent] = []
-    for thesis in thesis_by_holding.values():
-        states = await compute_check_in(db, thesis)
-        check_in_by_thesis[thesis.id] = states
+    for states in check_in_by_thesis.values():
         all_events.extend(
             event
             for state in states
@@ -379,9 +403,11 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
     # cannot establish that we checked the current reason.
     last_event_result = await db.execute(
         select(MonitoringEvent.thesis_id, func.max(MonitoringEvent.created_at).label("last_at"))
+        .join(Thesis, Thesis.id == MonitoringEvent.thesis_id)
         .where(
             MonitoringEvent.thesis_id.in_(active_thesis_ids),
             MonitoringEvent.event_type != "monitoring_inactive",
+            on_current_case(MonitoringEvent.created_at),
         )
         .group_by(MonitoringEvent.thesis_id)
     )
@@ -411,7 +437,6 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
         # P&L percent
         pnl_pct = _compute_pnl_pct(holding)
 
-        last_checked = _normalize_datetime(holding.last_monitored_at)
         latest_event_at = _normalize_datetime(decision_events[0].created_at) if decision_events else None
 
         if not thesis:
@@ -428,7 +453,7 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
                 latest_event_at=latest_event_at,
                 urgency_score=100,
                 pnl_pct=pnl_pct,
-                last_checked_at=last_checked,
+                last_checked_at=None,
                 recent_event_count=recent_event_count,
                 unresolved_event_count=0,
                 sources_count=None,
@@ -436,6 +461,10 @@ async def compute_portfolio_pulse(user_id: uuid.UUID, db: AsyncSession) -> tuple
             continue
 
         by_trigger = recent_passes.get(thesis.id, {})
+        last_checked = _normalize_datetime(holding.last_monitored_at)
+        floor = stamp_floor[thesis.id]
+        if floor is not None and last_checked is not None and last_checked < floor:
+            last_checked = None
         latest = latest_live_pass(by_trigger)
         manual = by_trigger.get("check_now")
         status = coverage_status(latest.payload) if latest else None

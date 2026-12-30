@@ -87,16 +87,24 @@ async def _send_email_via_resend(from_addr: str, to_email: str, subject: str, ht
     return True
 
 
-async def send_digest_email(to_email: str, subject: str, html_content: str) -> bool:
-    return await _send_email_via_resend("penKeep <digest@penkeep.io>", to_email, subject, html_content)
+async def send_digest_email(
+    to_email: str, subject: str, html_content: str, *, idempotency_key: str | None = None,
+) -> bool:
+    return await _send_email_via_resend(
+        "penKeep <digest@penkeep.io>", to_email, subject, html_content, idempotency_key=idempotency_key,
+    )
 
 
 async def send_onboarding_email(to_email: str, subject: str, html_content: str) -> bool:
     return await _send_email_via_resend("penKeep <hello@penkeep.io>", to_email, subject, html_content)
 
 
-async def send_earnings_alert_email(to_email: str, subject: str, html_content: str) -> bool:
-    return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, subject, html_content)
+async def send_earnings_alert_email(
+    to_email: str, subject: str, html_content: str, *, idempotency_key: str | None = None,
+) -> bool:
+    return await _send_email_via_resend(
+        "penKeep <alerts@penkeep.io>", to_email, subject, html_content, idempotency_key=idempotency_key,
+    )
 
 
 async def send_account_email(to_email: str, subject: str, html_content: str) -> bool:
@@ -117,7 +125,25 @@ def render_alert_evidence(evidence: EvidenceAlert) -> str:
     )
 
 
-async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None) -> bool:
+def build_post_earnings_email(ticker: str, name: str | None, events_created: int, evidence: EvidenceAlert | None = None) -> str:
+    company = name or ticker
+    position_url = escape(f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}")
+    signal_word = f"{events_created} signal{'s' if events_created != 1 else ''}"
+    return f"""
+    <div style="font-family:Georgia,serif;max-width:600px;margin:0 auto;background:#faf8f5;padding:40px 32px;">
+      <p style="font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#8b7355;font-family:monospace;margin:0 0 28px;">penKeep &middot; Post-Earnings Review</p>
+      <h1 style="font-size:26px;font-weight:400;color:#2d1f0e;margin:0 0 16px;font-style:italic;line-height:1.3;">{escape(ticker)} reported — {signal_word} touched your reason</h1>
+      <p style="color:#5c4a2a;font-size:15px;line-height:1.7;margin:0 0 24px;">{escape(company)} has reported earnings. We evaluated the results against your reason and found {signal_word} worth reviewing.</p>
+      {render_alert_evidence(evidence) if evidence else ""}
+      <a href="{position_url}" style="display:inline-block;font-family:monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#8b4513;text-decoration:none;border:1px solid #8b4513;padding:10px 20px;">Review what changed &rarr;</a>
+      <p style="margin:40px 0 0;font-size:11px;color:#b8a89a;font-family:monospace;">You're receiving this because earnings alerts are enabled. <a href="{settings.frontend_url}/settings" style="color:#8b7355;">Manage preferences</a></p>
+    </div>"""
+
+
+async def send_thesis_break_email(
+    to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None,
+    idempotency_key: str | None = None,
+) -> bool:
     review_url = f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}"
     if evidence:
         body = (
@@ -126,7 +152,10 @@ async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, e
             + '<p>Read the evidence and decide whether your original reason still holds.</p>'
             + _btn(review_url, "Review this evidence")
         )
-        return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", _email_shell("Thesis alert", _R, _R, body))
+        return await _send_email_via_resend(
+            "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking",
+            _email_shell("Thesis alert", _R, _R, body), idempotency_key=idempotency_key,
+        )
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">Your thesis may be breaking</h1>'
@@ -140,11 +169,15 @@ async def send_thesis_break_email(to_email: str, ticker: str, summary: str, *, e
     )
     html = _email_shell("Thesis alert", _R, _R, body)
     return await _send_email_via_resend(
-        "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", html
+        "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: your thesis may be breaking", html,
+        idempotency_key=idempotency_key,
     )
 
 
-async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None) -> bool:
+async def send_thesis_warning_email(
+    to_email: str, ticker: str, summary: str, *, evidence: EvidenceAlert | None = None,
+    idempotency_key: str | None = None,
+) -> bool:
     review_url = f"{settings.frontend_url}{evidence.review_path if evidence else evidence_review_path(ticker)}"
     if evidence:
         body = (
@@ -153,7 +186,10 @@ async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *,
             + '<p>Does this change your view? Keep your decision on record.</p>'
             + _btn(review_url, "Review this evidence")
         )
-        return await _send_email_via_resend("penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body))
+        return await _send_email_via_resend(
+            "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure",
+            _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body), idempotency_key=idempotency_key,
+        )
     body = (
         f'<p style="margin:0 0 10px;font-family:{_MONO};font-size:10px;letter-spacing:0.20em;text-transform:uppercase;color:{_F};">{escape(ticker)}</p>'
         f'<h1 style="margin:0 0 20px;font-size:24px;font-weight:normal;color:{_I};line-height:1.25;">One of your reasons is under pressure</h1>'
@@ -167,7 +203,8 @@ async def send_thesis_warning_email(to_email: str, ticker: str, summary: str, *,
     )
     html = _email_shell("Evidence alert", "#B07D3A", "#B07D3A", body)
     return await _send_email_via_resend(
-        "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", html
+        "penKeep <alerts@penkeep.io>", to_email, f"{ticker}: a reason is under pressure", html,
+        idempotency_key=idempotency_key,
     )
 
 

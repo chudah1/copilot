@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     test_database_url: str = "sqlite+aiosqlite:///./test.db"
     redis_url: str = "redis://localhost:6379"
     enable_scheduler: bool = True
+    # Set false on web replicas when using the separate worker process.
+    run_work_inline: bool = True
     # Run a first monitoring pass the moment a thesis becomes monitorable, so a
     # freshly-onboarded user sees real signal in their first session instead of an
     # empty "all calm" dashboard. Prod safety valve if it strains API budgets.
@@ -25,7 +27,7 @@ class Settings(BaseSettings):
     # True (+ redeploy) once real access is ready to open up.
     enable_public_registration: bool = True
     google_client_id: str = ""
-    # Gates activation, relevance and soak reports. Empty also disables activation writes.
+    # Gates performance, activation, relevance and soak reports. Empty also disables activation writes.
     metrics_token: str = ""
 
     jwt_secret: str = "change-me-in-production"
@@ -81,6 +83,7 @@ class Settings(BaseSettings):
     vercel_preview_domain: str = "ychudah-5081s-projects.vercel.app"
 
     # LLM optimizations / reliability
+    model_costs_json: str = ""
     llm_response_cache_ttl_seconds: int = 15 * 60
     openai_prompt_cache_key: str = "thesis_decompose_v3"
     openai_prompt_cache_retention: str = "24h"  # "in_memory" | "24h"

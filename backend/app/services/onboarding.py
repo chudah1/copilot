@@ -1,12 +1,26 @@
 import uuid
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.holding import Holding
 from app.models.onboarding_state import OnboardingState
 from app.models.user import User
+
+
+async def flush_new_case(db: AsyncSession) -> None:
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if not any(key in str(exc.orig) for key in (
+            "uq_current_thesis_per_holding", "UNIQUE constraint failed: theses.holding_id"
+        )):
+            raise
+        await db.rollback()
+        raise HTTPException(409, "This position already has a reason. Reopen it before editing.") from None
 
 
 async def lock_for_reason_creation(db: AsyncSession, user_id: uuid.UUID, holding_id: uuid.UUID) -> str | None:

@@ -40,6 +40,7 @@ export interface Thesis {
   source: "user" | "ai_assisted";
   created_at: string;
   updated_at: string;
+  case_changed_at?: string | null;
   invalidated_at: string | null;
   invalidation_reason: string | null;
 }
@@ -586,6 +587,13 @@ export interface DashboardWorkspace {
   blind_spots: DashboardBlindSpot[];
   recent_decisions: DashboardRecentDecision[];
   decision_memory: DashboardDecisionMemory;
+}
+
+export interface DashboardOverview {
+  workspace: DashboardWorkspace;
+  command_center: DashboardCommandCenter;
+  pulse: PortfolioPulse;
+  open_loops: DashboardOpenLoop[];
 }
 
 export interface UpcomingEarnings {

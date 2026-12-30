@@ -17,6 +17,7 @@ from app.models.monitoring_soak_report import MonitoringSoakReport
 from app.models.thesis_review import ThesisReview
 from app.models.claim_review import ClaimReview
 from app.models.digest import Digest
+from app.models.email_outbox import EmailOutbox
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.earnings_calendar import EarningsCalendar
@@ -29,8 +30,11 @@ from app.models.thesis_health_snapshot import ThesisHealthSnapshot
 from app.models.decision_snapshot import DecisionSnapshot
 from app.models.dashboard_coach_advice import DashboardCoachAdvice
 from app.models.open_loop_dismissal import OpenLoopDismissal
+from app.models.work_lease import WorkLease
+from app.models.background_work import BackgroundWork
 
 __all__ = [
+    "EmailOutbox",
     "Activation",
     "GoogleIdentity",
     "ResearchFollow",
@@ -64,4 +68,6 @@ __all__ = [
     "DecisionSnapshot",
     "DashboardCoachAdvice",
     "OpenLoopDismissal",
+    "WorkLease",
+    "BackgroundWork",
 ]

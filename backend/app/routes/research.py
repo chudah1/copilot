@@ -25,7 +25,7 @@ from app.services.edgar import get_company_facts, get_company_profile
 from app.services.idea_research import UnsupportedIdea, explore_idea
 from app.services.research_receipt import with_receipt
 from app.services.research_valuation import (
-    attach_market_quote, build_valuation_inputs, fetch_research_quote, replay_return, single_us_listing,
+    attach_market_quote, build_valuation_inputs, completed_us_session, fetch_research_quote, replay_return, single_us_listing,
 )
 from app.services.time_machine import archive_for, stage
 from app.config import settings
@@ -253,7 +253,8 @@ async def company_valuation(request: Request, ticker: str, as_of: date | None = 
     symbol = ticker.strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,19}", symbol):
         raise HTTPException(400, "Invalid ticker")
-    today = datetime.now(timezone.utc).date()
+    now = datetime.now(timezone.utc)
+    today = now.date()
     cutoff = as_of or today
     if cutoff > today:
         raise HTTPException(400, "Choose today's date or an earlier date.")
@@ -275,7 +276,7 @@ async def company_valuation(request: Request, ticker: str, as_of: date | None = 
         inputs = build_valuation_inputs(symbol, cik, data, cutoff, single_class=single_class)
         inputs["quote_mode"] = "manual"
         if single_class and inputs["shares_date"] and inputs["status"] == "available":
-            quote = await fetch_research_quote(symbol, cutoff, inputs["shares_date"])
+            quote = await fetch_research_quote(symbol, completed_us_session(now), inputs["shares_date"])
             attach_market_quote(inputs, quote)
             if inputs["multiples"]:
                 inputs["quote_mode"] = "provider"

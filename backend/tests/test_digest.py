@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -9,6 +9,7 @@ from app.jobs.digest_builder import _build_action_queue, build_and_persist_user_
 from app.models.claim_review import ClaimReview
 from app.models.coverage_pass import CoveragePass
 from app.models.digest import Digest
+from app.models.email_outbox import EmailOutbox
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
@@ -18,6 +19,7 @@ from app.models.thesis import Thesis
 from app.models.thesis_review import ThesisReview
 from app.models.user import User
 from app.services.auth import hash_password
+from app.services.email_outbox import deliver_email
 from app.services.open_loops import dismiss_open_loop
 
 
@@ -27,6 +29,122 @@ def _coverage_pass(thesis, finished_at, status, trigger="monitoring_run"):
         triggered_by=trigger, started_at=finished_at - timedelta(minutes=1), finished_at=finished_at,
         payload={"status": status, "sources": {}},
     )
+
+
+@pytest.mark.parametrize(("frequency", "days", "previous_delivery"), [
+    ("weekly", 7, False),
+    ("fortnightly", 14, False),
+    ("monthly", 28, False),
+    ("weekly", 21, True),  # Two Sunday runs missed.
+    ("monthly", 35, True),
+])
+async def test_scheduled_evidence_window(db, test_user, job_session_factory, frequency, days, previous_delivery):
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    test_user.preferences = {"digest_frequency": frequency}
+    holding = Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=50)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        holding_id=holding.id, user_id=test_user.id, status="active", thesis_kind="company",
+        why_own_it="Renewals look steady.", confidence="medium", source="user",
+        created_at=start - timedelta(days=40),
+    )
+    db.add(thesis)
+    await db.flush()
+    db.add(_coverage_pass(thesis, now - timedelta(hours=1), "complete"))
+    # A preview, a failed delivery and a legacy pending row without a queued
+    # message must neither move the cutoff nor make the user ineligible.
+    for status in ("ready", "failed", "pending"):
+        db.add(Digest(user_id=test_user.id, status=status, period_start=start,
+                      period_end=now - timedelta(days=1), content={}))
+    if previous_delivery:
+        db.add(Digest(user_id=test_user.id, status="sent", period_start=start - timedelta(days=7),
+                      period_end=start, sent_at=start + timedelta(days=1), content={}))
+    for title, timestamp in (
+        ("Already covered", start), ("Immediately after", start + datetime.resolution),
+        ("At cutoff", now), ("Next digest", now + datetime.resolution),
+    ):
+        db.add(MonitoringEvent(
+            holding_id=holding.id, thesis_id=thesis.id, event_type="gemini_news",
+            severity="info", title=title, summary=title, verdict="supports", created_at=timestamp,
+        ))
+    await db.commit()
+
+    with patch("app.jobs.digest_builder.async_session", job_session_factory), patch(
+        "app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True,
+    ) as send:
+        assert (await run_digest_builder(now=now))["sent"] == 1
+        assert (await run_digest_builder(now=now))["skipped"] == 1
+    digest = (await db.scalars(select(Digest).where(Digest.period_end == now))).one()
+    assert digest.period_start.replace(tzinfo=timezone.utc) == start
+    assert digest.status == "sent" and digest.content["events_count"] == 2
+    preview = await build_and_persist_user_digest(
+        db, test_user, now=now, period_start=now - timedelta(days=7), period_end=now, send_email=False,
+    )
+    assert preview.status == "ready"
+    await db.flush()
+    assert set(await db.scalars(select(MonitoringEvent.title).where(
+        MonitoringEvent.included_in_digest_id == digest.id,
+    ))) == {"Immediately after", "At cutoff"}
+    send.assert_awaited_once()
+    if days > 7:
+        assert "this period" in digest.content["html"]
+        for text in (digest.content["headline"], send.await_args.kwargs["subject"], send.await_args.kwargs["html_content"]):
+            assert "week" not in text.lower()
+
+
+@pytest.mark.parametrize("current", ["event", "receipt"])
+async def test_digest_uses_only_evidence_for_rewritten_case(db, test_user, current):
+    now = datetime.now(timezone.utc)
+    changed = now - timedelta(hours=1)
+    holding = Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=50)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        holding_id=holding.id, user_id=test_user.id, status="active", thesis_kind="company",
+        why_own_it="Renewals look steady.", confidence="medium", source="user", case_changed_at=changed,
+    )
+    db.add(thesis)
+    await db.flush()
+    for label, at in (("Prior", changed - datetime.resolution), ("Current", changed)):
+        if label == "Prior" or current == "event":
+            db.add(MonitoringEvent(
+                holding_id=holding.id, thesis_id=thesis.id, event_type="gemini_news", severity="info",
+                title=f"{label} event", summary=f"{label} event", verdict="supports", created_at=at,
+            ))
+        if label == "Prior" or current == "receipt":
+            # Both finish after the edit, but only the latter checks the new case.
+            receipt = _coverage_pass(thesis, at + timedelta(minutes=1), "complete")
+            receipt.run_id = label
+            receipt.payload["reviewed_but_dropped"] = [{
+                "headline": f"{label} receipt", "reason": "Not material to the renewal rate.",
+                "source": "gemini_news" if label == "Prior" else "news",
+            }]
+            db.add(receipt)
+    await db.commit()
+    digest = await build_and_persist_user_digest(
+        db, test_user, now=now, period_start=now - timedelta(days=7), period_end=now, send_email=False,
+    )
+    assert digest.content["events_count"] == int(current == "event")
+    assert len(digest.content["reviewed_but_dropped"]) == int(current == "receipt")
+    assert "Prior" not in digest.content["html"]
+    assert f"Current {current}" in digest.content["html"]
+
+
+async def test_rolled_back_digest_cannot_send(db, test_user):
+    now = datetime.now(timezone.utc)
+    db.add(Holding(user_id=test_user.id, ticker="NOW", name="ServiceNow", quantity=1, average_cost_basis=50))
+    await db.commit()
+    with patch("app.services.email.send_digest_email", new_callable=AsyncMock) as send:
+        digest = await build_and_persist_user_digest(
+            db, test_user, now=now, period_start=now - timedelta(days=7), period_end=now,
+        )
+        assert await db.scalar(select(EmailOutbox.digest_id)) == digest.id
+        await db.rollback()
+        send.assert_not_awaited()
+    assert await db.scalar(select(Digest.id)) is None
+    assert await db.scalar(select(EmailOutbox.id)) is None
 
 
 @pytest.mark.parametrize(("status", "receipt", "support"), [
@@ -284,7 +402,7 @@ async def test_digest_builder_records_missing_and_stale_theses(db, job_session_f
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as send_mock:
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True) as send_mock:
             await run_digest_builder()
 
     digest = (await db.execute(select(Digest))).scalar_one()
@@ -361,7 +479,10 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
         headers=auth_headers,
     )
     thesis_id = create_response.json()["id"]
-    first_pulse.assert_awaited_once_with(test_user.id, db_holding.id)
+    first_pulse.assert_awaited_once_with(
+        test_user.id, db_holding.id, session_factory=ANY, thesis_id=ANY, revision=None,
+    )
+    assert str(first_pulse.await_args.kwargs["thesis_id"]) == thesis_id
 
     from app.jobs.monitoring_run import run_monitoring
 
@@ -402,7 +523,7 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
             await run_monitoring()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as send_mock:
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True) as send_mock:
             await run_digest_builder()
 
     digest = (await db.execute(select(Digest).where(Digest.user_id == test_user.id))).scalar_one()
@@ -431,7 +552,7 @@ async def test_digest_happy_path_after_monitoring_event(client, auth_headers, db
     assert thesis.status_code == 200
 
 
-async def test_digest_builder_rolls_back_failed_user_and_continues(db, job_session_factory):
+async def test_digest_builder_keeps_failed_delivery_for_retry_and_continues(db, job_session_factory):
     first_user = User(email="broken@example.com", password_hash=hash_password("testpass123"))
     second_user = User(email="healthy@example.com", password_hash=hash_password("testpass123"))
     db.add_all([first_user, second_user])
@@ -466,19 +587,29 @@ async def test_digest_builder_rolls_back_failed_user_and_continues(db, job_sessi
     ])
     await db.commit()
 
-    async def flaky_send(*, to_email: str, subject: str, html_content: str) -> bool:
+    async def flaky_send(*, to_email: str, subject: str, html_content: str, idempotency_key: str) -> bool:
         if to_email == "broken@example.com":
             raise RuntimeError("SMTP outage")
         return True
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new=flaky_send):
-            await run_digest_builder()
+        with patch("app.services.email.send_digest_email", new=flaky_send):
+            result = await run_digest_builder()
+            assert result == {"status": "partial", "sent": 1, "failed": 1, "skipped": 0}
+            assert (await run_digest_builder())["skipped"] == 2
 
-    digests = (await db.execute(select(Digest).order_by(Digest.user_id))).scalars().all()
-    assert len(digests) == 1
-    assert digests[0].user_id == second_user.id
-    assert digests[0].status == "sent"
+    digests = {digest.user_id: digest for digest in await db.scalars(select(Digest))}
+    assert len(digests) == 2
+    pending = digests[first_user.id]
+    assert pending.status == "pending" and pending.sent_at is None
+    assert digests[second_user.id].status == "sent"
+    row = (await db.scalars(select(EmailOutbox).where(EmailOutbox.digest_id == pending.id))).one()
+    assert row.key == f"digest:{pending.id}" and row.attempts == 1
+    with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True) as retry:
+        assert await deliver_email(job_session_factory, row.id, now=row.available_at)
+        assert retry.await_args.kwargs["idempotency_key"] == row.key
+    await db.refresh(pending)
+    assert pending.status == "sent" and pending.sent_at is not None
 
 
 async def test_digest_builder_uses_hearsay_profile_copy(db, job_session_factory):
@@ -523,7 +654,7 @@ async def test_digest_builder_uses_hearsay_profile_copy(db, job_session_factory)
     await db.commit()
 
     with patch("app.jobs.digest_builder.async_session", job_session_factory):
-        with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True):
+        with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True):
             await run_digest_builder()
 
     digest = (await db.execute(select(Digest).where(Digest.user_id == user.id))).scalar_one()
@@ -533,7 +664,7 @@ async def test_digest_builder_uses_hearsay_profile_copy(db, job_session_factory)
     assert "Would the same story still convince you today" in (digest.content["quiet_nudge"] or "")
 
 
-async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_user):
+async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_user, job_session_factory):
     """The email must agree with the app: a thesis_breaking event crosses the
     claim check-in threshold and reads 'needs review'; see the happy-path test
     for the below-threshold 'evidence came in' case."""
@@ -585,7 +716,7 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     await db.commit()
 
     test_user.preferences = {"following_digest": True}
-    with patch("app.jobs.digest_builder.send_digest_email", new_callable=AsyncMock, return_value=True) as send:
+    with patch("app.services.email.send_digest_email", new_callable=AsyncMock, return_value=True) as send:
         digest = await build_and_persist_user_digest(
             db,
             test_user,
@@ -595,7 +726,11 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
             send_email=True,
             update_streak=False,
         )
-    await db.commit()
+        send.assert_not_awaited()
+        assert digest.status == "pending" and digest.sent_at is None
+        await db.commit()
+        outbox_id = await db.scalar(select(EmailOutbox.id).where(EmailOutbox.digest_id == digest.id))
+        assert await deliver_email(job_session_factory, outbox_id)
 
     email = send.await_args.kwargs["html_content"]
     assert f"/digests/{digest.id}" in email

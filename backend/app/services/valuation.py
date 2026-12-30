@@ -107,6 +107,13 @@ async def refresh_holding_price(holding, *, now: datetime | None = None) -> bool
     return await apply_market_price(holding, native_price=quote.price, native_currency=quote.currency, now=now)
 
 
+def copy_valuation(target, source) -> None:
+    """Publish a complete staged valuation, without changing a saved position's identity."""
+    for field in ("quantity", "average_cost_native", "average_cost_basis", "currency",
+                  "current_price", "price_unit_verified", "current_value", "last_updated_at"):
+        setattr(target, field, getattr(source, field))
+
+
 async def apply_broker_position(
     holding,
     *,

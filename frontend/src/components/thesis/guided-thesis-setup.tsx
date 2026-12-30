@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Check, Sparkles } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/errors";
+import { draftAssistance } from "@/lib/ai-assisted-thesis";
 import type {
   ConfirmDecompositionRequest,
   Thesis,
@@ -185,10 +186,7 @@ export function GuidedThesisSetup({
   });
   const [confidence, setConfidence] = useState<"high" | "medium" | "low">(thesis?.confidence ?? "medium");
   const [suggestion, setSuggestion] = useState<ThesisAssistResponse | null>(null);
-  const [aiSummary, setAiSummary] = useState<string | null>(thesis?.ai_summary ?? null);
-  const [interpretation, setInterpretation] = useState<Record<string, unknown> | null>(thesis?.interpretation ?? null);
-  const [source, setSource] = useState<"user" | "ai_assisted">(thesis?.source ?? "user");
-  const [savedThesisId, setSavedThesisId] = useState<string | null>(thesis?.id ?? null);
+  const [savedThesisId, setSavedThesisId] = useState<string | null>(null);
   const [envelope, setEnvelope] = useState<ThesisDecompositionEnvelope | null>(null);
   const [selectedSignalIds, setSelectedSignalIds] = useState<Set<string>>(new Set());
   const [assisting, setAssisting] = useState(false);
@@ -237,19 +235,12 @@ export function GuidedThesisSetup({
         what_would_change_my_mind: nextDraft.what_would_change_my_mind,
         confidence,
         review_cadence_days: thesis?.review_cadence_days ?? 14,
-        ai_summary: assisted?.ai_summary ?? aiSummary,
-        interpretation: assisted?.interpretation ?? interpretation,
-        source: assisted ? "ai_assisted" : source,
+        ...draftAssistance(nextDraft, thesis, assisted),
         status: "active",
       });
       if (!saved) return;
       setDraft(nextDraft);
       setSavedThesisId(saved.id);
-      if (assisted) {
-        setAiSummary(assisted.ai_summary);
-        setInterpretation(assisted.interpretation);
-        setSource("ai_assisted");
-      }
       setStep(2);
     } catch (saveError) {
       setError(getErrorMessage(saveError, `Could not save the ${reasonWord}.`));

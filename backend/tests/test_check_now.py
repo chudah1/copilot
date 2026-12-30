@@ -5,12 +5,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import select
 
+from app.models.background_work import BackgroundWork
 from app.models.coverage_pass import CoveragePass
+from app.models.email_outbox import EmailOutbox
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.monitoring_gap import MonitoringGap
 from app.models.thesis import Thesis
-from app.services.check_now import run_check_now
+from app.services.check_now import CheckNowResult, run_check_now, run_check_now_background
 from app.services.market_data import CompanyData, MAX_CURRENT_TRANSCRIPT_AGE_DAYS
 
 
@@ -48,7 +50,7 @@ def _make_company_data(ticker="AAPL", current_price=120.0):
     )
 
 
-async def test_check_now_creates_monitoring_events(client, auth_headers, db, test_user, job_session_factory):
+async def test_check_now_creates_monitoring_events(client, auth_headers, db, test_user):
     holding = Holding(
         user_id=test_user.id,
         ticker="AAPL",
@@ -94,23 +96,13 @@ async def test_check_now_creates_monitoring_events(client, auth_headers, db, tes
         "app.services.monitoring_pipeline.classify_event",
         new_callable=AsyncMock,
         return_value=classification,
-    ), patch(
-        # The background task opens its own session — in production that
-        # session points at the real DB; in tests we redirect it to the
-        # same TestSession factory the request handler uses so the BG task
-        # can see the fixture-created holding + thesis rows.
-        "app.services.check_now.async_session",
-        job_session_factory,
     ):
         response = await client.post(
             f"/api/monitoring/holdings/{holding.id}/check-now",
             headers=auth_headers,
         )
 
-    # Fresh check-now no longer runs synchronously — the pipeline is fired
-    # as a BackgroundTask so a slow fresh run doesn't trip Cloudflare's edge
-    # timeout. FastAPI TestClient still executes background tasks after the
-    # response is emitted, so the DB state has landed by the time we assert.
+    # The HTTP test client waits for the inline worker wake-up after responding.
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "running"
@@ -124,7 +116,7 @@ async def test_check_now_creates_monitoring_events(client, auth_headers, db, tes
     assert holding.last_monitored_at is not None
 
 
-async def test_check_now_rate_limited_when_recent_event_exists(client, auth_headers, db, test_user):
+async def test_daily_event_cannot_use_manual_cooldown(client, auth_headers, db, test_user):
     holding = Holding(
         user_id=test_user.id,
         ticker="AAPL",
@@ -162,16 +154,11 @@ async def test_check_now_rate_limited_when_recent_event_exists(client, auth_head
     db.add(recent_event)
     await db.commit()
 
-    response = await client.post(
-        f"/api/monitoring/holdings/{holding.id}/check-now",
-        headers=auth_headers,
-    )
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "rate_limited"
-    assert data["events_created"] == 0
-    assert data["next_available_at"] is not None
+    with patch("app.services.check_now.run_check_now_background", new_callable=AsyncMock) as run:
+        response = await client.post(f"/api/monitoring/holdings/{holding.id}/check-now", headers=auth_headers)
+        assert response.status_code == 200
+        assert response.json()["status"] == "running"
+        run.assert_awaited_once()
 
 
 async def test_check_now_returns_400_when_no_thesis(client, auth_headers, db, test_user):
@@ -361,8 +348,16 @@ async def test_run_check_now_respects_alert_dispatch_mode(
 
     assert result.status == "completed"
     assert send_email.await_count == expected_calls
+    outbox = (await db.scalars(select(EmailOutbox))).all()
+    assert len(outbox) == expected_calls
     if expected_calls:
         assert send_email.await_args.args[0] == test_user.email
+        assert send_email.await_args.kwargs["idempotency_key"] == f"monitoring:{result.created_event_ids[0]}"
+        assert outbox[0].event_id == result.created_event_ids[0]
+        assert outbox[0].status == "sent"
+        assert result.email_sent is True
+    else:
+        assert result.email_sent is None
 
 
 async def test_run_check_now_uses_broader_current_transcript_window(db, test_user):
@@ -741,47 +736,66 @@ async def test_check_now_records_gemini_failure_as_monitoring_gap(db, test_user)
     assert gap.run_id.startswith("check_now:")
 
 
-# ── In-flight guard ──────────────────────────────────────────────────────────
+@pytest.fixture
+async def manual_case(db, test_user):
+    holding = Holding(user_id=test_user.id, ticker="TEST", name="Test", quantity=1, average_cost_basis=10)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(user_id=test_user.id, holding_id=holding.id, status="active", why_own_it="Repeat orders.")
+    db.add(thesis)
+    await db.commit()
+    return holding, thesis
 
 
-def test_check_now_slot_claim_release():
-    import uuid as _uuid
-    from datetime import datetime, timedelta, timezone
+async def test_manual_repeated_posts_share_durable_job_and_poll_time(client, auth_headers, db, manual_case):
+    holding, thesis = manual_case
+    url = f"/api/monitoring/holdings/{holding.id}/check-now"
+    with patch("app.services.background_work.settings.run_work_inline", False):
+        first = await client.post(url, headers=auth_headers)
+        second = await client.post(url, headers=auth_headers)
 
-    from app.services.check_now import (
-        claim_check_now_slot,
-        release_check_now_slot,
-        _INFLIGHT_CHECK_NOW,
-    )
-
-    holding_id = _uuid.uuid4()
-    now = datetime.now(timezone.utc)
-    try:
-        assert claim_check_now_slot(holding_id, now=now) is True
-        # Second claim while in flight is refused
-        assert claim_check_now_slot(holding_id, now=now + timedelta(seconds=30)) is False
-        release_check_now_slot(holding_id)
-        assert claim_check_now_slot(holding_id, now=now + timedelta(seconds=60)) is True
-    finally:
-        release_check_now_slot(holding_id)
+    assert first.json() == second.json()
+    assert first.json()["status"] == "running"
+    job = (await db.scalars(select(BackgroundWork))).one()
+    assert job.kind == "manual" and job.status == "pending"
+    assert job.thesis_id == thesis.id and job.holding_id == holding.id
+    assert job.created_at == datetime.fromisoformat(first.json()["started_at"])
 
 
-def test_check_now_slot_expires_after_ttl():
-    """A crashed task must not wedge the holding forever."""
-    import uuid as _uuid
-    from datetime import datetime, timedelta, timezone
+@pytest.mark.parametrize("status", ["running", "no_data"])
+async def test_manual_unfinished_pass_is_retried(client, auth_headers, db, manual_case, status):
+    holding, _ = manual_case
+    with patch("app.services.check_now.run_check_now", return_value=CheckNowResult(status=status)):
+        response = await client.post(f"/api/monitoring/holdings/{holding.id}/check-now", headers=auth_headers)
+    assert response.json()["status"] == "running"
+    job = (await db.scalars(select(BackgroundWork))).one()
+    assert job.status == "pending" and job.available_at > job.created_at
+    assert job.attempts == (0 if status == "running" else 1)
 
-    from app.services.check_now import (
-        INFLIGHT_CHECK_NOW_TTL,
-        claim_check_now_slot,
-        release_check_now_slot,
-    )
 
-    holding_id = _uuid.uuid4()
-    now = datetime.now(timezone.utc)
-    try:
-        assert claim_check_now_slot(holding_id, now=now) is True
-        stale = now + INFLIGHT_CHECK_NOW_TTL + timedelta(seconds=1)
-        assert claim_check_now_slot(holding_id, now=stale) is True
-    finally:
-        release_check_now_slot(holding_id)
+async def test_manual_retry_skips_committed_pass_even_after_cooldown(db, manual_case, job_session_factory):
+    holding, thesis = manual_case
+    requested_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db.add(CoveragePass(
+        thesis_id=thesis.id, holding_id=holding.id, run_id="check_now:before_crash", triggered_by="check_now",
+        started_at=requested_at, finished_at=requested_at + timedelta(minutes=1), payload={"status": "partial"},
+    ))
+    await db.commit()
+
+    with patch("app.services.check_now.run_check_now") as check:
+        await run_check_now_background(
+            thesis.user_id, holding.id, thesis.id, session_factory=job_session_factory, requested_at=requested_at,
+        )
+    check.assert_not_awaited()
+
+
+async def test_manual_worker_skips_stale_or_unowned_case(db, manual_case, job_session_factory):
+    holding, thesis = manual_case
+    thesis.case_changed_at = datetime.now(timezone.utc)
+    await db.commit()
+    with patch("app.services.check_now.run_check_now") as check:
+        await run_check_now_background(thesis.user_id, holding.id, thesis.id, session_factory=job_session_factory)
+        await run_check_now_background(
+            uuid.uuid4(), holding.id, thesis.id, session_factory=job_session_factory, revision=thesis.case_changed_at,
+        )
+    check.assert_not_awaited()

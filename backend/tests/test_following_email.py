@@ -7,10 +7,12 @@ from sqlalchemy import select
 from app.config import Settings
 from app.jobs import digest_builder as builder
 from app.models.digest import Digest
+from app.models.email_outbox import EmailOutbox
 from app.models.holding import Holding
 from app.models.research_follow import ResearchFollow
 from app.services import email as mailer, following_email as email, research_follows as follows
 from app.services.digest_schedule import next_run
+from app.services.email_outbox import deliver_email
 from app.services.digest_story import pick_digest_story, story_candidates
 
 
@@ -108,7 +110,7 @@ async def test_opt_in_skips_backlog_and_respects_master(db, test_user, delivery,
 def digest_send(monkeypatch, job_session_factory):
     send = AsyncMock(return_value=True)
     monkeypatch.setattr(builder, "async_session", job_session_factory)
-    monkeypatch.setattr(builder, "send_digest_email", send)
+    monkeypatch.setattr(mailer, "send_digest_email", send)
     return send
 
 
@@ -123,17 +125,35 @@ async def test_digest_requires_provider_acceptance_before_advancing_schedule(db,
     db.add(follow(test_user))
     await db.commit()
 
+    assert (await builder.run_digest_builder())["status"] == "error"
+    pending = (await db.scalars(select(Digest))).one()
+    assert pending.status == "pending" and pending.sent_at is None
+    assert (await builder.run_digest_builder())["skipped"] == 1
+    row = (await db.scalars(select(EmailOutbox))).one()
+    assert await deliver_email(job_session_factory, row.id, now=row.available_at)
     await builder.run_digest_builder()
-    failed = (await db.scalars(select(Digest))).one()
-    assert failed.status == "failed" and failed.sent_at is None
-    await builder.run_digest_builder()
-    await builder.run_digest_builder()
-    sent = (await db.scalars(select(Digest).where(Digest.status == "sent"))).one()
-    assert sent.sent_at is not None and send.call_count == 2
+    await db.refresh(pending)
+    assert pending.status == "sent" and pending.sent_at is not None and send.call_count == 2
     message = send.call_args.args[0]
     assert message["to"] == [test_user.email]
     assert 'href="https://app.example.test/research?company=TEST"' in message["html"]
     assert 'href="https://app.example.test/settings"' in message["html"]
+
+
+async def test_disabled_following_cancels_pending_digest(db, test_user, digest_send, job_session_factory):
+    test_user.preferences = {"following_digest": True}
+    db.add(follow(test_user))
+    await db.commit()
+    digest_send.return_value = False
+    await builder.run_digest_builder()
+    row = (await db.scalars(select(EmailOutbox))).one()
+    test_user.preferences = {"following_digest": False}
+    await db.commit()
+    assert not await deliver_email(job_session_factory, row.id, now=row.available_at)
+    digest_send.assert_awaited_once()
+    await db.refresh(row)
+    assert row.status == "cancelled"
+    assert (await db.scalars(select(Digest))).one().status == "ready"
 
 
 async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client, auth_headers):

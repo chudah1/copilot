@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getErrorMessage } from "@/lib/errors";
+import { draftAssistance } from "@/lib/ai-assisted-thesis";
 import { describeWatchHint } from "@/lib/watch-hints";
 import type { Thesis, ThesisAssistResponse } from "@/types";
 
@@ -53,13 +54,16 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
     isAiDraft ? "" : asText(thesis?.what_would_change_my_mind) || asText(initialDraft?.what_would_change_my_mind),
   );
   const [confidence, setConfidence] = useState<"high" | "medium" | "low">(thesis?.confidence ?? "medium");
-  const [aiSummary, setAiSummary] = useState(asText(thesis?.ai_summary));
-  const [interpretation, setInterpretation] = useState<Record<string, unknown> | null>(thesis?.interpretation ?? null);
+  const [assisted, setAssisted] = useState<ThesisAssistResponse | null>(null);
   const [assisting, setAssisting] = useState(false);
   const [assistError, setAssistError] = useState("");
   const [changeMindError, setChangeMindError] = useState("");
 
-  const interpretationData = interpretation ?? {};
+  const assistance = draftAssistance({
+    why_own_it: whyOwnIt, must_remain_true: mustRemainTrue, what_would_change_my_mind: changeMind,
+  }, thesis, assisted);
+  const aiSummary = assistance.ai_summary;
+  const interpretationData = assistance.interpretation ?? {};
   const watchHints = Array.isArray(interpretationData.watch_hints)
     ? interpretationData.watch_hints.filter((hint): hint is Record<string, unknown> => typeof hint === "object" && hint !== null)
     : [];
@@ -222,8 +226,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
       const newChangeMind = asText(result.what_would_change_my_mind) || changeMind;
       setChangeMind(newChangeMind);
       if (newChangeMind.trim()) setChangeMindError("");
-      setAiSummary(asText(result.ai_summary));
-      setInterpretation(result.interpretation);
+      setAssisted(result);
     } catch (error: unknown) {
       setAssistError(getErrorMessage(error, "Failed to assist thesis draft"));
     } finally {
@@ -410,9 +413,7 @@ export function ThesisEditor({ thesis, investorProfile, mode = "write", initialD
                   what_would_change_my_mind: changeMind,
                   confidence,
                   review_cadence_days: thesis?.review_cadence_days ?? 7,
-                  ai_summary: aiSummary || null,
-                  interpretation,
-                  source: aiSummary ? "ai_assisted" : "user",
+                  ...assistance,
                   status: "active",
                 });
               }}

@@ -4,22 +4,23 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 
-from sqlalchemy import select, func
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
-# Module-level import so tests can patch it to point at the test session
-# factory. Used by the BackgroundTask wrappers (run_first_pulse,
-# run_check_now_background) which open their own sessions independent of
-# the request handler.
 from app.database import async_session
 from app.models.holding import Holding
+from app.models.coverage_pass import CoveragePass
+from app.services.work_lease import acquire_lease, owns_lease, release_lease
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
-from app.services.monitoring_guard import MONITORABLE_THESIS_STATUSES, ThesisSnapshot
+from app.services.alerts import enqueue_monitoring_alert
+from app.services.monitoring_guard import MONITORABLE_THESIS_STATUSES, ThesisSnapshot, on_current_case
+from app.services.pulse import latest_live_passes
 from app.services.market_data import CompanyData
 from app.services.valuation import apply_market_price, compute_pnl, previous_market_price, to_account_value
 from app.services.monitoring import check_metric_watch_hints
@@ -53,6 +54,7 @@ from app.services.coverage import (
     STAGE_CANDIDATES_GENERATED,
     STAGE_EVENTS_PERSISTED,
     CoveragePassBuilder,
+    coverage_status,
     persist_failed_pass,
 )
 from app.services.signal_matching import (
@@ -67,6 +69,7 @@ from app.services.signal_matching import (
 logger = logging.getLogger(__name__)
 
 RATE_LIMIT_HOURS = 4
+INFLIGHT_CHECK_NOW_TTL = timedelta(minutes=10)
 _SQLITE_LOCK_RETRY_ATTEMPTS = 3
 _SQLITE_LOCK_RETRY_DELAY_SECONDS = 0.15
 
@@ -91,11 +94,12 @@ class MarketSnapshot:
 
 @dataclass
 class CheckNowResult:
-    status: str  # completed | rate_limited | no_data
+    status: str  # completed | rate_limited | no_data | already_checked | running
     events_created: int = 0
     next_available_at: datetime | None = None
     created_event_ids: list[uuid.UUID] = field(default_factory=list)
     snapshot: MarketSnapshot | None = None
+    email_sent: bool | None = None  # None means no email was due.
 
 
 @dataclass(frozen=True)
@@ -207,13 +211,47 @@ async def _persist_historical_audit_state(
             await asyncio.sleep(_SQLITE_LOCK_RETRY_DELAY_SECONDS * (attempt + 1))
 
 
+def _latest_successful_manual_check(thesis: Thesis | ThesisSnapshot):
+    query = select(func.max(CoveragePass.finished_at)).where(
+        CoveragePass.thesis_id == thesis.id,
+        CoveragePass.triggered_by == "check_now",
+        CoveragePass.payload["status"].as_string().in_(("complete", "partial")),
+        CoveragePass.payload["error"].as_string().is_(None),
+    )
+    if thesis.case_changed_at is not None:
+        query = query.where(CoveragePass.started_at >= thesis.case_changed_at)
+    return query
+
+
+async def next_check_available_at(
+    db: AsyncSession, thesis: Thesis | ThesisSnapshot, *, now: datetime,
+) -> datetime | None:
+    """Only a completed manual check consumes the user's manual allowance."""
+    query = _latest_successful_manual_check(thesis).where(
+        CoveragePass.finished_at > now - timedelta(hours=RATE_LIMIT_HOURS),
+    )
+    last = await db.scalar(query)
+    if last is None:
+        return None
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return last + timedelta(hours=RATE_LIMIT_HOURS)
+
+
 async def run_check_now(
     holding: Holding,
     thesis: Thesis,
     db: AsyncSession,
     *,
     send_alerts: bool = True,
+    trigger: Literal["check_now", "first_pulse", "post_earnings"] = "check_now",
+    report_day: date | None = None,
 ) -> CheckNowResult:
+    if (trigger == "post_earnings") != (report_day is not None):
+        raise ValueError("Post-earnings checks require a report date")
+    if (not thesis.is_current or thesis.user_id != holding.user_id or thesis.holding_id != holding.id
+            or (trigger == "post_earnings" and thesis.status == "draft")):
+        return CheckNowResult(status="no_data")
     holding_snapshot = HoldingSnapshot(
         id=holding.id,
         user_id=holding.user_id,
@@ -235,36 +273,48 @@ async def run_check_now(
         logger.debug("Initial rollback before check-now had nothing to do", exc_info=True)
 
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=RATE_LIMIT_HOURS)
-    async with session_factory() as prep_db:
-        # Rate-limit check: any recent events (excluding monitoring_inactive)?
-        recent_count = (
-            await prep_db.execute(
-                select(func.count())
-                .select_from(MonitoringEvent)
-                .where(
-                    MonitoringEvent.holding_id == holding_snapshot.id,
-                    MonitoringEvent.created_at >= cutoff,
-                    MonitoringEvent.event_type != "monitoring_inactive",
-                )
-            )
-        ).scalar_one()
+    prefix = f"{trigger}:{report_day.isoformat()}" if report_day else trigger
+    revision = thesis_snapshot.case_changed_at
+    # First pulses and manual checks share a lease across processes. A manual
+    # request still needs its own receipt if a first pulse won the race.
+    lease_scope = "check_now" if trigger == "first_pulse" else prefix
+    key = f"check:{thesis_snapshot.id}:{revision.isoformat() if revision else 'initial'}:{lease_scope}"
+    async with session_factory() as lock_db:
+        token = await acquire_lease(lock_db, key, now=now, ttl=INFLIGHT_CHECK_NOW_TTL)
+        await lock_db.commit()
+    if not token:
+        return CheckNowResult(status="running")
+    try:
+        return await _run_claimed_check(holding_snapshot, thesis_snapshot, session_factory, now,
+                                        key, token, trigger, prefix, send_alerts)
+    finally:
+        async with session_factory() as lock_db:
+            await release_lease(lock_db, key, token)
+            await lock_db.commit()
 
-        if recent_count > 0:
-            earliest = (
-                await prep_db.execute(
-                    select(MonitoringEvent.created_at)
-                    .where(
-                        MonitoringEvent.holding_id == holding_snapshot.id,
-                        MonitoringEvent.created_at >= cutoff,
-                        MonitoringEvent.event_type != "monitoring_inactive",
-                    )
-                    .order_by(MonitoringEvent.created_at.asc())
-                    .limit(1)
-                )
-            ).scalar_one()
-            next_available = earliest + timedelta(hours=RATE_LIMIT_HOURS)
-            return CheckNowResult(status="rate_limited", next_available_at=next_available)
+
+async def _run_claimed_check(
+    holding_snapshot: HoldingSnapshot, thesis_snapshot: ThesisSnapshot, session_factory, now: datetime,
+    key: str, token: str, trigger: str, prefix: str, send_alerts: bool,
+) -> CheckNowResult:
+    async with session_factory() as prep_db:
+        if trigger == "check_now":
+            next_available = await next_check_available_at(prep_db, thesis_snapshot, now=now)
+            if next_available is not None:
+                return CheckNowResult(status="rate_limited", next_available_at=next_available)
+        else:
+            done = select(CoveragePass.id).where(
+                CoveragePass.thesis_id == thesis_snapshot.id,
+                CoveragePass.triggered_by == trigger,
+                CoveragePass.run_id.startswith(prefix + ":"),
+                CoveragePass.finished_at.is_not(None),
+                CoveragePass.payload["status"].as_string().in_(("complete", "partial")),
+                CoveragePass.payload["error"].as_string().is_(None),
+            )
+            if thesis_snapshot.case_changed_at:
+                done = done.where(CoveragePass.started_at >= thesis_snapshot.case_changed_at)
+            if await prep_db.scalar(done.limit(1)):
+                return CheckNowResult(status="already_checked")
 
         decomposition = await load_active_decomposition(prep_db, thesis_snapshot.id)
         claims = decomposition.claims if decomposition else None
@@ -275,12 +325,12 @@ async def run_check_now(
         }
         investor_profile = await load_investor_profile(prep_db, thesis_snapshot.user_id)
 
-    check_run_id = f"check_now:{uuid.uuid4()}"
+    check_run_id = f"{prefix}:{uuid.uuid4()}"
     coverage = CoveragePassBuilder(
         thesis_id=thesis_snapshot.id,
         holding_id=holding_snapshot.id,
         run_id=check_run_id,
-        triggered_by="check_now",
+        triggered_by=trigger,
     )
 
     coverage_committed = False
@@ -312,6 +362,7 @@ async def run_check_now(
         # confidence score the UI can show.
         candidates = await adjudicate_signal_matches(candidates, claims)
         coverage.record_stage(STAGE_AFTER_LLM_ADJUDICATION, len(candidates))
+        case_started_at = thesis_snapshot.case_changed_at or thesis_snapshot.created_at
 
         # Thesis-aware relevance filter for news-style candidates. When Gemini
         # is up this trims polished noise (13F filings, fund-flow updates); when
@@ -333,7 +384,7 @@ async def run_check_now(
             coverage.record_reviewed_but_dropped(
                 apply_drop_thesis_floor(
                     reviewed_but_dropped,
-                    thesis_snapshot.created_at,
+                    case_started_at,
                     min_lookback_days=14,
                     now=now,
                 )
@@ -345,15 +396,11 @@ async def run_check_now(
             candidates = await enrich_candidates_with_embedding_matches(candidates, claims)
             candidates = await adjudicate_signal_matches(candidates, claims)
 
-        # Drop candidates predating this thesis — same guard as the daily batch
-        # run. On check-now we also allow the last 14 days: run_first_pulse fires
-        # immediately after onboarding, and a strict floor at thesis.created_at
-        # drops every recent filing/news as "before your time", leaving the first
-        # experience empty. The daily batch stays strict so we don't resurface
-        # already-processed history to established users.
+        # Like a new case, a rewrite can still assess the last 14 days of
+        # filings and news on demand. The daily batch keeps the strict floor.
         candidates = apply_thesis_floor(
             candidates,
-            thesis_snapshot.created_at,
+            case_started_at,
             min_lookback_days=14,
             now=now,
         )
@@ -395,6 +442,7 @@ async def run_check_now(
                 signals_by_id,
                 filter_db,
                 now=now,
+                thesis=thesis_snapshot,
             )
         coverage.record_stage(STAGE_AFTER_NOISE_FILTER, len(candidates))
 
@@ -420,7 +468,10 @@ async def run_check_now(
         classified = [(c, s, a) for c, s, a in classified if id(c) in surviving_set]
 
         async with session_factory() as write_db:
-            current = await thesis_snapshot.lock_current(write_db, holding_snapshot.id)
+            if not await owns_lease(write_db, key, token, now=datetime.now(timezone.utc)):
+                return CheckNowResult(status="no_data")
+            statuses = ("active", "needs_review") if trigger == "post_earnings" else MONITORABLE_THESIS_STATUSES
+            current = await thesis_snapshot.lock_current(write_db, holding_snapshot.id, statuses=statuses)
             if current is None:
                 logger.info("Discarding superseded manual check for thesis %s", thesis_snapshot.id)
                 return CheckNowResult(status="no_data")
@@ -453,39 +504,31 @@ async def run_check_now(
             )
             coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
             coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
-            try:
-                await coverage.persist(write_db)
-            except Exception:
-                logger.exception(
-                    "coverage.persist failed inline for holding %s (events still committing)",
-                    holding_snapshot.ticker,
-                )
+            # The receipt and any events must become visible together.
+            await coverage.persist(write_db)
 
-            from app.services.alerts import prepare_monitoring_alert
-
-            pending_alert = None
+            outbox_id = None
             if send_alerts:
-                pending_alert = prepare_monitoring_alert(
-                    email=live_thesis.user.email if live_thesis.user else None,
-                    preferences=live_thesis.user.preferences if live_thesis.user else None,
-                    ticker=holding_snapshot.ticker,
-                    status_before=status_before,
-                    persisted_events=persisted_events,
+                outbox_id = await enqueue_monitoring_alert(
+                    write_db, thesis=live_thesis, holding=live_holding, status_before=status_before,
+                    persisted_events=persisted_events, post_earnings=trigger == "post_earnings",
                 )
 
             await write_db.commit()
         coverage_committed = True
 
-        if pending_alert:
-            from app.services.alerts import send_monitoring_alert
+        email_sent = None
+        if outbox_id is not None:
+            from app.services.email_outbox import deliver_email
 
-            await send_monitoring_alert(pending_alert)
+            email_sent = await deliver_email(session_factory, outbox_id)
 
         return CheckNowResult(
             status="completed",
             events_created=len(created_event_ids),
             created_event_ids=created_event_ids,
             snapshot=snapshot,
+            email_sent=email_sent,
         )
     except Exception as exc:
         logger.exception("check-now pipeline failed for %s", holding_snapshot.ticker)
@@ -510,41 +553,69 @@ async def _holdings_needing_first_pulse(
     event_exists = (
         select(MonitoringEvent.id)
         .where(
-            MonitoringEvent.holding_id == Holding.id,
+            MonitoringEvent.thesis_id == Thesis.id,
             MonitoringEvent.event_type != "monitoring_inactive",
+            on_current_case(MonitoringEvent.created_at),
         )
-        .correlate(Holding)
-        .limit(1)
+        .correlate(Thesis)
+        .exists()
     )
     query = (
-        select(Holding)
-        .where(Holding.user_id == user_id)
-        .where(~event_exists.exists())
+        select(Holding, Thesis)
+        .join(Thesis, Thesis.holding_id == Holding.id)
+        .where(
+            Holding.user_id == user_id,
+            Thesis.user_id == user_id,
+            Thesis.status.in_(MONITORABLE_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
+            ~event_exists,
+        )
         .order_by(func.coalesce(Holding.current_value, 0).desc())
-        .limit(limit)
     )
     if holding_id is not None:
         query = query.where(Holding.id == holding_id)
 
-    holdings = (await db.execute(query)).scalars().all()
+    # A quiet check still counts. Apply the cap after excluding checked cases
+    # so a large, already monitored position cannot starve an unchecked one.
+    pairs = (await db.execute(query)).all()
+    passes = await latest_live_passes(db, [thesis.id for _, thesis in pairs])
+    return [
+        (holding, thesis) for holding, thesis in pairs
+        if not any(
+            coverage_status(row.payload) in ("complete", "partial")
+            for row in passes.get(thesis.id, {}).values()
+        )
+    ][:limit]
 
-    pairs: list[tuple[Holding, Thesis]] = []
-    for holding in holdings:
-        thesis = (
-            await db.execute(
-                select(Thesis)
-                .where(
-                    Thesis.holding_id == holding.id,
-                    Thesis.user_id == user_id,
-                    Thesis.status.in_(MONITORABLE_THESIS_STATUSES),
-                )
-                .order_by(Thesis.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if thesis is not None:
-            pairs.append((holding, thesis))
-    return pairs
+
+async def _queued_case(
+    db: AsyncSession, user_id: uuid.UUID, holding_id: uuid.UUID,
+    thesis_id: uuid.UUID, revision: datetime | None,
+) -> tuple[Holding, Thesis] | None:
+    """Never redirect queued work to a rewritten, replaced or transferred case."""
+    query = (
+        select(Holding, Thesis)
+        .join(Thesis, Thesis.holding_id == Holding.id)
+        .where(
+            Holding.id == holding_id, Holding.user_id == user_id,
+            Thesis.id == thesis_id, Thesis.user_id == user_id,
+            Thesis.status.in_(MONITORABLE_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None), Thesis.case_changed_at == revision,
+        )
+        .execution_options(populate_existing=True)
+    )
+    return (await db.execute(query)).tuples().one_or_none()
+
+
+def _require_finished_check(result: CheckNowResult) -> None:
+    # Busy leases and a total provider outage are not acknowledgements. A
+    # replay after a successful commit may be rate-limited or already checked.
+    if result.status == "running":
+        from app.services.background_work import WorkBusy
+
+        raise WorkBusy("Monitoring pass is already running")
+    if result.status not in ("completed", "already_checked", "rate_limited"):
+        raise RuntimeError(f"Monitoring pass did not finish: {result.status}")
 
 
 async def _run_first_pulse_with_session(
@@ -553,35 +624,36 @@ async def _run_first_pulse_with_session(
     user_id: uuid.UUID,
     holding_id: uuid.UUID | None,
     limit: int,
+    thesis_id: uuid.UUID | None = None,
+    revision: datetime | None = None,
 ) -> int:
-    """Core of run_first_pulse, with an injected session so it's testable.
-    Returns the number of holdings checked."""
     pairs = await _holdings_needing_first_pulse(
         db, user_id=user_id, holding_id=holding_id, limit=limit
     )
-    pair_ids = [(holding.id, thesis.id) for holding, thesis in pairs]
+    # run_check_now rolls back its caller's session, expiring ORM instances.
+    targets = [
+        (holding.id, thesis.id, revision if thesis_id is not None else thesis.case_changed_at)
+        for holding, thesis in pairs if thesis_id is None or thesis.id == thesis_id
+    ]
     checked = 0
-    for holding_id, thesis_id in pair_ids:
-        if not claim_check_now_slot(holding_id):
-            continue
+    failure = None
+    for target_id, case_id, expected_revision in targets:
         try:
-            holding = (
-                await db.execute(select(Holding).where(Holding.id == holding_id))
-            ).scalar_one_or_none()
-            thesis = (
-                await db.execute(select(Thesis).where(Thesis.id == thesis_id))
-            ).scalar_one_or_none()
-            if holding is None or thesis is None:
+            pair = await _queued_case(db, user_id, target_id, case_id, expected_revision)
+            if pair is None:
                 continue
-            await run_check_now(holding, thesis, db, send_alerts=False)
-            checked += 1
-        except Exception:
-            # One holding failing (bad ticker, market data outage) must not stop
-            # the rest — the first pulse is best-effort.
+            holding, thesis = pair
+            result = await run_check_now(holding, thesis, db, send_alerts=False, trigger="first_pulse")
+            _require_finished_check(result)
+            checked += int(result.status == "completed")
+        except Exception as exc:
+            # Finish the batch before requesting a retry. Successful positions
+            # will be excluded by their live receipts on the next attempt.
             await db.rollback()
-            logger.exception("First pulse: check failed for holding %s", holding_id)
-        finally:
-            release_check_now_slot(holding_id)
+            failure = exc
+            logger.exception("First pulse: check failed for holding %s", target_id)
+    if failure is not None:
+        raise failure
     return checked
 
 
@@ -590,100 +662,45 @@ async def run_first_pulse(
     holding_id: uuid.UUID | None = None,
     *,
     limit: int = FIRST_PULSE_MAX_HOLDINGS,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    thesis_id: uuid.UUID | None = None,
+    revision: datetime | None = None,
 ) -> None:
-    """Run the first monitoring pass the moment a thesis becomes monitorable.
-
-    Without this, a new user who just wrote their theses sees a dashboard that
-    reports every position as "intact — your assumptions still hold" when nothing
-    has actually been checked (monitoring events only appear after the next 6 AM
-    job). This delivers a truthful first pulse in their very first session: a live
-    snapshot plus any price/news/earnings/filing signal that already contradicts
-    the thesis.
-
-    This background task opens its own DB session, skips holdings that
-    already have a real monitoring event, and never raises.
-    """
+    """Check newly monitorable holdings; let the worker retry unfinished work."""
     if not settings.enable_first_pulse:
         return
 
-    try:
-        async with async_session() as db:
-            await _run_first_pulse_with_session(
-                db, user_id=user_id, holding_id=holding_id, limit=limit
-            )
-    except Exception:
-        logger.exception("First pulse failed for user %s", user_id)
-
-
-# In-flight guard: a running pass has persisted nothing yet, so the event-based
-# rate limit can't see it — without this, every POST during a pass's ~2-minute
-# flight spawns another full LLM pipeline run. In-memory is sufficient for the
-# single-process deployment; the TTL self-heals if a task dies without release.
-_INFLIGHT_CHECK_NOW: dict[uuid.UUID, datetime] = {}
-INFLIGHT_CHECK_NOW_TTL = timedelta(minutes=10)
-
-
-def claim_check_now_slot(holding_id: uuid.UUID, *, now: datetime | None = None) -> bool:
-    """Atomically claim the in-flight slot for a holding. False = already running."""
-    now = now or datetime.now(timezone.utc)
-    started = _INFLIGHT_CHECK_NOW.get(holding_id)
-    if started is not None and now - started < INFLIGHT_CHECK_NOW_TTL:
-        return False
-    _INFLIGHT_CHECK_NOW[holding_id] = now
-    return True
-
-
-def release_check_now_slot(holding_id: uuid.UUID) -> None:
-    _INFLIGHT_CHECK_NOW.pop(holding_id, None)
-
-
-def check_now_started_at(holding_id: uuid.UUID) -> datetime | None:
-    return _INFLIGHT_CHECK_NOW.get(holding_id)
+    async with (session_factory or async_session)() as db:
+        await _run_first_pulse_with_session(
+            db, user_id=user_id, holding_id=holding_id, limit=limit,
+            thesis_id=thesis_id, revision=revision,
+        )
 
 
 async def run_check_now_background(
     user_id: uuid.UUID,
     holding_id: uuid.UUID,
     thesis_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    revision: datetime | None = None,
+    requested_at: datetime | None = None,
 ) -> None:
-    """FastAPI BackgroundTask wrapper around run_check_now.
-
-    The synchronous handler was blowing past Cloudflare's ~100s edge timeout
-    on fresh theses (transcripts + LLM classification + Gemini search chain
-    up to ~2 minutes). Moving the heavy work to a background task lets the
-    handler return immediately with status='running'; the frontend polls
-    the latest manual pass, including failed attempts, to detect completion.
-
-    Opens its own DB session (same shape as run_first_pulse) and never
-    raises — a check-now failure must not tank the request handler that
-    already returned to the user.
-    """
-    try:
-        async with async_session() as db:
-            holding = (
-                await db.execute(
-                    select(Holding).where(Holding.id == holding_id, Holding.user_id == user_id)
-                )
-            ).scalar_one_or_none()
-            thesis = (
-                await db.execute(
-                    select(Thesis).where(Thesis.id == thesis_id, Thesis.user_id == user_id)
-                )
-            ).scalar_one_or_none()
-            if holding is None or thesis is None:
-                logger.warning(
-                    "Background check-now: holding %s or thesis %s missing", holding_id, thesis_id
-                )
+    """Run a queued manual check, including crash recovery after a committed pass."""
+    async with (session_factory or async_session)() as db:
+        pair = await _queued_case(db, user_id, holding_id, thesis_id, revision)
+        if pair is None:
+            return
+        holding, thesis = pair
+        if requested_at is not None:
+            # The worker could be recovering after the four-hour cooldown.
+            receipt = _latest_successful_manual_check(thesis).where(CoveragePass.finished_at >= requested_at)
+            if await db.scalar(receipt) is not None:
                 return
-            await run_check_now(holding, thesis, db)
-    except Exception:
-        logger.exception("Background check-now failed for holding %s", holding_id)
-    finally:
-        release_check_now_slot(holding_id)
+        _require_finished_check(await run_check_now(holding, thesis, db))
 
 
 HISTORICAL_AUDIT_LOOKBACK_DAYS = 90
-_AUDIT_STALE_MINUTES = 10
 
 
 def _description_fingerprint(description: str) -> frozenset[str]:
@@ -906,33 +923,34 @@ def _build_coverage_gap_items(
     ]
 
 
+def _audit_target(thesis_id: uuid.UUID, revision: datetime | None):
+    return (
+        Thesis.id == thesis_id, Thesis.case_changed_at == revision,
+        Thesis.status.in_(MONITORABLE_THESIS_STATUSES), Thesis.invalidated_at.is_(None),
+        or_(Thesis.historical_audit_status.is_(None), Thesis.historical_audit_status.in_(("pending", "failed"))),
+    )
+
+
 async def _run_historical_audit_with_session(
     db: AsyncSession,
     *,
     thesis_id: uuid.UUID,
+    revision: datetime | None = None,
 ) -> None:
     thesis = (
-        await db.execute(select(Thesis).where(Thesis.id == thesis_id))
+        await db.execute(select(Thesis).where(*_audit_target(thesis_id, revision)))
     ).scalar_one_or_none()
     if thesis is None:
         return
 
     holding = (
-        await db.execute(select(Holding).where(Holding.id == thesis.holding_id))
+        await db.execute(select(Holding).where(Holding.id == thesis.holding_id, Holding.user_id == thesis.user_id))
     ).scalar_one_or_none()
     if holding is None:
-        await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
         return
 
-    if thesis.historical_audit_status in ("ready", "partial"):
-        return
-    if thesis.historical_audit_status == "pending":
-        updated = thesis.updated_at
-        if updated.tzinfo is None:
-            updated = updated.replace(tzinfo=timezone.utc)
-        if (datetime.now(timezone.utc) - updated) < timedelta(minutes=_AUDIT_STALE_MINUTES):
-            return
-
+    # The durable job lease controls recovery. An unrelated thesis update
+    # must not keep a crashed audit stuck in "pending".
     snapshot = ThesisSnapshot.capture(thesis)
     if not await _persist_historical_audit_state(db, thesis_id=thesis_id, status="pending", snapshot=snapshot):
         return
@@ -942,6 +960,7 @@ async def _run_historical_audit_with_session(
     # Passing now - (LOOKBACK - 1) days gives an effective floor of now - LOOKBACK days.
     audit_floor_anchor = now - timedelta(days=HISTORICAL_AUDIT_LOOKBACK_DAYS - 1)
 
+    unavailable_coverage = None
     try:
         decomposition = await load_active_decomposition(db, thesis.id)
         claims = decomposition.claims if decomposition else None
@@ -962,10 +981,8 @@ async def _run_historical_audit_with_session(
             lookback_days=HISTORICAL_AUDIT_LOOKBACK_DAYS,
         )
         if coverage.status == "unavailable":
-            await _persist_historical_audit_state(
-                db, thesis_id=thesis_id, status="failed", results=[], snapshot=snapshot, coverage=coverage,
-            )
-            return
+            unavailable_coverage = coverage
+            raise RuntimeError("No evidence sources were available for the historical audit.")
 
         coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
         candidates = match_candidates_to_signals(candidates, claims)
@@ -1002,7 +1019,7 @@ async def _run_historical_audit_with_session(
         )
 
         candidates = await filter_candidates(
-            candidates, holding.id, signals_by_id, db, now=now, skip_cooldown=True
+            candidates, holding.id, signals_by_id, db, now=now, skip_cooldown=True, thesis=thesis,
         )
         coverage.record_stage(STAGE_AFTER_NOISE_FILTER, len(candidates))
 
@@ -1054,27 +1071,32 @@ async def _run_historical_audit_with_session(
         )
 
     except Exception:
-        logger.exception("Historical audit pipeline failed for thesis %s", thesis_id)
-        try:
-            await db.rollback()
-            await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed", snapshot=snapshot)
-        except Exception:
-            pass
+        await db.rollback()
+        if await _persist_historical_audit_state(
+            db, thesis_id=thesis_id, status="failed", snapshot=snapshot,
+            results=[] if unavailable_coverage is not None else ..., coverage=unavailable_coverage,
+        ):
+            raise  # The worker retries only if the case is still current.
 
 
-async def run_historical_audit(thesis_id: uuid.UUID) -> None:
-    """Run a 90-day historical monitoring pass for a newly confirmed thesis.
-
-    Stores results in thesis.historical_audit_results without persisting
-    MonitoringEvents — the live feed stays clean. Designed as a BackgroundTask.
-    """
-    # Reuses the first-pulse flag — both features share the same API-cost profile
-    # (live market data + Gemini call per thesis). Disabling one disables both.
-    try:
-        async with async_session() as db:
-            if not settings.enable_first_pulse:
-                await _persist_historical_audit_state(db, thesis_id=thesis_id, status="failed")
-                return
-            await _run_historical_audit_with_session(db, thesis_id=thesis_id)
-    except Exception:
-        logger.exception("Historical audit failed for thesis %s", thesis_id)
+async def run_historical_audit(
+    thesis_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    revision: datetime | None = None,
+) -> None:
+    """Audit 90 days of evidence without publishing events to the live feed."""
+    async with (session_factory or async_session)() as db:
+        target = _audit_target(thesis_id, revision)
+        if not settings.enable_first_pulse:
+            # End polling even when the cost kill-switch is on. Never replace
+            # an existing result or mark a newer case revision as failed.
+            await db.execute(update(Thesis).where(*target).values(historical_audit_status="failed"))
+            await db.commit()
+            return
+        await _run_historical_audit_with_session(db, thesis_id=thesis_id, revision=revision)
+        # A confirmation can change the interpretation without changing the
+        # case revision. Its enqueue shares our key, so a rejected stale write
+        # must leave the job retryable unless a newer result has already landed.
+        if await db.scalar(select(Thesis.id).where(*target)) is not None:
+            raise RuntimeError("Historical audit is still unfinished for the current case.")

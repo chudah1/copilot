@@ -4,15 +4,19 @@ import asyncio
 import logging
 import math
 import time
+from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
+from threading import Lock, RLock
 from typing import Any
 
 import httpx
 
 from app.config import settings
+from app.services.public_data import singleflight
 from app.services.quote_units import major_units, normalize_currency, same_quote_unit
 from app.services.trading212 import canonical_ticker as _normalize_ticker
 
@@ -32,26 +36,48 @@ class _CacheEntry:
 
 
 class _TTLCache:
-    """Simple in-memory TTL cache for Alpha Vantage responses."""
+    """Bounded public market data shared by provider threads and the API."""
 
-    def __init__(self) -> None:
-        self._store: dict[str, _CacheEntry] = {}
+    def __init__(self, max_items: int = 512) -> None:
+        self._store: OrderedDict[str, _CacheEntry] = OrderedDict()
+        self._max_items = max_items
+        self._lock = RLock()
 
     def get(self, key: str) -> Any | None:
-        entry = self._store.get(key)
-        if entry is None or time.monotonic() > entry.expires_at:
-            self._store.pop(key, None)
-            return None
-        return entry.value
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None or time.monotonic() >= entry.expires_at:
+                self._store.pop(key, None)
+                return None
+            self._store.move_to_end(key)
+            return entry.value
 
     def set(self, key: str, value: Any, ttl: float) -> None:
-        self._store[key] = _CacheEntry(value=value, expires_at=time.monotonic() + ttl)
+        with self._lock:
+            self._store[key] = _CacheEntry(value=value, expires_at=time.monotonic() + ttl)
+            self._store.move_to_end(key)
+            if len(self._store) > self._max_items:
+                self._store.popitem(last=False)
 
     def clear(self) -> None:
-        self._store.clear()
+        with self._lock:
+            self._store.clear()
 
 
 _cache = _TTLCache()
+
+
+async def _public_lookup(key, fetch, ttl):
+    async def load():
+        value = await fetch()
+        if value is not None:
+            _cache.set(key, value, ttl)
+        return value
+
+    cached = _cache.get(key)
+    value = cached if cached is not None else await singleflight(("market", _cache, key), load)
+    # Candidate enrichment mutates nested provider fields. Never expose the shared copy.
+    return deepcopy(value)
 
 
 _EXCHANGE_CURRENCIES = {
@@ -202,19 +228,13 @@ async def fetch_live_quote(ticker: str) -> LiveQuote | None:
     """Cache the price and its trading currency together for 60 seconds."""
     normalized = _normalize_ticker(ticker)
     cache_key = f"live_quote_{normalized}"
-    cached = _cache.get(cache_key)
-    if cached is not None:
-        return cached
-
     try:
-        quote = await asyncio.to_thread(_yfinance_fast_quote_sync, normalized)
+        return await _public_lookup(cache_key, lambda: asyncio.to_thread(
+            _yfinance_fast_quote_sync, normalized
+        ), _CACHE_TTL_PRICE)
     except Exception:
         logger.warning("live price fetch failed for %s", normalized, exc_info=True)
         return None
-
-    if quote is not None:
-        _cache.set(cache_key, quote, _CACHE_TTL_PRICE)
-    return quote
 
 
 async def fetch_live_price(ticker: str) -> float | None:
@@ -250,10 +270,10 @@ async def get_fx_rate_optional(from_ccy: str, to_ccy: str) -> float | None:
         return 1.0
 
     cache_key = f"fx_optional_{from_ccy}_{to_ccy}"
-    cached = _cache.get(cache_key)
-    if cached is not None:
-        return cached
+    return await _public_lookup(cache_key, lambda: _load_fx_pair(from_ccy, to_ccy), _CACHE_TTL_SHORT)
 
+
+async def _load_fx_pair(from_ccy: str, to_ccy: str) -> float | None:
     rate = await _fetch_fx_rate_direct(from_ccy, to_ccy)
     if rate is None or not math.isfinite(rate) or rate <= 0:
         # Try inverse and reciprocate
@@ -264,7 +284,6 @@ async def get_fx_rate_optional(from_ccy: str, to_ccy: str) -> float | None:
     if rate is None or not math.isfinite(rate) or rate <= 0:
         return None
 
-    _cache.set(cache_key, rate, _CACHE_TTL_SHORT)
     return rate
 
 
@@ -1144,46 +1163,95 @@ def _build_news_candidate(
     )
 
 
+_ANALYST_LOCKS = tuple(Lock() for _ in range(64))
+
+
+@dataclass(frozen=True)
+class _AnalystSnapshot:
+    actions: tuple[tuple[datetime, int], ...]
+    mean_target: float | None
+    current_price: float | None
+    currency: str
+
+
+def _rating_actions(history: Any, day: datetime) -> tuple[tuple[datetime, int], ...]:
+    """Keep only explicit actions that could fall in a 30-day window on this UTC day."""
+    if history is None or not {"Action", "Firm"}.issubset(history.columns):
+        return ()
+    start, end = day - timedelta(days=30), day + timedelta(days=1)
+    actions = set()
+    for stamp, action, firm in history[["Action", "Firm"]].itertuples(name=None):
+        if not isinstance(stamp, datetime) or not isinstance(firm, str) or not firm.strip():
+            continue
+        # Yahoo's GradeDate is a Unix timestamp returned as naive UTC by yfinance.
+        when = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+        direction = {"up": 1, "down": -1}.get(str(action).strip().lower())
+        if direction and start <= when < end:
+            actions.add((when, firm.strip().casefold(), direction))
+    return tuple((when, direction) for when, _, direction in actions)
+
+
+def _load_analyst_snapshot(ticker: str, day: datetime) -> tuple[_AnalystSnapshot | None, bool]:
+    """A partial provider response can be useful now, but should be retried."""
+    import yfinance as yf
+
+    t = yf.Ticker(ticker)
+    complete = True
+    try:
+        actions = _rating_actions(getattr(t, "upgrades_downgrades", None), day)
+    except Exception:
+        actions, complete = (), False
+    try:
+        targets = getattr(t, "analyst_price_targets", None) or {}
+    except Exception:
+        targets, complete = {}, False
+
+    current_price_raw = getattr(t.fast_info, "last_price", None)
+    raw_currency = _history_unit(t, ticker)
+    currency = normalize_currency(raw_currency)
+    if not currency:
+        return None, False
+    return _AnalystSnapshot(
+        actions=actions,
+        mean_target=_quote_price(targets.get("mean"), raw_currency),
+        current_price=_quote_price(current_price_raw, raw_currency),
+        currency=currency,
+    ), complete
+
+
 def _fetch_analyst_consensus_sync(
     ticker: str,
     previous_target: float | None,
+    *,
+    now: datetime | None = None,
 ) -> dict | None:
-    """Blocking: fetch analyst ratings + price targets via yfinance."""
-    import yfinance as yf
-
+    """Share only public Yahoo data; the window and prior target belong to this call."""
     try:
         ticker = _normalize_ticker(ticker)
-        t = yf.Ticker(ticker)
-        recs = getattr(t, "recommendations", None)
-        targets = getattr(t, "analyst_price_targets", None) or {}
-
-        current_price_raw = getattr(t.fast_info, "last_price", None)
-        raw_currency = _history_unit(t, ticker)
-        if not normalize_currency(raw_currency):
-            return None
-        mean_target = _quote_price(targets.get("mean"), raw_currency)
-        current_price = _quote_price(current_price_raw, raw_currency)
-
-        def _col_sum(df: Any, col: str) -> int:
-            return int(df[col].sum()) if col in df.columns else 0
-
-        net_changes = 0
-        if recs is not None and not recs.empty:
-            # yfinance recommendations DataFrame: period column "0m"=current, "-1m"=last month
-            recent = recs[recs["period"].isin(["0m", "-1m"])] if "period" in recs.columns else recs.head(2)
-            if not recent.empty:
-                upgrades = _col_sum(recent, "strongBuy") + _col_sum(recent, "buy")
-                downgrades = _col_sum(recent, "sell") + _col_sum(recent, "strongSell")
-                net_changes = upgrades - downgrades
-
-        if mean_target is None and net_changes == 0:
-            return None
+        now = now or datetime.now(timezone.utc)
+        now = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        key = f"analyst:{ticker}:{day.date()}"
+        # Fixed stripes coalesce concurrent misses without a growing per-symbol lock map.
+        with _ANALYST_LOCKS[hash(key) % len(_ANALYST_LOCKS)]:
+            snapshot = _cache.get(key)
+            cacheable = False
+            if snapshot is None:
+                snapshot, cacheable = _load_analyst_snapshot(ticker, day)
+                if snapshot is None:
+                    return None
+            start = now - timedelta(days=30)
+            net_changes = sum(direction for when, direction in snapshot.actions if start <= when <= now)
+            if snapshot.mean_target is None and net_changes == 0:
+                return None
+            if cacheable:
+                _cache.set(key, snapshot, _CACHE_TTL_PRICE)
 
         return {
             "net_changes_30d": net_changes,
-            "mean_target": mean_target,
-            "current_price": current_price,
-            "currency": normalize_currency(raw_currency),
+            "mean_target": snapshot.mean_target,
+            "current_price": snapshot.current_price,
+            "currency": snapshot.currency,
             "previous_target": previous_target,
         }
     except Exception:
@@ -1273,7 +1341,7 @@ def shortlist_qualitative_candidates(
 
     # Analyst consensus (yfinance, free, no new API keys)
     if ticker:
-        consensus = _fetch_analyst_consensus_sync(ticker, previous_analyst_target)
+        consensus = _fetch_analyst_consensus_sync(ticker, previous_analyst_target, now=reference_now)
         if consensus is not None:
             analyst_candidate = _build_analyst_revision_candidate(consensus, ticker=ticker)
             if analyst_candidate is not None:
@@ -1576,6 +1644,11 @@ async def _fetch_yfinance_company_data(ticker: str) -> CompanyData | None:
 async def fetch_company_overview(ticker: str) -> dict[str, str] | None:
     """Lightweight call returning {name, sector, country} or None."""
     ticker = _normalize_ticker(ticker)
+    key = f"overview:{ticker}:{bool(settings.alpha_vantage_api_key)}"
+    return await _public_lookup(key, lambda: _load_company_overview(ticker), 900)
+
+
+async def _load_company_overview(ticker: str) -> dict[str, str] | None:
     # Try yfinance first (no API key needed)
     result = await _fetch_yfinance_overview(ticker)
     if result is not None:
@@ -1602,6 +1675,11 @@ async def fetch_company_overview(ticker: str) -> dict[str, str] | None:
 
 async def fetch_company_data(ticker: str) -> CompanyData | None:
     ticker = _normalize_ticker(ticker)
+    key = f"company:{settings.market_data_provider}:{ticker}:{bool(settings.alpha_vantage_api_key)}"
+    return await _public_lookup(key, lambda: _load_company_data(ticker), _CACHE_TTL_PRICE)
+
+
+async def _load_company_data(ticker: str) -> CompanyData | None:
     if settings.market_data_provider == "yfinance":
         yfinance_data = await _fetch_yfinance_company_data(ticker)
         # yfinance itself has no transcripts; when a dedicated transcript key is

@@ -93,6 +93,28 @@ def _event(thesis, holding, *, severity="warning", verdict="threatens", claim_id
 
 
 @pytest.mark.asyncio
+async def test_check_in_ignores_prior_revision_reviews_and_events(db, test_user):
+    holding, thesis, _, _ = await _make_thesis(db, test_user, with_decomposition=False)
+    now = datetime.now(timezone.utc)
+    thesis.case_changed_at = now - timedelta(minutes=10)
+    current = _event(thesis, holding, created_at=now)
+    db.add_all([
+        ClaimReview(
+            thesis_id=thesis.id, session_id=uuid.uuid4(), status="broken",
+            created_at=now - timedelta(hours=1),
+        ),
+        _event(thesis, holding, severity="thesis_breaking", created_at=now - timedelta(minutes=30)),
+        current,
+    ])
+    await db.commit()
+    state, = await compute_check_in(db, thesis)
+    assert state.status == "holds"
+    assert state.last_reviewed_at is None
+    assert state.threatens_events == [current]
+    assert not state.needs_review
+
+
+@pytest.mark.asyncio
 async def test_check_in_follow_up_is_scoped_to_the_original_assumption(client, auth_headers, db, test_user):
     holding, thesis, claim, signal = await _make_thesis(db, test_user)
     second = ThesisClaim(decomposition_id=claim.decomposition_id, position=1, claim_text="AI sales grow")

@@ -34,6 +34,7 @@ from app.models import (  # noqa: F401
 )
 from app.jobs.scheduler import setup_scheduler, shutdown_scheduler
 from app.services.edgar import close_edgar_client, warm_issuer_directory
+from app.services.performance import PerformanceMiddleware, configure_telemetry_logging
 
 
 def _cors_origins() -> list[str]:
@@ -74,6 +75,7 @@ def _cors_origin_regex() -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_telemetry_logging()
     # Auto-create tables for SQLite local dev
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -98,6 +100,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="penKeep", version="0.1.0", lifespan=lifespan)
 app.state.limiter = limiter
+app.add_middleware(PerformanceMiddleware)
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
@@ -156,7 +159,7 @@ async def health():
     # platform health check doesn't restart-loop on a single bad job run.
     from app.jobs.scheduler import JOB_HEALTH
 
-    failed = sorted(job_id for job_id, h in JOB_HEALTH.items() if h.get("status") in ("error", "missed"))
+    failed = sorted(job_id for job_id, h in JOB_HEALTH.items() if h.get("status") in ("error", "missed", "partial"))
     return {
         "status": "degraded" if failed else "ok",
         "failed_jobs": failed,

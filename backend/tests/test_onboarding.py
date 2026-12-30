@@ -129,8 +129,16 @@ async def test_onboarding_synthesize_creates_active_wizard_thesis(client, auth_h
     assert before.json()[0]["id"] == thesis_id
     assert before.json()[0]["status"] == "active"
 
-    complete = await client.post("/api/onboarding/complete", headers=auth_headers)
+    with (
+        patch("app.services.check_now.run_first_pulse", new_callable=AsyncMock) as pulse,
+        patch("app.jobs.digest_builder.build_first_digest_for_user", new_callable=AsyncMock) as digest,
+    ):
+        complete = await client.post("/api/onboarding/complete", headers=auth_headers)
     assert complete.status_code == 204
+    pulse.assert_awaited_once()
+    assert pulse.await_args.args[1] is None
+    digest.assert_awaited_once()
+    assert digest.await_args.args == (pulse.await_args.args[0],)
 
     after = await client.get("/api/theses/current", headers=auth_headers)
     assert after.status_code == 200
@@ -146,12 +154,17 @@ async def test_saving_first_reason_completes_wizard_and_queues_one_check(client,
     holding_id = holding.json()["id"]
     order = []
 
-    async def pulse(user_id, target_holding_id):
+    async def pulse(user_id, target_holding_id, *, session_factory, thesis_id, revision):
         order.append("check")
         assert user_id == test_user.id
         assert str(target_holding_id) == holding_id
+        assert thesis_id is not None and revision is None
+        # The post-commit worker can already see the newly written reason.
+        from app.models.thesis import Thesis
+        async with session_factory() as worker:
+            assert (await worker.get(Thesis, thesis_id)).holding_id == target_holding_id
 
-    async def digest(user_id):
+    async def digest(user_id, *, session_factory):
         order.append("digest")
         assert user_id == test_user.id
 

@@ -1,16 +1,24 @@
 """Immediate monitoring alerts.
 
-The monitoring pipelines persist evidence first, commit it, then dispatch one
-best-effort email for the strongest newly persisted item. Warning emails follow
+The monitoring pipelines queue an email with the strongest newly persisted
+item and attempt delivery after the transaction commits. Warning emails follow
 the user's sensitivity setting; thesis-breaking emails always qualify while
 email is enabled.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Iterable
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.holding import Holding
+from app.models.monitoring_event import MonitoringEvent
+from app.models.thesis import Thesis
 from app.services.evidence_alert import EvidenceAlert
+from app.services.user_preferences import get_user_prefs
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +30,7 @@ class MonitoringAlert:
     severity: str
     summary: str
     evidence: EvidenceAlert | None = None
+    event_id: UUID | None = None
 
 
 def _clean(ticker: str) -> str:
@@ -36,7 +45,7 @@ def prepare_monitoring_alert(
     status_before: str,
     persisted_events: Iterable,
 ) -> MonitoringAlert | None:
-    """Select one alert from events that were actually committed by this pass.
+    """Select one alert from events that were actually persisted by this pass.
 
     A position already awaiting a decision does not fire another immediate
     alert. That transition is the dedupe boundary; new evidence still remains
@@ -84,32 +93,89 @@ def prepare_monitoring_alert(
         severity=event.severity,
         summary=summary,
         evidence=EvidenceAlert.from_event(ticker, event) if getattr(event, "id", None) else None,
+        event_id=getattr(event, "id", None),
     )
 
 
-async def send_monitoring_alert(alert: MonitoringAlert) -> bool:
+def event_requires_post_earnings_email(event: MonitoringEvent) -> bool:
+    """Only adverse evidence should interrupt the user after earnings."""
+    return (
+        event.severity in {"warning", "thesis_breaking"}
+        and event.verdict not in {"supports", "neutral"}
+    )
+
+
+async def enqueue_monitoring_alert(
+    db: AsyncSession, *, thesis: Thesis, holding: Holding, status_before: str,
+    persisted_events: list[MonitoringEvent], post_earnings: bool = False,
+) -> UUID | None:
+    """Queue at most one message in the transaction that owns the new events."""
+    if not persisted_events:
+        return None
+    user = thesis.user
+    if not user or not user.email:
+        return None
+    # Interpret legacy values (including string booleans) just as delivery does.
+    prefs = get_user_prefs(user)
+    if not prefs.email_enabled:
+        return None
+    from app.services.email_outbox import enqueue_email
+
+    if post_earnings:
+        if not prefs.earnings_alerts:
+            return None
+        adverse = [event for event in persisted_events if event_requires_post_earnings_email(event)]
+        if not adverse:
+            return None
+        from app.services.email import build_post_earnings_email
+
+        strongest = min(adverse, key=lambda event: event.severity != "thesis_breaking")
+        count = len(adverse)
+        ticker = holding.ticker
+        subject = f"{ticker} reported — {count} signal{'s' if count != 1 else ''} affected your reason"
+        html = build_post_earnings_email(ticker, holding.name, count, EvidenceAlert.from_event(ticker, strongest))
+        return await enqueue_email(
+            db, user_id=thesis.user_id, kind="earnings", key=f"earnings:{strongest.id}",
+            event_id=strongest.id, payload={"subject": subject, "html": html},
+        )
+
+    alert = prepare_monitoring_alert(
+        email=user.email, preferences=prefs.model_dump(), ticker=holding.ticker,
+        status_before=status_before, persisted_events=persisted_events,
+    )
+    if alert is None:
+        return None
+    if alert.event_id is None:
+        raise ValueError("A monitoring alert requires a persisted event")
+    payload = asdict(alert)
+    # The current recipient is resolved at delivery; the event has its own column.
+    del payload["to_email"], payload["event_id"]
+    return await enqueue_email(
+        db, user_id=thesis.user_id, kind="monitoring", key=f"monitoring:{alert.event_id}",
+        event_id=alert.event_id, payload=payload,
+    )
+
+
+async def send_queued_monitoring_alert(to_email: str, payload: dict, *, idempotency_key: str) -> bool:
+    data = dict(payload)
+    if data.get("evidence") is not None:
+        data["evidence"] = EvidenceAlert(**data["evidence"])
+    alert = MonitoringAlert(to_email=to_email, **data)
+    return await send_monitoring_alert(alert, idempotency_key=idempotency_key)
+
+
+async def send_monitoring_alert(alert: MonitoringAlert, *, idempotency_key: str | None = None) -> bool:
     """Dispatch a prepared alert after the evidence transaction commits."""
     try:
-        if alert.severity == "thesis_breaking":
-            from app.services.email import send_thesis_break_email
+        from app.services.email import send_thesis_break_email, send_thesis_warning_email
 
-            return await send_thesis_break_email(
-                alert.to_email,
-                alert.ticker,
-                alert.summary,
-                **({"evidence": alert.evidence} if alert.evidence else {}),
-            )
-
-        from app.services.email import send_thesis_warning_email
-
-        return await send_thesis_warning_email(
-            alert.to_email,
-            alert.ticker,
-            alert.summary,
-            **({"evidence": alert.evidence} if alert.evidence else {}),
+        send = send_thesis_break_email if alert.severity == "thesis_breaking" else send_thesis_warning_email
+        return await send(
+            alert.to_email, alert.ticker, alert.summary,
+            evidence=alert.evidence, idempotency_key=idempotency_key,
         )
-    except Exception:
-        logger.exception("Failed to send monitoring alert for %s", alert.ticker)
+    except Exception as exc:
+        logger.error("Failed to send monitoring alert for %s (%s)", alert.ticker, type(exc).__name__)
         return False
 
 

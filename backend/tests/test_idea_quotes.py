@@ -35,7 +35,8 @@ def provider(monkeypatch):
             "2025-05-02": {"4. close": "141.01", "5. adjusted close": "89"},
         },
     })
-    monkeypatch.setattr(research_valuation, "_cached_request", lookup)
+    monkeypatch.setattr(research_valuation, "_alpha_vantage_request", lookup)
+    monkeypatch.setattr(research_valuation, "_close_series", research_valuation.TTLCache(ttl_seconds=3600))
     return profile, lookup
 
 
@@ -293,6 +294,32 @@ async def test_before_close_skips_partial_session_and_rejects_today(provider):
     assert "$141.01" in answer.explanation and "02 May 2025" in answer.explanation
     with pytest.raises(FigureUnavailable, match="today"):
         await quotes.quote_idea("What's AAPL's closing price today?", [APPLE])
+
+
+async def test_partial_bar_and_delayed_publication_never_become_todays_cached_close(provider):
+    lookup = provider[1]
+    quotes.datetime.hour_utc = 19  # 15:00 EDT
+    answer = await quotes.quote_idea(QUESTION, [APPLE])
+    assert "US$141.01" in answer.explanation
+
+    quotes.datetime.hour_utc = 20  # 16:00 EDT, but the provider is still a day behind.
+    lookup.return_value = {
+        "Meta Data": {"2. Symbol": "AAPL"},
+        "Time Series (Daily)": {"2025-05-02": {"4. close": "141.01"}},
+    }
+    today = "What's AAPL's closing price today?"
+    with pytest.raises(FigureUnavailable, match="today"):
+        await quotes.quote_idea(today, [APPLE])
+
+    lookup.return_value = {
+        "Meta Data": {"2. Symbol": "AAPL"},
+        "Time Series (Daily)": {"2025-05-05": {"4. close": "155.12"}},
+    }
+    for _ in range(2):
+        answer = await quotes.quote_idea(today, [APPLE])
+        assert "US$155.12" in answer.explanation
+    assert lookup.await_count == 3
+    assert lookup.await_args.kwargs == {"symbol": "AAPL", "outputsize": "compact"}
 
 
 @pytest.mark.parametrize(("symbol", "day", "close"), [

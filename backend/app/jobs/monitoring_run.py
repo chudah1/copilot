@@ -2,23 +2,28 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only
 
 from app.config import settings
 from app.database import async_session
+from app.models.coverage_pass import CoveragePass
 from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.monitoring_event import MonitoringEvent
+from app.models.work_lease import WorkLease
+from app.services.alerts import enqueue_monitoring_alert
 from app.services.check_now import HoldingSnapshot
 from app.services.monitoring_guard import ThesisSnapshot
 from app.services.monitoring import check_metric_watch_hints
 from app.services.market_data import CompanyData, shortlist_qualitative_candidates
 from app.services.monitoring_sources import collect_monitoring_sources, fetch_monitoring_company
 from app.services.valuation import apply_market_price, previous_market_price
+from app.services.work_lease import acquire_lease
 from app.services.noise_filter import (
     apply_priority_suppression,
     apply_thesis_floor,
@@ -176,6 +181,46 @@ class MonitoringContext:
     holding: HoldingSnapshot
 
 
+def _daily_cases(*columns):
+    return (
+        select(*columns)
+        .select_from(Thesis)
+        .join(Holding, (Holding.id == Thesis.holding_id) & (Holding.user_id == Thesis.user_id))
+        .where(Thesis.status.in_(("active", "needs_review")), Thesis.invalidated_at.is_(None))
+    )
+
+
+async def enqueue_daily_monitoring() -> dict:
+    """Catch up an interrupted scan, then leave newly activated cases to first pulse."""
+    from app.services.background_work import enqueue_daily_batch
+
+    now = datetime.now(timezone.utc)
+    period = now.date().isoformat()
+    completed_key = f"daily-enqueued:{period}"
+    query = _daily_cases(Thesis).options(
+        load_only(Thesis.id, Thesis.user_id, Thesis.holding_id, Thesis.case_changed_at)
+    ).order_by(Thesis.id).limit(100)
+    eligible = 0
+    cursor = None
+    async with async_session() as db:
+        if await db.get(WorkLease, completed_key) is not None:
+            return {"period": period, "skipped": True}
+        while True:
+            page = query if cursor is None else query.where(Thesis.id > cursor)
+            cases = list(await db.scalars(page))
+            if not cases:
+                # Mark completion only after the final committed page. Concurrent
+                # scans and restarts share the same unique per-case daily keys.
+                await acquire_lease(db, completed_key, now=now, ttl=timedelta(days=2))
+                await db.commit()
+                break
+            cursor = cases[-1].id
+            await enqueue_daily_batch(db, cases, period)
+            await db.commit()
+            eligible += len(cases)
+    return {"period": period, "eligible": eligible}
+
+
 def _session_factory(bind) -> async_sessionmaker:
     return async_sessionmaker(bind, class_=AsyncSession, expire_on_commit=False)
 
@@ -202,7 +247,7 @@ async def _process_monitoring_thesis(
     session_factory: async_sessionmaker,
     coverage: CoveragePassBuilder,
     now: datetime,
-) -> None:
+) -> uuid.UUID | None:
     """Keep slow provider and classification work outside database transactions."""
 
     # Phase 1: prep reads (short session)
@@ -269,16 +314,16 @@ async def _process_monitoring_thesis(
         )
         coverage.record_stage(STAGE_AFTER_RELEVANCE_FILTER, len(candidates))
         coverage.record_reviewed_but_dropped(
-            apply_drop_thesis_floor(reviewed_but_dropped, ctx.thesis.created_at, now=now)
+            apply_drop_thesis_floor(reviewed_but_dropped, ctx.thesis.case_changed_at or ctx.thesis.created_at, now=now)
         )
         candidates = match_candidates_to_signals(candidates, claims)
         candidates = await enrich_candidates_with_embedding_matches(candidates, claims)
         candidates = await adjudicate_signal_matches(candidates, claims)
 
-    # Thesis-floor drop — strict cutoff at thesis.created_at (unlike check_now
+    # Thesis-floor drop — strict cutoff at the current revision (unlike check_now
     # which allows a 14-day lookback for first-pulse UX). The daily batch stays
     # strict so we don't resurface already-processed history to established users.
-    candidates = apply_thesis_floor(candidates, ctx.thesis.created_at)
+    candidates = apply_thesis_floor(candidates, ctx.thesis.case_changed_at or ctx.thesis.created_at)
     coverage.record_stage(STAGE_AFTER_THESIS_FLOOR, len(candidates))
 
     nw_matched = await match_thesis_news_watches(candidates, extract_news_watches(claims))
@@ -299,6 +344,7 @@ async def _process_monitoring_thesis(
                 signals_by_id,
                 filter_db,
                 now=now,
+                thesis=ctx.thesis,
             )
         coverage.record_stage(STAGE_AFTER_NOISE_FILTER, len(candidates))
     else:
@@ -330,11 +376,19 @@ async def _process_monitoring_thesis(
         coverage.record_stage(STAGE_AFTER_SAME_EVENT_MERGE, 0)
 
     # Phase 4: write session (persist events + apply_market_price + refresh_health + commit)
-    pending_alert = None
     async with session_factory() as write_db:
         current = await ctx.thesis.lock_current(write_db, ctx.holding.id, statuses=("active", "needs_review"))
         if current is None:
             logger.info("Discarding superseded daily check for thesis %s", ctx.thesis.id)
+            # A signal confirmation or map rebuild can change the interpretation
+            # without changing the written-case revision. This job still owns
+            # today's check in that case; don't acknowledge it without a receipt.
+            same_revision = _daily_cases(Thesis.id).where(
+                Thesis.id == ctx.thesis.id, Thesis.user_id == ctx.thesis.user_id,
+                Thesis.holding_id == ctx.holding.id, Thesis.case_changed_at == ctx.thesis.case_changed_at,
+            )
+            if await write_db.scalar(same_revision) is not None:
+                raise RuntimeError("Monitoring inputs changed during the daily check.")
             return
         live_thesis, live_holding = current
 
@@ -364,35 +418,82 @@ async def _process_monitoring_thesis(
             )
         coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
         coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
-        try:
-            await coverage.persist(write_db)
-        except Exception:
-            logger.exception(
-                "coverage.persist failed inline for thesis %s (events still committing)",
-                ctx.thesis.id,
-            )
+        # The receipt is the retry checkpoint; commit it with the events and alert.
+        await coverage.persist(write_db)
 
-        # Select from rows that were actually persisted, then email only after
-        # commit so a network hop cannot hold the transaction open.
-        from app.services.alerts import prepare_monitoring_alert
-
-        pending_alert = prepare_monitoring_alert(
-            email=live_thesis.user.email if live_thesis.user else None,
-            preferences=live_thesis.user.preferences if live_thesis.user else None,
-            ticker=ctx.holding.ticker,
-            status_before=status_before,
-            persisted_events=persisted_events,
+        outbox_id = await enqueue_monitoring_alert(
+            write_db, thesis=live_thesis, holding=live_holding,
+            status_before=status_before, persisted_events=persisted_events,
         )
 
         await write_db.commit()
+        return outbox_id
+
+
+async def _run_daily_case(ctx: MonitoringContext, session_factory, run_id: str, ticker_data: dict) -> str:
+    coverage = CoveragePassBuilder(
+        thesis_id=ctx.thesis.id, holding_id=ctx.holding.id,
+        run_id=run_id, triggered_by="monitoring_run",
+    )
+    try:
+        outbox_id = await _process_monitoring_thesis(
+            ctx=ctx, ticker_data=ticker_data, session_factory=session_factory,
+            coverage=coverage, now=coverage.started_at,
+        )
+    except Exception as exc:
+        await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).", snapshot=ctx.thesis)
+        raise
 
     # Phase 5: post-commit emails (no session held)
     # Immediate email is controlled only by newly persisted adverse evidence.
     # A derived score-band change must not bypass those evidence alert rules.
-    if pending_alert:
-        from app.services.alerts import send_monitoring_alert
+    if outbox_id is not None:
+        from app.services.email_outbox import deliver_email
 
-        await send_monitoring_alert(pending_alert)
+        await deliver_email(session_factory, outbox_id)
+    return coverage.status
+
+
+async def process_daily_monitoring(
+    thesis_id: uuid.UUID, session_factory: async_sessionmaker, period: str, *, revision: datetime | None,
+) -> None:
+    """Rehydrate one queued case, skipping stale work and committed retries."""
+    start = datetime.combine(date.fromisoformat(period), datetime.min.time(), tzinfo=timezone.utc)
+    run_id = f"daily:{period}"
+    if revision is not None and revision.tzinfo is None:
+        revision = revision.replace(tzinfo=timezone.utc)
+    async with session_factory() as db:
+        row = (await db.execute(_daily_cases(Thesis, Holding).where(Thesis.id == thesis_id))).one_or_none()
+        if row is None:
+            return
+        thesis, holding = row
+        snapshot = ThesisSnapshot.capture(thesis)
+        if snapshot.case_changed_at != revision:
+            return
+
+        # A late retry may cross midnight. Match its scheduled day explicitly,
+        # but also recognise untagged direct/legacy runs started that UTC day.
+        done = select(CoveragePass.id).where(
+            CoveragePass.thesis_id == thesis_id, CoveragePass.holding_id == holding.id,
+            CoveragePass.triggered_by == "monitoring_run", CoveragePass.finished_at.is_not(None),
+            CoveragePass.payload["status"].as_string().in_(("complete", "partial")),
+            CoveragePass.payload["error"].as_string().is_(None),
+            or_(
+                CoveragePass.run_id == run_id,
+                and_(
+                    ~CoveragePass.run_id.startswith("daily:"),
+                    CoveragePass.started_at >= start, CoveragePass.started_at < start + timedelta(days=1),
+                ),
+            ),
+        )
+        if snapshot.case_changed_at is not None:
+            done = done.where(CoveragePass.started_at >= snapshot.case_changed_at)
+        if await db.scalar(done.limit(1)):
+            return
+        ctx = MonitoringContext(thesis=snapshot, holding=_snapshot_holding(holding))
+
+    if await _run_daily_case(ctx, session_factory, run_id, {}) == "unavailable":
+        raise RuntimeError("No evidence sources were available.")
 
 
 async def run_monitoring():
@@ -405,11 +506,7 @@ async def run_monitoring():
     # instead of waiting for a portfolio-wide batch of company lookups.
     async with async_session() as prep_db:
         session_factory = _session_factory(prep_db.bind)
-        result = await prep_db.execute(
-            select(Thesis, Holding)
-            .join(Holding, (Holding.id == Thesis.holding_id) & (Holding.user_id == Thesis.user_id))
-            .where(Thesis.status.in_(["active", "needs_review"]), Thesis.invalidated_at.is_(None))
-        )
+        result = await prep_db.execute(_daily_cases(Thesis, Holding))
         contexts = [
             MonitoringContext(
                 thesis=ThesisSnapshot.capture(thesis), holding=_snapshot_holding(holding),
@@ -422,18 +519,10 @@ async def run_monitoring():
 
     ticker_data: dict[str, CompanyData | None] = {}
     for ctx in contexts:
-        coverage = CoveragePassBuilder(
-            thesis_id=ctx.thesis.id, holding_id=ctx.holding.id,
-            run_id=run_id, triggered_by="monitoring_run",
-        )
         try:
-            await _process_monitoring_thesis(
-                ctx=ctx, ticker_data=ticker_data, session_factory=session_factory,
-                coverage=coverage, now=coverage.started_at,
-            )
-        except Exception as exc:
+            await _run_daily_case(ctx, session_factory, run_id, ticker_data)
+        except Exception:
             logger.exception("Monitoring failed for thesis %s", ctx.thesis.id)
-            await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).", snapshot=ctx.thesis)
 
     elapsed = time.monotonic() - started
     logger.info(

@@ -3,8 +3,12 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
+from app.models.background_work import BackgroundWork
+from app.models.holding import Holding
 from app.models.thesis import Thesis
+from app.services.check_now import run_historical_audit
 from app.services.noise_filter import PrioritySuppressionResult
 
 
@@ -78,7 +82,7 @@ async def test_run_historical_audit_sets_status_empty_when_no_classified():
 
 @pytest.mark.asyncio
 async def test_run_historical_audit_sets_failed_on_exception():
-    """When pipeline raises, status is set to 'failed' and exception is NOT propagated."""
+    """Keep the failed status visible and signal the worker to retry."""
     thesis_id = uuid.uuid4()
 
     mock_thesis = MagicMock()
@@ -101,8 +105,8 @@ async def test_run_historical_audit_sets_failed_on_exception():
 
     with patch("app.services.check_now.load_active_decomposition", side_effect=RuntimeError("boom")):
         from app.services.check_now import _run_historical_audit_with_session
-        # Must not raise
-        await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
+        with pytest.raises(RuntimeError, match="boom"):
+            await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
 
     assert mock_thesis.historical_audit_status == "failed"
     mock_db.commit.assert_called()
@@ -138,103 +142,109 @@ async def test_run_historical_audit_marks_total_outage_failed_not_empty():
     ):
         from app.services.check_now import _run_historical_audit_with_session
 
-        await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
+        with pytest.raises(RuntimeError, match="No evidence sources"):
+            await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
 
     assert mock_thesis.historical_audit_status == "failed"
     persist.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_historical_audit_endpoint_returns_pending_when_status_is_none():
-    """Endpoint returns 'pending' when thesis has no audit result yet."""
-    from httpx import AsyncClient, ASGITransport
-    from app.main import app
-    from app.dependencies import get_current_user
+@pytest.fixture
+async def audit_case(db, test_user):
+    holding = Holding(user_id=test_user.id, ticker="TEST", name="Test", quantity=1, average_cost_basis=10)
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        user_id=test_user.id, holding_id=holding.id, status="active", why_own_it="Repeat orders.",
+        historical_audit_status="pending", case_changed_at=datetime.now(timezone.utc),
+    )
+    db.add(thesis)
+    await db.commit()
+    return thesis
 
-    thesis_id = uuid.uuid4()
 
-    mock_thesis = MagicMock()
-    mock_thesis.historical_audit_status = None
-    mock_thesis.historical_audit_results = None
-
-    mock_user = MagicMock()
-    mock_user.id = uuid.uuid4()
-
-    async def override_get_current_user():
-        return mock_user
-
-    with patch("app.routes.thesis._load_user_thesis", return_value=mock_thesis):
-        app.dependency_overrides[get_current_user] = override_get_current_user
-        try:
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                response = await client.get(
-                    f"/api/theses/{thesis_id}/historical-audit",
-                    headers={"Authorization": "Bearer test"},
-                )
-        finally:
-            app.dependency_overrides.pop(get_current_user, None)
+@pytest.mark.parametrize("status", [None, "pending"])
+async def test_historical_audit_endpoint_queues_missing_or_unfinished_work(client, db, audit_case, auth_headers, status):
+    thesis = audit_case
+    thesis.historical_audit_status = status
+    await db.commit()
+    with patch("app.services.check_now.run_historical_audit", new_callable=AsyncMock) as run:
+        response = await client.get(f"/api/theses/{thesis.id}/historical-audit", headers=auth_headers)
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["status"] == "pending"
-    assert body["results"] is None
+    assert response.json() == {"status": "pending", "results": None}
+    job = (await db.scalars(select(BackgroundWork))).one()
+    assert job.kind == "historical_audit" and job.status == "completed"
+    assert job.thesis_id == thesis.id and job.revision == thesis.case_changed_at
+    run.assert_awaited_once()
+    assert run.await_args.args == (thesis.id,)
+    assert run.await_args.kwargs["revision"] == thesis.case_changed_at
 
 
 @pytest.mark.asyncio
-async def test_historical_audit_endpoint_reschedules_pending_work_for_stale_guard():
-    """The worker decides whether pending work is fresh or stale; the endpoint
-    must schedule it so a process restart can actually reach that guard."""
-    from httpx import AsyncClient, ASGITransport
-    from app.main import app
-    from app.dependencies import get_current_user
+async def test_historical_audit_recovers_pending_work_and_rejects_stale_revision(db, audit_case, job_session_factory):
+    thesis = audit_case
+    with (
+        patch("app.services.check_now.settings.enable_first_pulse", True),
+        patch("app.services.check_now.load_active_decomposition", side_effect=RuntimeError("outage")) as load,
+    ):
+        await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=None)
+        load.assert_not_awaited()
+        with pytest.raises(RuntimeError, match="outage"):
+            await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=thesis.case_changed_at)
+    await db.refresh(thesis)
+    assert thesis.historical_audit_status == "failed"
 
-    thesis_id = uuid.uuid4()
-    mock_thesis = MagicMock()
-    mock_thesis.historical_audit_status = "pending"
-    mock_thesis.historical_audit_results = None
-    mock_user = MagicMock()
-    mock_user.id = uuid.uuid4()
 
-    async def override_get_current_user():
-        return mock_user
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("completed_status", ["ready", "partial", "empty"])
+async def test_run_historical_audit_skips_when_already_completed(
+    db, audit_case, job_session_factory, completed_status, enabled,
+):
+    thesis = audit_case
+    thesis.historical_audit_status = completed_status
+    await db.commit()
+    with (
+        patch("app.services.check_now.settings.enable_first_pulse", enabled),
+        patch("app.services.check_now.collect_monitoring_sources") as collect,
+    ):
+        await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=thesis.case_changed_at)
+    collect.assert_not_awaited()
+    await db.refresh(thesis)
+    assert thesis.historical_audit_status == completed_status
+
+
+async def test_disabled_audit_ends_polling_only_for_the_requested_revision(db, audit_case, job_session_factory):
+    thesis = audit_case
+    with patch("app.services.check_now.settings.enable_first_pulse", False):
+        await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=None)
+        await db.refresh(thesis)
+        assert thesis.historical_audit_status == "pending"
+        await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=thesis.case_changed_at)
+    await db.refresh(thesis)
+    assert thesis.historical_audit_status == "failed"
+
+
+async def test_audit_retries_if_reconfirmation_supersedes_snapshot(db, audit_case, job_session_factory):
+    thesis = audit_case
+
+    async def reconfirm(*, coverage, **kwargs):
+        async with job_session_factory() as editor:
+            await editor.execute(update(Thesis).where(Thesis.id == thesis.id).values(
+                interpretation={"watch_hints": ["orders"]}, historical_audit_status=None,
+            ))
+            await editor.commit()
+        coverage.record_source("edgar_8k", queried=True, candidates_returned=0)
+        return None, []
 
     with (
-        patch("app.routes.thesis._load_user_thesis", return_value=mock_thesis),
-        patch("app.services.check_now.run_historical_audit", new_callable=AsyncMock) as mock_run,
+        patch("app.services.check_now.settings.enable_first_pulse", True),
+        patch("app.services.check_now.collect_monitoring_sources", side_effect=reconfirm),
+        pytest.raises(RuntimeError, match="still unfinished"),
     ):
-        app.dependency_overrides[get_current_user] = override_get_current_user
-        try:
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                response = await client.get(
-                    f"/api/theses/{thesis_id}/historical-audit",
-                    headers={"Authorization": "Bearer test"},
-                )
-        finally:
-            app.dependency_overrides.pop(get_current_user, None)
-
-    assert response.status_code == 200
-    mock_run.assert_awaited_once_with(thesis_id)
-
-
-@pytest.mark.asyncio
-async def test_run_historical_audit_skips_when_already_ready():
-    """If status is already 'ready', the function returns without touching the pipeline."""
-    thesis_id = uuid.uuid4()
-
-    mock_thesis = MagicMock()
-    mock_thesis.id = thesis_id
-    mock_thesis.holding_id = uuid.uuid4()
-    mock_thesis.historical_audit_status = "ready"
-
-    mock_db = AsyncMock()
-    result = MagicMock()
-    result.scalar_one_or_none.return_value = mock_thesis
-    mock_db.execute = AsyncMock(return_value=result)
-
-    with patch("app.services.monitoring_sources.fetch_company_data") as mock_fetch:
-        from app.services.check_now import _run_historical_audit_with_session
-        await _run_historical_audit_with_session(mock_db, thesis_id=thesis_id)
-        mock_fetch.assert_not_called()
+        await run_historical_audit(thesis.id, session_factory=job_session_factory, revision=thesis.case_changed_at)
+    await db.refresh(thesis)
+    assert thesis.historical_audit_status is None
 
 
 @pytest.mark.asyncio

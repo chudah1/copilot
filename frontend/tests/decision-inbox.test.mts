@@ -84,6 +84,41 @@ function earnings(holdingId: string, daysUntil: number): UpcomingEarnings {
   };
 }
 
+test("a replacement cannot inherit the old case’s check or pending decision", () => {
+  const old = thesis("a", { id: "old", status: "invalidated" });
+  const current = thesis("a", { created_at: "2026-07-10T12:00:00Z" });
+  const checked = "2026-07-09T12:00:00Z";
+  const previousPulse = {
+    ...pulse("a", "review", 100), last_checked_at: checked, latest_event_at: checked,
+    unresolved_event_count: 1, last_check_now_at: checked, last_check_now_events: 1,
+    last_check_now_status: "complete" as const, coverage_status: "complete" as const,
+  };
+  const inbox = buildDecisionInbox({
+    holdings: [holding("a", 100)], theses: [current, old], pulses: [previousPulse], upcomingEarnings: [], now: NOW,
+  });
+  assert.equal(inbox.thesesByHoldingId.a.id, current.id);
+  assert.equal(inbox.pulsesByHoldingId.a.last_checked_at, null);
+  assert.equal(inbox.pulsesByHoldingId.a.last_check_now_at, null);
+  assert.equal(inbox.pulsesByHoldingId.a.coverage_status, null);
+  assert.equal(inbox.counts.needsDecision, 0);
+  assert.equal(previousPulse.last_checked_at, checked);
+});
+
+test("a rewrite resets freshness but subsequent non-writing updates preserve it", () => {
+  const check = { ...pulse("a", "intact", 0), last_checked_at: "2026-07-08T12:00:00Z" };
+  const inbox = (item: Thesis) => buildDecisionInbox({
+    holdings: [holding("a", 100)], theses: [item], pulses: [check], upcomingEarnings: [], now: NOW,
+  });
+  const rewritten = thesis("a", { case_changed_at: "2026-07-09T12:00:00Z" });
+  assert.equal(inbox(rewritten).pulsesByHoldingId.a.last_checked_at, null);
+  const reviewed = thesis("a", { case_changed_at: "2026-07-07T12:00:00Z" });
+  assert.equal(inbox(reviewed).pulsesByHoldingId.a.last_checked_at, check.last_checked_at);
+  const closed = inbox(thesis("a", { status: "invalidated" }));
+  assert.equal(closed.counts.needsWrittenCase, 1);
+  assert.equal(closed.thesesByHoldingId.a, undefined);
+  assert.equal(closed.pulsesByHoldingId.a, undefined);
+});
+
 test("orders the inbox by decision need before urgency and writing gaps", () => {
   const result = buildDecisionInbox({
     holdings: [holding("missing", 500), holding("watch", 200), holding("review-low", 100), holding("review-high", 50)],

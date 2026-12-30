@@ -1,3 +1,4 @@
+from datetime import timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,6 +21,13 @@ class MockGateway:
     def __init__(self, result: ReasoningResult):
         self._result = result
         self.run = AsyncMock(return_value=result)
+
+
+@pytest.fixture
+def audit(monkeypatch):
+    run = AsyncMock()
+    monkeypatch.setattr("app.services.check_now.run_historical_audit", run)
+    return run
 
 
 async def test_create_thesis(client, auth_headers, holding):
@@ -180,13 +188,9 @@ async def test_update_thesis_rebuilds_case_map(client, auth_headers, holding, db
     ))
     await db.commit()
 
-    rebuilt: list[str] = []
-
-    async def fake_rebuild(updated_thesis_id, _session_factory):
-        rebuilt.append(str(updated_thesis_id))
-
+    fake_rebuild = AsyncMock()
     monkeypatch.setattr(
-        "app.routes.thesis.rebuild_decomposition_for_thesis",
+        "app.services.decomposition.rebuild_decomposition_for_thesis",
         fake_rebuild,
     )
 
@@ -205,23 +209,37 @@ async def test_update_thesis_rebuilds_case_map(client, auth_headers, holding, db
     assert response.json()["status"] == "active"
     assert response.json()["confidence"] == "high"
     assert response.json()["must_remain_true"] == "Demand remains strong."
-    assert rebuilt == [thesis_id]
+    fake_rebuild.assert_awaited_once()
+    assert str(fake_rebuild.await_args.args[0]) == thesis_id
 
     await db.refresh(thesis)
-    refreshed = thesis
-    assert refreshed.historical_audit_status is None
-    assert refreshed.historical_audit_results is None
+    assert thesis.historical_audit_status is None
+    assert thesis.historical_audit_results is None
+    assert fake_rebuild.await_args.kwargs["revision"] == thesis.case_changed_at.replace(tzinfo=timezone.utc)
+
+    # The first job has not published a map: a second edit still needs its own job.
+    response = await client.put(
+        f"/api/theses/{thesis_id}", json={"why_own_it": "A newer case."}, headers=auth_headers,
+    )
+    assert response.status_code == 200
+    await db.refresh(thesis)
+    assert fake_rebuild.await_count == 2
+    assert fake_rebuild.await_args.kwargs["revision"] == thesis.case_changed_at.replace(tzinfo=timezone.utc)
+    assert fake_rebuild.await_args_list[0].kwargs["revision"] != fake_rebuild.await_args.kwargs["revision"]
 
 
 async def test_rebuild_decomposition_supersedes_the_old_case_map(
-    db, job_session_factory, test_user, monkeypatch
+    client, auth_headers, db, job_session_factory, test_user, monkeypatch,
 ):
     from sqlalchemy import select
 
+    from app.config import settings
+    from app.models.background_work import BackgroundWork
     from app.models.holding import Holding
     from app.models.thesis import Thesis
     from app.models.thesis_decomposition import ThesisDecomposition
     from app.services import decomposition as service
+    from app.services.background_work import run_work
 
     holding = Holding(
         ticker="NOW",
@@ -253,23 +271,33 @@ async def test_rebuild_decomposition_supersedes_the_old_case_map(
     await db.commit()
     thesis_id = thesis.id
 
-    async def fake_generate(*, db, thesis, holding):
-        replacement = ThesisDecomposition(
-            thesis_id=thesis.id,
-            version=2,
-            status="confirmed",
-        )
-        db.add(replacement)
-        await db.flush()
-        await db.commit()
-        return service.PersistedDecompositionResult(
-            status="confirmed",
-            message=None,
-            decomposition=replacement,
-        )
-
-    monkeypatch.setattr(service, "generate_decomposition_for_thesis", fake_generate)
-    await service.rebuild_decomposition_for_thesis(thesis_id, job_session_factory)
+    monkeypatch.setattr(settings, "run_work_inline", False)
+    response = await client.put(
+        f"/api/theses/{thesis_id}", json={"why_own_it": "A new case."}, headers=auth_headers,
+    )
+    assert response.status_code == 200
+    job = (await db.scalars(select(BackgroundWork))).one()
+    assert job.kind == "rebuild" and job.status == "pending"
+    revision = job.revision
+    await db.refresh(old)
+    assert old.status == "superseded"
+    gateway = MockGateway(ReasoningResult(
+        success=False, status="failed", provider="test", model=None, prompt_version=None,
+        normalized_output=None, raw_output=None, confidence=None, latency_ms=None,
+        failure_reason="No model result", retryable=False,
+    ))
+    monkeypatch.setattr(service, "get_reasoning_gateway", lambda: gateway)
+    await service.rebuild_decomposition_for_thesis(thesis_id, job_session_factory, revision=None)
+    gateway.run.assert_not_awaited()
+    gateway.run.side_effect = RuntimeError("transient failure")
+    with pytest.raises(RuntimeError, match="transient failure"):
+        await service.rebuild_decomposition_for_thesis(thesis_id, job_session_factory, revision=revision)
+    gateway.run.side_effect = None
+    gateway.run.reset_mock()
+    assert await run_work(job_session_factory, job.id) == "completed"
+    # Losing the acknowledgement after publication must not create version 3.
+    await service.rebuild_decomposition_for_thesis(thesis_id, job_session_factory, revision=revision)
+    gateway.run.assert_awaited_once()
 
     db.expire_all()
     rows = await db.execute(
@@ -278,7 +306,7 @@ async def test_rebuild_decomposition_supersedes_the_old_case_map(
         .order_by(ThesisDecomposition.version)
     )
     versions = list(rows.scalars().all())
-    assert [item.status for item in versions] == ["superseded", "confirmed"]
+    assert [item.status for item in versions] == ["superseded", "partially_confirmed"]
 
 
 async def test_list_current_theses_returns_latest_current_per_holding(client, auth_headers, holding):
@@ -310,6 +338,57 @@ async def test_list_current_theses_returns_latest_current_per_holding(client, au
     assert len(data) == 1
     assert data[0]["holding_id"] == holding["id"]
     assert data[0]["status"] == "needs_review"
+
+
+async def test_retired_reason_cannot_overwrite_its_replacement(client, auth_headers, holding):
+    base = {"holding_id": holding["id"], "status": "active", "why_own_it": "Old case",
+            "what_would_change_my_mind": "Demand falls."}
+    old = (await client.post("/api/theses", json=base, headers=auth_headers)).json()
+    path = f"/api/theses/{old['id']}"
+    assert (await client.post(path + "/invalidate", json={"reason": "No longer true."},
+                              headers=auth_headers)).status_code == 200
+    replacement = await client.post("/api/theses", json={**base, "why_own_it": "New case"}, headers=auth_headers)
+    assert replacement.status_code == 201
+    stale = await client.put(path, json={"status": "active", "why_own_it": "Lost edit"}, headers=auth_headers)
+    assert stale.status_code == 409
+    assert (await client.get(path, headers=auth_headers)).json()["why_own_it"] == "Old case"
+    assert (await client.get("/api/theses/current", headers=auth_headers)).json() == [replacement.json()]
+
+
+async def test_conflicting_edit_preserves_the_newer_case(client, auth_headers, holding):
+    base = {"holding_id": holding["id"], "why_own_it": "Original", "what_would_change_my_mind": "Demand falls."}
+    old = (await client.post("/api/theses", json=base, headers=auth_headers)).json()
+    path = f"/api/theses/{old['id']}"
+    change = {"expected_updated_at": old["updated_at"], "must_remain_true": "Contracts renew."}
+    edit = await client.put(path, json=change, headers=auth_headers)
+    assert edit.status_code == 200 and edit.json()["case_changed_at"]
+    assert edit.json()["updated_at"] != old["updated_at"]
+    stale = await client.put(path, json={**change, "must_remain_true": "Oops"}, headers=auth_headers)
+    assert stale.status_code == 409
+    status = await client.put(path, json={"status": "active"}, headers=auth_headers)
+    assert status.json()["case_changed_at"] == edit.json()["case_changed_at"]
+    assert status.json()["must_remain_true"] == "Contracts renew."
+    for value in ("invalidated", "arbitrary"):
+        assert (await client.put(path, json={"status": value}, headers=auth_headers)).status_code == 422
+
+
+async def test_slow_case_map_cannot_replace_a_newer_reason(client, auth_headers, holding, monkeypatch):
+    base = {"holding_id": holding["id"], "why_own_it": "Original", "what_would_change_my_mind": "Demand falls."}
+    old = (await client.post("/api/theses", json=base, headers=auth_headers)).json()
+    path = f"/api/theses/{old['id']}"
+
+    async def delayed_reply(_request):
+        assert (await client.put(path, json={"why_own_it": "Changed"}, headers=auth_headers)).status_code == 200
+        return ReasoningResult(success=False, status="failed", provider="offline", model=None, prompt_version=None,
+                               normalized_output=None, raw_output=None, confidence=None, latency_ms=None,
+                               failure_reason="unavailable", retryable=False)
+
+    gateway = AsyncMock()
+    gateway.run.side_effect = delayed_reply
+    monkeypatch.setattr("app.services.decomposition.get_reasoning_gateway", lambda: gateway)
+    result = await client.post(path + "/decompose", headers=auth_headers)
+    assert result.status_code == 409
+    assert (await client.get(path + "/decomposition", headers=auth_headers)).status_code == 404
 
 
 async def test_invalidate_thesis(client, auth_headers, holding):
@@ -542,7 +621,7 @@ async def test_get_latest_decomposition_returns_nested_structure(client, auth_he
         assert "entities" in data["claims"][0]
 
 
-async def test_get_latest_decomposition_returns_confirmed_decomposition(client, auth_headers, holding):
+async def test_get_latest_decomposition_returns_confirmed_decomposition(client, auth_headers, holding, audit):
     create = await client.post(
         "/api/theses",
         json={
@@ -621,6 +700,8 @@ async def test_get_latest_decomposition_returns_confirmed_decomposition(client, 
         headers=auth_headers,
     )
     assert confirm_response.status_code == 200
+    audit.assert_awaited_once()
+    assert str(audit.await_args.args[0]) == thesis_id
 
     latest_response = await client.get(f"/api/theses/{thesis_id}/decomposition", headers=auth_headers)
     assert latest_response.status_code == 200
@@ -634,6 +715,63 @@ async def test_get_latest_decomposition_returns_confirmed_decomposition(client, 
 async def test_get_latest_decomposition_returns_404_when_missing(client, auth_headers):
     response = await client.get("/api/theses/00000000-0000-0000-0000-000000000000/decomposition", headers=auth_headers)
     assert response.status_code == 404
+
+
+async def test_confirmation_and_audit_share_one_commit(
+    client, auth_headers, db, holding, test_user, job_session_factory, monkeypatch, audit,
+):
+    from fastapi import HTTPException
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.models.background_work import BackgroundWork
+    from app.models.thesis import Thesis
+    from app.models.thesis_decomposition import ThesisDecomposition
+    from app.services.background_work import enqueue_work, run_work
+
+    monkeypatch.setattr(settings, "run_work_inline", False)
+    thesis = Thesis(
+        user_id=test_user.id, holding_id=holding["id"], status="active", why_own_it="Sales grow.",
+        interpretation={"watch_hints": ["old"]}, historical_audit_status="ready",
+        historical_audit_results=[{"description": "old"}],
+    )
+    db.add(thesis)
+    await db.flush()
+    old = ThesisDecomposition(thesis_id=thesis.id, version=1, status="confirmed")
+    db.add(old)
+    await db.commit()
+    url = f"/api/theses/{thesis.id}/decomposition/confirm"
+    body = {"decomposition_id": str(old.id)}
+
+    async def fail_after_enqueue(*args, **kwargs):
+        await enqueue_work(*args, **kwargs)
+        raise HTTPException(503, "Save interrupted")
+
+    with patch("app.routes.thesis.enqueue_work", side_effect=fail_after_enqueue):
+        assert (await client.post(url, headers=auth_headers, json=body)).status_code == 503
+    await db.refresh(thesis)
+    await db.refresh(old)
+    assert old.status == "confirmed" and thesis.interpretation == {"watch_hints": ["old"]}
+    assert thesis.historical_audit_status == "ready"
+    assert await db.scalar(select(BackgroundWork.id)) is None
+
+    assert (await client.post(url, headers=auth_headers, json=body)).status_code == 200
+    await db.refresh(thesis)
+    assert thesis.interpretation is None
+    assert thesis.historical_audit_status is None and thesis.historical_audit_results is None
+    job = (await db.scalars(select(BackgroundWork))).one()
+    assert (job.kind, job.thesis_id, job.status) == ("historical_audit", thesis.id, "pending")
+    audit.assert_not_awaited()
+
+    # A completed audit must survive a delayed job and an identical confirmation.
+    thesis.historical_audit_status = "empty"
+    await db.commit()
+    assert await run_work(job_session_factory, job.id) == "completed"
+    assert (await client.post(url, headers=auth_headers, json=body)).status_code == 200
+    await db.refresh(thesis)
+    assert thesis.historical_audit_status == "empty"
+    assert (await db.scalars(select(BackgroundWork.id))).one() == job.id
+    audit.assert_not_awaited()
 
 
 async def test_decompose_failure_falls_back_to_monitorable_floor(client, auth_headers, holding):
@@ -1093,7 +1231,7 @@ async def test_internal_kpi_proxy_requires_review_and_does_not_auto_activate(cli
     assert signal["signal_config_json"]["proxy_review_required"] is True
 
 
-async def test_confirm_decomposition_activates_proxy_signal_and_updates_status(client, auth_headers, holding):
+async def test_confirm_decomposition_activates_proxy_signal_and_updates_status(client, auth_headers, holding, audit):
     create = await client.post(
         "/api/theses",
         json={
@@ -1845,7 +1983,9 @@ async def test_decompose_adds_fallback_credit_and_usage_watches_when_model_misse
     assert "merchant growth stalls and repeat usage weakens materially" in watch_fors
 
 
-async def test_confirm_decomposition_can_reject_active_signal_and_clear_interpretation(client, auth_headers, holding):
+async def test_confirm_decomposition_can_reject_active_signal_and_clear_interpretation(
+    client, auth_headers, holding, audit,
+):
     create = await client.post(
         "/api/theses",
         json={

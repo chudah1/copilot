@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.services.macro_series import DRIVER_NEWS, mentions_series, series_for_signal
+from app.services.model_usage import measured_call
 from app.services.news_watch import expand_watch_queries
 from app.services.reasoning.simple_cache import TTLCache
 from app.services.text_cleaning import clean_text
@@ -406,7 +407,7 @@ async def _run_grounded_search(
 ) -> tuple[str, set[str]]:
     from google.genai import types
 
-    search_response = await asyncio.to_thread(
+    call = asyncio.to_thread(
         client.models.generate_content,
         model=_GEMINI_MODEL,
         contents=prompt,
@@ -415,6 +416,7 @@ async def _run_grounded_search(
             temperature=0.1,
         ),
     )
+    search_response = await measured_call("gemini", "news_search", _GEMINI_MODEL, call)
 
     raw_text = (getattr(search_response, "text", "") or "").strip()
     grounded_urls: set[str] = set()
@@ -562,7 +564,7 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
             .replace("__SIGNALS__", signals_text)
             .replace("__RAW__", "\n\n".join(raw_sections))
         )
-        extraction_response = await asyncio.to_thread(
+        call = asyncio.to_thread(
             client.models.generate_content,
             model=_GEMINI_MODEL,
             contents=extraction_prompt,
@@ -572,6 +574,7 @@ or clearly a roundup / market-recap / "why the stock moved" explainer where the 
                 response_schema=_NewsResponse,
             ),
         )
+        extraction_response = await measured_call("gemini", "news_extraction", _GEMINI_MODEL, call)
 
         extraction_text = (getattr(extraction_response, "text", "") or "").strip()
         items = _parse_news_response_tolerant(extraction_text, diagnostics=details)

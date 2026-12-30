@@ -32,6 +32,7 @@ from datetime import datetime
 from typing import Any
 
 from app.config import settings
+from app.services.model_usage import measured_call
 from app.services.noise_filter import evidence_date, thesis_floor
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ async def _judge_one(
         summary=summary[:500],
     )
 
-    response = await client.chat.completions.create(
+    call = client.chat.completions.create(
         model=_RELEVANCE_MODEL,
         messages=[{"role": "user", "content": prompt}],
         # Enough budget for the extra `reason` string (up to ~30 words) plus
@@ -155,6 +156,7 @@ async def _judge_one(
         response_format={"type": "json_object"},
         timeout=15.0,
     )
+    response = await measured_call("openai", "thesis_relevance", _RELEVANCE_MODEL, call)
     raw = (response.choices[0].message.content or "{}").strip()
     try:
         parsed = json.loads(raw)

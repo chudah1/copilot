@@ -11,6 +11,7 @@ import { Bell, ChevronRight, X, BookOpenText, BriefcaseBusiness, CircleUserRound
 import useSWR from "swr";
 import { useAuth } from "@/lib/auth";
 import { fetcher } from "@/lib/api";
+import { useDashboardOverview } from "@/lib/dashboard-overview";
 import { positionMonitoringHref } from "@/lib/position-links";
 import type { PortfolioPulse, HoldingPulse } from "@/types";
 import { MarketingNav } from "@/app/_mkt/nav";
@@ -96,11 +97,15 @@ export function Navbar() {
   const pathname = usePathname();
   const showAuthenticatedNav = !isLoading && isAuthenticated;
 
-  const { data: pulse, error, mutate } = useSWR<PortfolioPulse>(
-    showAuthenticatedNav ? "/api/portfolio/pulse" : null,
+  const onDashboard = pathname === "/dashboard";
+  const overview = useDashboardOverview({ enabled: showAuthenticatedNav && onDashboard, refreshInterval: 60_000 });
+  const standalone = useSWR<PortfolioPulse>(
+    showAuthenticatedNav && !onDashboard ? "/api/portfolio/pulse" : null,
     fetcher,
-    { refreshInterval: 60 * 1000 }
+    { refreshInterval: 60_000 }
   );
+  const pulse = onDashboard ? overview.data?.pulse : standalone.data;
+  const { error, mutate } = onDashboard ? overview : standalone;
   const reviews = {
     items: evidenceQueue(pulse?.pulses ?? []),
     loading: !pulse,

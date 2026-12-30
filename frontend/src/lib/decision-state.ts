@@ -32,12 +32,44 @@ export function ageInDays(dateString: string, now = Date.now()) {
   return Math.max(0, Math.floor((now - then) / (1000 * 60 * 60 * 24)));
 }
 
+export function isCurrentThesis(thesis: Thesis | undefined): thesis is Thesis {
+  return Boolean(thesis && !thesis.invalidated_at &&
+    (thesis.status === "active" || thesis.status === "draft" || thesis.status === "needs_review"));
+}
+
+// A holding can outlive several written cases. A review or a confidence change
+// advances updated_at but does not invalidate an otherwise relevant check.
+export function pulseForCase(pulse: HoldingPulse, thesis: Thesis | undefined): HoldingPulse | undefined {
+  if (!isCurrentThesis(thesis) || pulse.holding_id !== thesis.holding_id) return undefined;
+  const since = Date.parse(thesis.case_changed_at ?? thesis.created_at);
+  const stale = (date?: string | null) => Boolean(date && !(Date.parse(date) >= since));
+  const staleCheck = stale(pulse.last_checked_at);
+  const staleManual = stale(pulse.last_check_now_at);
+  const staleEvidence = pulse.pulse_basis === "evidence" && stale(pulse.latest_event_at);
+  if (!staleCheck && !staleManual && !staleEvidence) return pulse;
+
+  return {
+    ...pulse,
+    ...(staleCheck && {
+      last_checked_at: null,
+      sources_count: null,
+      coverage_status: !staleManual && pulse.last_check_now_at ? pulse.last_check_now_status : null,
+    }),
+    ...(staleManual && { last_check_now_at: null, last_check_now_status: null, last_check_now_events: null }),
+    ...(staleEvidence && {
+      pulse_status: "intact" as const, pulse_basis: "none" as const, reason: "",
+      latest_event_at: null, latest_event_summary: null, assumption_label: null,
+      unresolved_event_count: 0, recent_event_count: 0, urgency_score: 0,
+    }),
+  };
+}
+
 export function getDecisionState(args: {
   thesis?: Thesis;
   pulse?: HoldingPulse | null;
 }): DecisionState {
   const { thesis, pulse } = args;
-  if (!thesis?.why_own_it.trim()) {
+  if (!isCurrentThesis(thesis) || !thesis.why_own_it.trim()) {
     return { kind: "needs_written_case", label: "Needs a written case", priority: 2 };
   }
   if ((pulse?.pulse_basis !== "case_review" && pulse?.pulse_status === "review") || thesis.status === "needs_review") {
@@ -53,7 +85,7 @@ export function getCaseReviewPressure(
   thesis: Thesis | undefined,
   options?: { now?: number },
 ): CaseReviewPressure | null {
-  if (!thesis) return null;
+  if (!isCurrentThesis(thesis)) return null;
 
   const daysOld = ageInDays(thesis.updated_at, options?.now);
   const cadenceDays = Math.max(thesis.review_cadence_days || 30, 14);
@@ -79,7 +111,7 @@ export function classifyCaseQuality(
   thesis: Thesis | undefined,
   options?: { now?: number },
 ): CaseQuality {
-  if (!thesis?.why_own_it.trim()) {
+  if (!isCurrentThesis(thesis) || !thesis.why_own_it.trim()) {
     return {
       kind: "missing",
       rank: 0,

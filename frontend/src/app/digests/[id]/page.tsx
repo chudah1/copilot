@@ -6,6 +6,7 @@ import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { api, fetcher } from "@/lib/api";
+import { useInvalidateDashboardOverview } from "@/lib/dashboard-overview";
 import { AppShell } from "@/components/layout/app-shell";
 import { currentDigestActions, digestStatusLabel, savedDigestActions } from "@/lib/digest-status";
 import { formatDate } from "@/lib/utils";
@@ -53,6 +54,7 @@ export default function DigestDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { data: digest, error } = useSWR<Digest>(`/api/digests/${id}`, fetcher);
   const { mutate } = useSWRConfig();
+  const invalidateOverview = useInvalidateDashboardOverview();
   const [hiding, setHiding] = useState<string | null>(null);
   const saved = digest ? savedDigestActions(digest) : [];
   const hasWrite = saved.some(action => action.kind === "write");
@@ -71,6 +73,7 @@ export default function DigestDetailPage() {
     setHiding(key);
     try {
       await api.post("/api/dashboard/open-loops/dismiss", { loop_key: key, dismiss_for_days: 7 });
+      void invalidateOverview();
       await loops.mutate(current => current?.filter(loop => loop.loop_key !== key), { revalidate: false });
       toast.success("Follow-up hidden for a week.");
     } catch {

@@ -6,6 +6,7 @@ import anthropic
 
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -147,12 +148,13 @@ def _parse_digest_response(text: str) -> dict[str, Any]:
 
 async def _call_anthropic_digest(prompt: str) -> dict[str, Any]:
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-    response = await client.messages.create(
+    call = client.messages.create(
         model=settings.anthropic_model,
         max_tokens=1024,
         messages=[{"role": "user", "content": prompt}],
         timeout=30.0,
     )
+    response = await measured_call("anthropic", "digest", settings.anthropic_model, call)
     return _parse_digest_response(response.content[0].text)
 
 
@@ -160,7 +162,7 @@ async def _call_openai_digest(prompt: str) -> dict[str, Any]:
     from openai import AsyncOpenAI
 
     client = AsyncOpenAI(api_key=settings.openai_api_key)
-    response = await client.chat.completions.create(
+    call = client.chat.completions.create(
         model=settings.openai_fast_model,
         max_completion_tokens=2048,
         extra_body={"reasoning_effort": "low"},
@@ -168,6 +170,7 @@ async def _call_openai_digest(prompt: str) -> dict[str, Any]:
         messages=[{"role": "user", "content": prompt}],
         timeout=30.0,
     )
+    response = await measured_call("openai", "digest", settings.openai_fast_model, call)
     return _parse_digest_response(response.choices[0].message.content or "")
 
 

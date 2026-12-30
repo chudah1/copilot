@@ -3,6 +3,7 @@ import logging
 from openai import AsyncOpenAI
 
 from app.config import settings
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ async def embed_text_map(
 
     try:
         client = AsyncOpenAI(api_key=settings.openai_api_key)
-        response = await client.embeddings.create(model=model, input=unique)
+        response = await measured_call("openai", "embeddings", model, client.embeddings.create(model=model, input=unique))
     except Exception as exc:  # pragma: no cover - network/SDK failure path
         logger.warning("Embedding request failed: %s", type(exc).__name__)
         return {}

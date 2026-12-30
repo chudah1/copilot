@@ -12,6 +12,14 @@ from tests.eval.research_evidence import REGISTERED_NAMES, fixed_evidence
 
 
 def _reply(replay: Replay) -> idea_research._Envelope:
+    if replay.event_subjects is not None:
+        return idea_research._Envelope.model_validate({
+            "intent": {"kind": replay.kind, "metric": replay.metric},
+            "idea": {"period": None, "companies": [
+                {"ticker": ticker, "name": name, "subject": subject}
+                for (ticker, name), subject in zip(replay.companies, replay.event_subjects, strict=True)
+            ]},
+        })
     return idea_research._Envelope.model_validate({
         "intent": {"kind": replay.kind, "metric": replay.metric},
         "idea": {
@@ -109,9 +117,10 @@ async def evaluate(case: Case, *, live: bool = False) -> dict:
 
     result = {"id": case.id, "group": case.group, "expected": case.expect.mode,
               "actual": actual, "attempts": len(replies), "errors": errors}
-    if live and case.expect.mode in _INTENT:
-        # Measure the first proposal separately from server corrections.
-        first = replies[0] if replies else None
+    if live and replies and case.expect.mode in _INTENT:
+        # No proposal to grade on a deterministic route. A failed attempt
+        # still counts, even if a retry or server correction saves the answer.
+        first = replies[0]
         result["intent_correct"] = bool(first and first.idea is not None and
                                         first.intent.kind == _INTENT[case.expect.mode] and
                                         first.intent.metric == case.expect.metric)
@@ -130,6 +139,10 @@ async def run(cases=CASES, *, live=False) -> dict:
     report = {
         "mode": "live_model_fixed_evidence" if live else "offline_replay",
         "overall": _score([not r["errors"] for r in rows]),
+        "outline": {
+            "zero_call_cases": sum(r["attempts"] == 0 for r in rows),
+            "total_attempts": sum(r["attempts"] for r in rows),
+        },
         "groups": {group: _score([not r["errors"] for r in rows if r["group"] == group])
                    for group in sorted({r["group"] for r in rows})},
         "cases": rows,

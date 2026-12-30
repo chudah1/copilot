@@ -15,7 +15,7 @@ class CreateThesisRequest(BaseModel):
     ai_summary: str | None = None
     interpretation: dict[str, Any] | None = None
     source: str = "user"
-    status: str = "draft"
+    status: Literal["active", "draft", "needs_review"] = "draft"
 
     @field_validator("what_would_change_my_mind")
     @classmethod
@@ -130,11 +130,13 @@ class ThesisResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     invalidated_at: datetime | None
+    case_changed_at: datetime | None = None
     invalidation_reason: str | None
     model_config = {"from_attributes": True}
 
 
 class UpdateThesisRequest(BaseModel):
+    expected_updated_at: datetime | None = None
     thesis_kind: str | None = None
     why_own_it: str | None = None
     must_remain_true: str | None = None
@@ -144,7 +146,7 @@ class UpdateThesisRequest(BaseModel):
     ai_summary: str | None = None
     interpretation: dict[str, Any] | None = None
     source: str | None = None
-    status: str | None = None
+    status: Literal["active", "draft", "needs_review"] | None = None
 
     @field_validator("what_would_change_my_mind")
     @classmethod

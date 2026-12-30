@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, update
 
 from app.jobs.quarterly_review_prep import run_quarterly_review_prep
 from app.models.conviction_log_entry import ConvictionLogEntry
@@ -215,6 +217,66 @@ async def test_current_quarter_position_is_not_immediately_due_for_quarterly_rev
     assert next_review.quarter == "2026-Q4"
     assert [item.ticker for item in next_items] == ["NOW"]
     assert next_review.status == "pending"
+
+
+async def test_rewrite_restarts_quarterly_review_age(db, test_user):
+    holding = await _create_holding(db, test_user, ticker="REWRITE")
+    thesis = await _create_thesis(db, test_user, holding)
+    thesis.case_changed_at = datetime(2026, 7, 18, tzinfo=timezone.utc)
+    await db.commit()
+
+    _, items = await build_current_review_snapshot(db, user_id=test_user.id, now=thesis.case_changed_at)
+    assert items == []
+    _, items = await build_current_review_snapshot(
+        db, user_id=test_user.id, now=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    )
+    assert [item.reason_age_days for item in items] == [75]
+
+
+async def test_quarterly_answers_stay_with_their_original_reason(db, test_user):
+    holding = await _create_holding(db, test_user, ticker="HISTORY")
+    old = await _create_thesis(db, test_user, holding)
+    now = datetime(2026, 7, 10, tzinfo=timezone.utc)
+    previous, _, _ = await submit_quarterly_review_response(
+        db, user_id=test_user.id, holding_id=holding.id, response_value="no", now=now,
+    )
+    old.status = "invalidated"
+    await db.flush()
+    current = await _create_thesis(db, test_user, holding)
+
+    _, items = await build_current_review_snapshot(db, user_id=test_user.id, now=now)
+    assert [(item.thesis_id, item.response) for item in items] == [(current.id, None)]
+    answer, _, _ = await submit_quarterly_review_response(
+        db, user_id=test_user.id, holding_id=holding.id, response_value="probably", now=now,
+    )
+    assert answer.id != previous.id
+    await db.refresh(previous)
+    assert previous.thesis_id == old.id and previous.response == "no"
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "invalidated"},
+    {"case_changed_at": datetime(2026, 7, 9, tzinfo=timezone.utc)},
+])
+async def test_stale_quarterly_snapshot_cannot_modify_changed_thesis(db, test_user, change):
+    holding = await _create_holding(db, test_user, ticker="STALE")
+    thesis = await _create_thesis(db, test_user, holding, status="needs_review")
+    now = datetime(2026, 7, 10, tzinfo=timezone.utc)
+    snapshot = await build_current_review_snapshot(db, user_id=test_user.id, now=now)
+    assert len(snapshot[1]) == 1
+    # The database changed after the original read; the session still holds the old object.
+    await db.execute(
+        update(Thesis).where(Thesis.id == thesis.id).values(**change).execution_options(synchronize_session=False)
+    )
+    with patch("app.services.quarterly_review.build_current_review_snapshot", AsyncMock(return_value=snapshot)):
+        with pytest.raises(ValueError, match="not eligible"):
+            await submit_quarterly_review_response(
+                db, user_id=test_user.id, holding_id=holding.id, response_value="yes_absolutely", now=now,
+            )
+    await db.refresh(thesis)
+    assert thesis.status == change.get("status", "needs_review")
+    assert await db.scalar(select(QuarterlyReviewResponse.id)) is None
+    assert await db.scalar(select(ConvictionLogEntry.id)) is None
 
 
 async def test_submit_quarterly_review_response_reuses_existing_row_and_updates_status(db, test_user):

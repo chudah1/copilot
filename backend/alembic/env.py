@@ -33,7 +33,9 @@ def do_run_migrations(connection):
 
 async def run_migrations_online():
     connectable = make_async_engine(settings.database_url)
-    async with connectable.connect() as connection:
+    # The SQLite bootstrap inspection implicitly begins a transaction, before
+    # Alembic's own context. Own and commit it, including the revision stamp.
+    async with connectable.begin() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()
 

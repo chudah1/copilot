@@ -17,10 +17,11 @@ from app.models.thesis import Thesis
 from app.models.user import User
 from app.schemas.dashboard import DashboardOpenLoopDismissedResponse, DashboardOpenLoopResponse
 from app.services.case_state import classify_case_quality
-from app.services.claim_review import compute_check_in
+from app.services.claim_review import ClaimCheckInState
+from app.services.dashboard_data import DashboardData, latest_drafts, load_drafts
+from app.services.pulse import load_portfolio_cases
 from app.services.evidence_alert import EvidenceAlert
 
-ACTIVE_THESIS_STATUSES = ("draft", "active", "needs_review")
 DEFAULT_DISMISS_DAYS = 7
 
 
@@ -68,46 +69,6 @@ def _serialize_loop(loop: _OpenLoop, *, now: datetime) -> DashboardOpenLoopRespo
     )
 
 
-async def _load_current_theses(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    holding_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, Thesis]:
-    if not holding_ids:
-        return {}
-
-    theses_result = await db.execute(
-        select(Thesis)
-        .where(
-            Thesis.user_id == user_id,
-            Thesis.holding_id.in_(holding_ids),
-            Thesis.status.in_(ACTIVE_THESIS_STATUSES),
-        )
-        .order_by(Thesis.created_at.desc())
-    )
-    theses_by_holding: dict[uuid.UUID, Thesis] = {}
-    for thesis in theses_result.scalars().all():
-        theses_by_holding.setdefault(thesis.holding_id, thesis)
-    return theses_by_holding
-
-
-async def _load_onboarding_drafts(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-) -> dict[uuid.UUID, OnboardingDraft]:
-    rows = await db.execute(
-        select(OnboardingDraft)
-        .where(OnboardingDraft.user_id == user_id)
-        .order_by(OnboardingDraft.updated_at.desc(), OnboardingDraft.created_at.desc())
-    )
-    drafts_by_holding: dict[uuid.UUID, OnboardingDraft] = {}
-    for draft in rows.scalars().all():
-        drafts_by_holding.setdefault(draft.holding_id, draft)
-    return drafts_by_holding
-
-
 async def _load_latest_quarterly_responses(
     db: AsyncSession,
     *,
@@ -125,13 +86,9 @@ async def _load_latest_quarterly_responses(
     return latest_by_thesis
 
 
-async def _claim_review_loops(
-    db: AsyncSession,
-    *,
-    holding: Holding,
-    thesis: Thesis,
+def _claim_review_loops(
+    *, holding: Holding, thesis: Thesis, states: list[ClaimCheckInState],
 ) -> list[_OpenLoop]:
-    states = await compute_check_in(db, thesis)
     loops: list[_OpenLoop] = []
 
     for state in states:
@@ -276,18 +233,13 @@ async def list_open_loops(
     user: User,
     holding_id: uuid.UUID | None = None,
     now: datetime | None = None,
+    data: DashboardData | None = None,
 ) -> list[DashboardOpenLoopResponse]:
     reference_now = now or datetime.now(timezone.utc)
-    holdings_query = select(Holding).where(Holding.user_id == user.id)
-    if holding_id is not None:
-        holdings_query = holdings_query.where(Holding.id == holding_id)
-    holdings_result = await db.execute(
-        holdings_query.order_by(Holding.current_value.desc().nulls_last(), Holding.ticker.asc())
-    )
-    holdings = list(holdings_result.scalars().all())
-    holding_ids = [holding.id for holding in holdings]
-    theses_by_holding = await _load_current_theses(db, user_id=user.id, holding_ids=holding_ids)
-    drafts_by_holding = await _load_onboarding_drafts(db, user_id=user.id)
+    cases = data.cases if data else await load_portfolio_cases(db, user.id, holding_id=holding_id)
+    holdings = cases.holdings
+    theses_by_holding = cases.theses
+    drafts_by_holding = latest_drafts(data.drafts if data else await load_drafts(db, user.id))
     quarterly_by_thesis = await _load_latest_quarterly_responses(db, user_id=user.id)
 
     loops: list[_OpenLoop] = []
@@ -303,7 +255,7 @@ async def list_open_loops(
             continue
 
         loops.extend(_case_quality_loops(holding=holding, thesis=thesis, now=reference_now))
-        loops.extend(await _claim_review_loops(db, holding=holding, thesis=thesis))
+        loops.extend(_claim_review_loops(holding=holding, thesis=thesis, states=cases.check_ins[thesis.id]))
 
         quarterly_loop = _quarterly_review_loop(
             holding=holding,

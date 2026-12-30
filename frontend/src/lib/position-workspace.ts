@@ -13,6 +13,8 @@ import type {
   ThesisDecompositionEnvelope,
   UpcomingEarnings,
 } from "@/types";
+import { ApiError } from "./errors.ts";
+import { isCurrentThesis } from "./decision-state.ts";
 
 export interface PositionWorkspaceReader {
   get<T>(path: string): Promise<T>;
@@ -79,7 +81,7 @@ export async function loadPositionWorkspace(
     theses,
     activeThesis,
     openLoops,
-    events,
+    events: currentCaseEvents(events, activeThesis),
     convictionLog,
     upcomingEarnings: earnings.find((item) => item.holding_id === holding.id) ?? null,
     onboardingState,
@@ -92,9 +94,40 @@ export async function loadPositionWorkspace(
 }
 
 export function selectActiveThesis(theses: Thesis[]) {
-  return theses.find((thesis) =>
-    thesis.status === "active" || thesis.status === "draft" || thesis.status === "needs_review"
-  );
+  return theses.find(isCurrentThesis);
+}
+
+export function currentCaseEvents(events: MonitoringEvent[], thesis: Thesis | undefined) {
+  if (!isCurrentThesis(thesis)) return [];
+  const since = Date.parse(thesis.case_changed_at ?? thesis.created_at);
+  return events.filter(event => event.thesis_id === thesis.id && Date.parse(event.created_at) >= since);
+}
+
+export const caseConflictMessage =
+  "This position’s reason changed while you were editing. Your changes weren’t saved. Copy your draft, then reload to review the latest version.";
+
+// A refresh may change the current case while the editor is open. Never rebase
+// unsaved text onto that new row or version, even after a rejected create.
+export async function savePositionCase(
+  writer: {
+    post<T>(path: string, body: unknown): Promise<T>;
+    put<T>(path: string, body: unknown): Promise<T>;
+  },
+  holdingId: string,
+  base: Thesis | undefined,
+  current: Thesis | undefined,
+  data: Partial<Thesis>,
+) {
+  if (base?.id !== current?.id || base?.updated_at !== current?.updated_at ||
+      (base && (base.holding_id !== holdingId || !isCurrentThesis(base) || !isCurrentThesis(current)))) {
+    throw new ApiError(409, caseConflictMessage);
+  }
+  return base
+    ? writer.put<Thesis>(`/api/theses/${base.id}`, {
+        ...data,
+        ...(base.updated_at ? { expected_updated_at: base.updated_at } : {}),
+      })
+    : writer.post<Thesis>("/api/theses", { ...data, holding_id: holdingId });
 }
 
 export function selectLatestInvalidatedThesis(theses: Thesis[]) {

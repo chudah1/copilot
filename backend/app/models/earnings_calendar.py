@@ -14,5 +14,6 @@ class EarningsCalendar(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     ticker: Mapped[str] = mapped_column(String(20), nullable=False, unique=True, index=True)
     report_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    previous_report_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="yfinance")
     last_refreshed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

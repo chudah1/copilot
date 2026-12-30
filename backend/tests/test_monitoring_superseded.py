@@ -34,6 +34,8 @@ async def position(db, test_user):
 
 @pytest.mark.parametrize("trigger,edit", [
     ("check_now", {"why_own_it": "Demand has shifted."}),
+    # An edit and revert while the check was running can leave identical text.
+    ("check_now", {"case_changed_at": datetime.now(timezone.utc)}),
     ("monitoring_run", {"must_remain_true": "Renewals stay above 80%."}),
     ("edgar_watch", {"what_would_change_my_mind": "A large customer leaves."}),
     ("historical_audit", {"why_own_it": "A new case.", "historical_audit_status": None}),

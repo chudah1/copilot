@@ -2,21 +2,36 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta
 from math import isfinite
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.config import settings
 from app.services.company_research import _facts, _pick, _source, build_company_research
-from app.services.market_data import _alpha_vantage_request, _cached_request, _CACHE_TTL_LONG
+from app.services.market_data import _alpha_vantage_request, _CACHE_TTL_LONG
+from app.services.public_data import singleflight
 from app.services.reasoning.simple_cache import TTLCache
 from app.services.trading212 import canonical_ticker
 
 SHARES_TAG = ("EntityCommonStockSharesOutstanding",)
 EQUITY_TAG = ("StockholdersEquity",)
+US_EASTERN = ZoneInfo("America/New_York")
+_close_series = TTLCache(ttl_seconds=_CACHE_TTL_LONG, max_items=128)
 _replay_prices = TTLCache(ttl_seconds=_CACHE_TTL_LONG, max_items=48)
+
+
+def completed_us_session(now: datetime) -> date:
+    """Latest eligible weekday. On holidays the provider may only have an earlier close."""
+    eastern = now.astimezone(US_EASTERN)
+    day = eastern.date()
+    if eastern.hour < 16:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
 
 
 def verified_us_listing(profile: dict | None, symbol: str, cik: str | None) -> bool:
@@ -64,7 +79,7 @@ def _raw_quote(payload: dict, cutoff: date, shares_date: date | None) -> dict | 
     rows.sort(key=lambda row: row[0])
     day, latest = rows[-1]
     price = _positive(latest.get("4. close"))
-    if price is None or (cutoff - day).days > 7:
+    if price is None or day.weekday() >= 5 or (cutoff - day).days > 7:
         return None
     # Missing coverage or a split between the reported share count and price
     # means the denominator's share basis cannot be trusted.
@@ -76,23 +91,13 @@ def _raw_quote(payload: dict, cutoff: date, shares_date: date | None) -> dict | 
     return {"price": price, "date": day, "source": "Alpha Vantage", "split_basis_verified": split_basis_verified}
 
 
-async def _daily_series(ticker: str, *, full: bool = False) -> dict | None:
-    if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
-        return None
-    symbol = canonical_ticker(ticker)
-    if full and (cached := _replay_prices.get(symbol)):
-        return cached
+async def _daily_series(symbol: str, *, full: bool = False) -> dict | None:
     try:
         async with asyncio.timeout(12):
             async with httpx.AsyncClient() as client:
-                if full:
-                    payload = await _alpha_vantage_request(
-                        client, "TIME_SERIES_DAILY_ADJUSTED", symbol=symbol, outputsize="full",
-                    )
-                else:
-                    payload = await _cached_request(
-                        client, "TIME_SERIES_DAILY_ADJUSTED", _CACHE_TTL_LONG, symbol=symbol, outputsize="compact",
-                    )
+                payload = await _alpha_vantage_request(
+                    client, "TIME_SERIES_DAILY_ADJUSTED", symbol=symbol, outputsize="full" if full else "compact",
+                )
         metadata = payload.get("Meta Data") if isinstance(payload, dict) else None
         if not isinstance(metadata, dict) or metadata.get("2. Symbol") != symbol:
             return None
@@ -110,13 +115,36 @@ async def _daily_series(ticker: str, *, full: bool = False) -> dict | None:
 
 async def fetch_research_quote(ticker: str, cutoff: date, shares_date: date | None = None) -> dict | None:
     """Omit shares_date for a close alone; this never verifies a valuation multiple."""
-    payload = await _daily_series(ticker)
+    if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
+        return None
+    # A pre-bell response can contain a partial bar. Never reuse the series
+    # for another session, even if the provider already included that date.
+    symbol = canonical_ticker(ticker)
+    key = f"{symbol}:{cutoff}"
+    if cached := _close_series.get(key):
+        return _raw_quote(cached, cutoff, shares_date)
+
+    async def load_close() -> dict | None:
+        payload = await _daily_series(symbol)
+        # A lagging feed can still answer "last available", but retry next time.
+        quote = _raw_quote(payload, cutoff, None) if payload else None
+        if quote and quote["date"] == cutoff:
+            _close_series.set(key, payload)
+        return payload
+
+    # Only the public series is shared; split coverage depends on each caller.
+    payload = await singleflight(("research-prices", "compact", key), load_close)
     return _raw_quote(payload, cutoff, shares_date) if payload else None
 
 
 async def replay_return(ticker: str, opening: date, final: date) -> dict | None:
     """Adjusted closes, never raw quotes or same-day/pre-filing prices."""
-    series = await _daily_series(ticker, full=True)
+    if not settings.research_quotes_enabled or not settings.alpha_vantage_api_key:
+        return None
+    symbol = canonical_ticker(ticker)
+    series = _replay_prices.get(symbol)
+    if not series:
+        series = await singleflight(("research-prices", "full", symbol), lambda: _daily_series(symbol, full=True))
     if not series:
         return None
     prices = []

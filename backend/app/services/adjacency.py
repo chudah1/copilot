@@ -19,6 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.coverage_pass import CoveragePass
+from app.models.thesis import Thesis
+from app.services.monitoring_guard import on_current_case
 
 
 # Sources we consider trusted / editorially curated. When we can only surface
@@ -140,8 +142,10 @@ async def load_reviewed_but_dropped(
 
     result = await db.execute(
         select(CoveragePass)
+        .join(Thesis, Thesis.id == CoveragePass.thesis_id)
         .where(
             CoveragePass.thesis_id.in_(thesis_ids),
+            on_current_case(CoveragePass.started_at),
             CoveragePass.started_at >= period_start,
             CoveragePass.started_at <= period_end,
         )
@@ -191,7 +195,7 @@ async def load_reviewed_but_dropped(
                 "url": url or None,
                 "published_at": drop.get("published_at"),
                 "matched_signal_labels": drop.get("matched_signal_labels") or [],
-                "pass_started_at": pass_row.started_at,
+                "pass_started_at": pass_row.started_at.isoformat(),
             })
     return flat
 

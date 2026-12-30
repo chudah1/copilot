@@ -35,6 +35,7 @@ from app.services.signal_matching import load_active_decomposition
 # recently?" not "did we ever hear about it." Seven days matches the digest
 # cadence so coverage reflects the same window the user gets a summary for.
 DEFAULT_COVERAGE_WINDOW_DAYS = 7
+LIVE_TRIGGERS = ("check_now", "monitoring_run", "first_pulse", "post_earnings")
 
 # Confidence floor for treating a binding as "explicit/strong." Below this
 # the match was inferred by embeddings + LLM adjudicator; the signal is
@@ -453,8 +454,12 @@ async def latest_coverage_passes(
     re-checks without flooding the UI."""
     query = select(CoveragePass).where(CoveragePass.thesis_id == thesis_id)
     if live_only:
-        query = query.where(
-            CoveragePass.triggered_by.in_(("monitoring_run", "check_now")),
+        from app.models.thesis import Thesis
+        from app.services.monitoring_guard import on_current_case
+
+        query = query.join(Thesis, Thesis.id == CoveragePass.thesis_id).where(
+            on_current_case(CoveragePass.started_at),
+            CoveragePass.triggered_by.in_(LIVE_TRIGGERS),
             CoveragePass.finished_at.is_not(None),
         ).order_by(CoveragePass.finished_at.desc())
     result = await db.execute(query.order_by(CoveragePass.started_at.desc()).limit(limit))

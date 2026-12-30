@@ -711,8 +711,12 @@ async def persist_classified_candidates(
     persisted_events_out: list[MonitoringEvent] | None = None,
 ) -> list[uuid.UUID]:
     # Fast-path guard for events already visible when this transaction starts.
+    current_case = [MonitoringEvent.thesis_id == thesis.id]
+    if thesis.case_changed_at is not None:
+        current_case.append(MonitoringEvent.created_at >= thesis.case_changed_at)
     anchor_rows = await db.execute(
         select(MonitoringEvent.story_anchor).where(
+            *current_case,
             MonitoringEvent.holding_id == holding.id,
             MonitoringEvent.created_at >= now - timedelta(hours=DEFAULT_COOLDOWN_HOURS),
             MonitoringEvent.story_anchor.is_not(None),
@@ -769,6 +773,7 @@ async def persist_classified_candidates(
             existing_anchor = await db.execute(
                 select(MonitoringEvent.id)
                 .where(
+                    *current_case,
                     MonitoringEvent.holding_id == holding.id,
                     MonitoringEvent.story_anchor == candidate_anchor,
                     MonitoringEvent.created_at >= guard_since,

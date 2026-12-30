@@ -231,7 +231,7 @@ async def _sec(url):
     return record
 
 
-async def _news(question, *, retry=False):
+async def _news(question, *, retry=False, companies=()):
     ticker = next((t for t, target, q in QUESTIONS if q == question and target == "web"), None)
     if not ticker:
         raise ValueError("No matching test news")

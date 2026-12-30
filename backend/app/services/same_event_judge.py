@@ -7,6 +7,7 @@ from typing import Any
 
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,7 @@ async def judge_same_event_bucket(
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(api_key=settings.openai_api_key)
-        response = await client.chat.completions.create(
+        call = client.chat.completions.create(
             model=SAME_EVENT_MODEL,
             messages=[
                 {"role": "system", "content": _SAME_EVENT_SYSTEM},
@@ -176,6 +177,7 @@ async def judge_same_event_bucket(
             response_format={"type": "json_object"},
             timeout=20.0,
         )
+        response = await measured_call("openai", "same_event_judge", SAME_EVENT_MODEL, call)
         raw = strip_code_fences((response.choices[0].message.content or "").strip())
         parsed = json.loads(raw)
         return _normalize_judgments(parsed, expected_pairs=pair_ids)

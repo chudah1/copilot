@@ -57,7 +57,7 @@ bridge/           Supporting integration utilities
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS, SWR |
 | Backend | FastAPI, SQLAlchemy async, Alembic, APScheduler |
 | Data | PostgreSQL in production; SQLite for lightweight local development |
-| Queue/cache | Redis |
+| Jobs and caching | Database-backed work queue and email outbox; in-process public data caches |
 | AI | OpenAI, Anthropic, and Gemini provider paths |
 | Market evidence | SEC EDGAR, yfinance or Alpha Vantage, Trading 212 |
 
@@ -126,7 +126,7 @@ Start from [`backend/.env.example`](backend/.env.example). Important settings in
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Async PostgreSQL or SQLite connection URL |
-| `REDIS_URL` | Redis connection used by supporting workflows |
+| `REDIS_URL` | Optional local infrastructure; not required by the work queue |
 | `JWT_SECRET` | Authentication signing secret; replace the development value in production |
 | `ENCRYPTION_KEY` | Encryption key for stored credentials; replace the development value in production |
 | `OPENAI_API_KEY` | OpenAI reasoning and generation provider |
@@ -137,7 +137,9 @@ Start from [`backend/.env.example`](backend/.env.example). Important settings in
 | `FRONTEND_URL` | Public frontend origin used in reset links, alerts and digests; use the deployed HTTPS URL outside development |
 | `ENABLE_PUBLIC_REGISTRATION` | Allow new accounts; match the frontend signup flag |
 | `METRICS_TOKEN` | Private reporting token. Blank disables activation and research timing collection. Never include it in a browser build. |
-| `ENABLE_SCHEDULER` | Enables recurring monitoring and digest jobs |
+| `ENABLE_SCHEDULER` | Runs recurring jobs, queue recovery and email retries in the web process |
+| `RUN_WORK_INLINE` | Starts newly queued work after the HTTP response instead of waiting for the next worker poll |
+| `MODEL_COSTS_JSON` | Optional USD rate card by exact model ID. See the example in [backend/.env.example](backend/.env.example). |
 
 The application can boot without AI-provider keys, but AI-assisted writing and model-based monitoring require a configured provider. Never commit `.env` files or production secrets.
 
@@ -153,6 +155,30 @@ Before rollout, run `alembic upgrade head` from `backend/`. See the [decision me
 For the first ten sessions, use the [pilot guide](docs/research-first-plan.md#phase-12b-ten-first-visits)
 and open [the private scorecard](docs/pilot/index.html) locally in a browser.
 
+### Operating the backend
+
+Run migrations before starting the new web or worker code. If a holding has several
+current written cases, the migration keeps the newest current and retires the
+others without deleting their history. Downgrading does not reactivate them.
+
+Run **one scheduler** against the same database as the API:
+
+- Single web process: keep `ENABLE_SCHEDULER=true` and `RUN_WORK_INLINE=true`.
+- Separate worker: run `python -m app.worker` from `backend/` with the same database,
+  provider keys and settings. Set both flags to `false` on all web replicas.
+  The worker starts its own scheduler. Without one, retries and recurring jobs stop.
+
+The worker checks for ready jobs every 15 seconds and retries pending mail every
+five minutes. Daily monitoring starts at 06:00 UTC. An incomplete scan can resume
+every 15 minutes through 23:45 UTC. The daily key prevents duplicate jobs on replay.
+
+With `METRICS_TOKEN` set, call `GET /api/monitoring/performance` with the
+`X-Metrics-Token` header from a trusted client. Queue counts cover the whole
+database. Timings cover up to 256 recent samples per operation in the responding
+process; model usage covers that process since startup. For separate workers,
+collect their `model_usage` and performance logs too. Calls with missing usage
+or rates are shown as unpriced, not free. Estimates are not provider invoices.
+
 ## Verification
 
 Backend:
@@ -160,7 +186,11 @@ Backend:
 ```bash
 cd backend
 pytest -q -m "not eval"
+python -m tests.benchmark
 ```
+
+Use a disposable `TEST_DATABASE_URL`: pytest creates and drops tables. The
+[offline benchmarks](backend/tests/BENCHMARKS.md) use their own in-memory database.
 
 Run `pytest -q -m eval` separately with configured model providers to check live model quality. Those tests may use paid API calls.
 For the [Research question scorecard](docs/research-first-plan.md#research-question-scorecard),

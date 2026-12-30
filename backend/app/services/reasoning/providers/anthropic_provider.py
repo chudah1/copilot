@@ -8,6 +8,7 @@ import anthropic
 logger = logging.getLogger(__name__)
 
 from app.config import settings
+from app.services.model_usage import measured_call
 from app.services.reasoning.prompts import (
     DECOMPOSITION_JSON_SCHEMA,
     DECOMPOSITION_PROMPT_VERSION,
@@ -40,7 +41,7 @@ class AnthropicReasoningProvider:
                 return ReasoningResult(True, "success", self.name, self.model, DECOMPOSITION_PROMPT_VERSION, None, cached, None, latency, None, True)
 
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            async with client.messages.stream(
+            stream_context = client.messages.stream(
                 model=self.model,
                 max_tokens=8000,
                 tools=[
@@ -62,8 +63,13 @@ class AnthropicReasoningProvider:
                 messages=[{"role": "user", "content": build_decomposition_prompt(request.payload)}],
                 temperature=0,
                 timeout=self.timeout_seconds,
-            ) as stream:
-                response = await stream.get_final_message()
+            )
+
+            async def _read_stream():
+                async with stream_context as stream:
+                    return await stream.get_final_message()
+
+            response = await measured_call("anthropic", "thesis_decomposition", self.model, _read_stream())
             usage = response.usage
             logger.info(
                 "Anthropic decomposition usage — input: %s, output: %s, cache_read: %s, cache_write: %s, stop_reason: %s",

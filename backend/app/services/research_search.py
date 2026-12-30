@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from app.config import settings
 from app.schemas.research_idea import ResearchSource
+from app.services.model_usage import measured_call
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ Return one plain-text paragraph, at most 45 words. No markdown emphasis. Give th
 where relevant. If event_day is supplied, include that exact YYYY-MM-DD date in the
 answer, and only discuss events on that date. If no evidence for it, return NO_EVIDENCE.
 State what is known; distinguish reported explanations from proven causes.
+Name each company in the question in your summary, and cite sources whose titles or URLs
+identify it. For industry questions, mention the topic and the businesses directly affected.
 If the premise is false correct it and stop. Do not explain a move on a different day.
 Only make claims directly supported by the cited pages. Cite one to three sources using
 native web citations. No headings, lists, raw URLs, stock picks, predictions, trade advice,
@@ -99,7 +102,7 @@ def _cited_paragraph(response) -> SearchResult:
                         usage.input_tokens if usage else 0, usage.output_tokens if usage else 0)
 
 
-async def search_news(question: str, *, retry: bool = False) -> SearchResult:
+async def search_news(question: str, *, retry: bool = False, companies: tuple[str, ...] = ()) -> SearchResult:
     from openai import AsyncOpenAI
 
     if not settings.openai_api_key or not settings.research_web_search_enabled:
@@ -109,17 +112,24 @@ async def search_news(question: str, *, retry: bool = False) -> SearchResult:
     if day := requested_day(question, today):
         payload["event_day"] = day.isoformat()
     instructions = _INSTRUCTIONS
+    if companies:
+        payload["companies"] = companies
+        instructions += (
+            "\nCheck whether the listed businesses are relevant to the original question. "
+            "Only if supported, name them in the summary. Do not change the question to fit them."
+        )
     if earnings_question(question):
         instructions += _EARNINGS
         if retry:
             instructions += _EARNINGS_RETRY
     async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0, timeout=20) as client:
-        response = await client.responses.create(
+        call = client.responses.create(
             model=settings.openai_fast_model, store=False, instructions=instructions,
             input=json.dumps(payload),
             tools=[{"type": "web_search", "external_web_access": True, "search_context_size": "low"}],
             tool_choice="required", max_tool_calls=1 if retry else 2, max_output_tokens=1100, reasoning={"effort": "low"},
         )
+        response = await measured_call("openai", "research_search", settings.openai_fast_model, call)
     result = _cited_paragraph(response)
     if "event_day" in payload:
         # A correction about a closed market sometimes comes with an unrelated

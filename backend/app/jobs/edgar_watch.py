@@ -8,6 +8,7 @@ from app.database import async_session
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
+from app.services.alerts import enqueue_monitoring_alert
 from app.services.edgar import build_edgar_candidates, get_recent_8k_filings
 from app.services.monitoring_sources import record_sec_source
 from app.services.monitoring_guard import ThesisSnapshot
@@ -138,13 +139,13 @@ async def run_edgar_watch():
                 db, thesis=thesis, holding=holding, candidates=candidates
             )
 
-            candidates = apply_thesis_floor(candidates, thesis.created_at)
+            candidates = apply_thesis_floor(candidates, thesis.case_changed_at or thesis.created_at)
             coverage.record_stage(STAGE_AFTER_THESIS_FLOOR, len(candidates))
 
             # build_claim_signal_lookup returns (claims_by_id, signals_by_id)
             claims_by_id, signals_by_id = build_claim_signal_lookup(claims)
 
-            candidates = await filter_candidates(candidates, holding.id, signals_by_id, db)
+            candidates = await filter_candidates(candidates, holding.id, signals_by_id, db, thesis=snapshot)
             coverage.record_stage(STAGE_AFTER_NOISE_FILTER, len(candidates))
 
             if not candidates:
@@ -197,20 +198,15 @@ async def run_edgar_watch():
             coverage.record_stage(STAGE_EVENTS_PERSISTED, len(created_event_ids))
             coverage.record_events_persisted(len(created_event_ids), event_ids=created_event_ids)
             await coverage.persist(db)
-            from app.services.alerts import prepare_monitoring_alert
-
-            pending_alert = prepare_monitoring_alert(
-                email=thesis.user.email if thesis.user else None,
-                preferences=thesis.user.preferences if thesis.user else None,
-                ticker=holding.ticker,
-                status_before=status_before,
-                persisted_events=persisted_events,
+            outbox_id = await enqueue_monitoring_alert(
+                db, thesis=thesis, holding=holding,
+                status_before=status_before, persisted_events=persisted_events,
             )
             await db.commit()
-            if pending_alert:
-                from app.services.alerts import send_monitoring_alert
+            if outbox_id is not None:
+                from app.services.email_outbox import deliver_email
 
-                await send_monitoring_alert(pending_alert)
+                await deliver_email(async_session, outbox_id)
             if classified:
                 logger.info(
                     "edgar_watch: persisted %d events for thesis %s", len(created_event_ids), thesis.id

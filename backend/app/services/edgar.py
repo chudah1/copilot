@@ -418,6 +418,30 @@ def _name_owners(directory: Mapping[str, str]) -> dict[str, set[str]]:
     return _current_name_owners
 
 
+def named_issuers(text: str, directory: ListingDirectory) -> set[str]:
+    """Find explicit symbols and unique business names, independently of model suggestions."""
+    owners = _name_owners(directory.ciks)
+    found = set()
+    tokens = re.findall(r"\$?[\w]+(?:[.-]\w+)*", text.replace("&", " and "))
+    covered = 0
+    for i, token in enumerate(tokens):
+        if i < covered:
+            continue
+        symbol = token.lstrip("$")
+        if token.startswith("$") or (len(symbol) >= 3 and symbol.isupper() and not symbol.isdigit()):
+            if ticker := directory.exact_symbol(symbol):
+                found.add(directory.ciks[ticker])
+                continue
+        # Prefer the longest match, not a shorter issuer embedded in a name.
+        for end in range(min(i + 6, len(tokens)), i, -1):
+            key = issuer_name_key(" ".join(tokens[i:end]))
+            if len(key) >= 4 and len(matches := owners.get(key, ())) == 1:
+                found.update(matches)
+                covered = end
+                break
+    return found
+
+
 def current_issuer_name(ticker: str, cik: str | None, name: str, subject: str) -> bool:
     """Short names in user questions need a unique owner. Model output still needs full verification."""
     key = issuer_name_key(subject)

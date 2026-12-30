@@ -1,15 +1,26 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
-from sqlalchemy import String, DateTime, ForeignKey, Text, JSON, Integer
+from sqlalchemy import String, DateTime, ForeignKey, Text, JSON, Integer, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from app.database import Base, UUIDType
 
+CURRENT_THESIS_STATUSES = ("draft", "active", "needs_review")
+_CURRENT = text("status IN ('draft', 'active', 'needs_review') AND invalidated_at IS NULL")
+
 
 class Thesis(Base):
     __tablename__ = "theses"
+    __table_args__ = (
+        Index("uq_current_thesis_per_holding", "holding_id", unique=True,
+              sqlite_where=_CURRENT, postgresql_where=_CURRENT),
+    )
+
+    @property
+    def is_current(self) -> bool:
+        return self.status in CURRENT_THESIS_STATUSES and self.invalidated_at is None
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     holding_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("holdings.id"), nullable=False)
@@ -24,11 +35,15 @@ class Thesis(Base):
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     interpretation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     source: Mapped[str] = mapped_column(String(20), default="user")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Unlike updated_at, a verdict or background health update isn't a rewrite.
+    case_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     invalidation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     health_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     health_label: Mapped[str | None] = mapped_column(String(10), nullable=True)

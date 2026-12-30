@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
+from app.models.thesis_review import ThesisReview
 
 
 async def _seed(db, test_user):
@@ -103,6 +105,26 @@ async def test_rewrite_is_not_a_confidence_change_and_dismissal_does_not_reactiv
     assert flagged.status_code == 200
     await db.refresh(thesis)
     assert thesis.status == "needs_review"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["retired", "rewritten"])
+async def test_old_evidence_cannot_be_dismissed_after_a_case_change(client, db, test_user, auth_headers, change):
+    _, thesis, event = await _seed(db, test_user)
+    if change == "retired":
+        thesis.status = "invalidated"
+    else:
+        thesis.status = "needs_review"
+        thesis.case_changed_at = event.created_at + timedelta(seconds=1)
+    await db.commit()
+
+    response = await client.post(
+        f"/api/monitoring/events/{event.id}/review", headers=auth_headers, json={"action": "not_relevant"},
+    )
+    assert response.status_code == 409
+    assert await db.scalar(select(ThesisReview.id)) is None
+    await db.refresh(thesis)
+    assert thesis.status == ("invalidated" if change == "retired" else "needs_review")
 
 
 @pytest.mark.asyncio

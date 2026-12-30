@@ -14,14 +14,31 @@ from app.schemas.dashboard import (
     DashboardOpenLoopDismissRequest,
     DashboardOpenLoopDismissedResponse,
     DashboardOpenLoopResponse,
+    DashboardOverviewResponse,
     DashboardWorkspaceResponse,
 )
 from app.services.dashboard_command_center import build_dashboard_command_center
+from app.services.dashboard_data import load_dashboard_data, pulse_response
 from app.services.dashboard_coach import get_dashboard_coach_memory, record_dashboard_coach_feedback
 from app.services.dashboard_workspace import build_dashboard_workspace
 from app.services.open_loops import dismiss_open_loop, list_open_loops
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+
+@router.get("/overview", response_model=DashboardOverviewResponse)
+async def dashboard_overview(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await load_dashboard_data(db, current_user)
+    loops = await list_open_loops(db, user=current_user, data=data)
+    return DashboardOverviewResponse(
+        workspace=await build_dashboard_workspace(db, user=current_user, data=data),
+        command_center=await build_dashboard_command_center(db, user=current_user, data=data, open_loops=loops),
+        pulse=await pulse_response(db, current_user, data.pulses, data.next_digest_at),
+        open_loops=loops,
+    )
 
 
 @router.get("/workspace", response_model=DashboardWorkspaceResponse)

@@ -1,4 +1,5 @@
 """Exercise the real import routes and scheduler with local, synthetic provider responses."""
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from app.jobs import portfolio_sync
 from app.models.broker_connection import BrokerConnection
 from app.models.holding import Holding
-from app.services import display_currency, market_data
+from app.services import broker_sync, display_currency, market_data, valuation
 from app.services.encryption import decrypt, encrypt
 from app.services.trading212 import Trading212Client
 
@@ -126,6 +127,59 @@ async def test_failure_cannot_commit_half_a_sync_or_block_retry(broker, db, monk
     rows.pop()
     await portfolio_sync.run_portfolio_sync()
     assert (await db.scalars(select(Holding))).one().ticker == "AAPL"
+
+
+async def test_broker_preparation_is_bounded_and_preserves_order_and_identity(broker, db, monkeypatch):
+    saved = Holding(
+        user_id=broker.user_id, ticker="AAPL_US_EQ", name="My Apple", quantity=1,
+        average_cost_basis=60, currency="USD", sector="Saved", geography="US",
+    )
+    db.add(saved)
+    await db.commit()
+    symbols = ["AAPL", "MSFT", "META", "GOOG", "AMZN", "IBM", "NVDA"]
+    rows = [position(f"{ticker}_US_EQ", price=100 + i) for i, ticker in enumerate(symbols)]
+    monkeypatch.setattr(Trading212Client, "_request", AsyncMock(return_value=rows))
+    active = peak = 0
+    requested = []
+
+    async def overview(ticker):
+        nonlocal active, peak
+        requested.append(ticker)
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        if ticker == "IBM":
+            raise RuntimeError("optional metadata unavailable")
+        return {"sector": ticker, "country": "US"}
+
+    monkeypatch.setattr(broker_sync, "fetch_company_overview", overview)
+    synced = await broker_sync.sync_trading212(db, broker)
+    assert 1 < peak <= 4
+    assert sorted(requested) == sorted(symbols[1:])
+    assert synced[0] is saved
+    assert (saved.ticker, saved.name, saved.sector) == ("AAPL_US_EQ", "My Apple", "Saved")
+    assert [h.broker_ticker for h in synced] == [row["instrument"]["ticker"] for row in rows]
+    assert [h.sector for h in synced] == ["Saved", "MSFT", "META", "GOOG", "AMZN", None, "NVDA"]
+    assert [float(h.current_value) for h in synced] == pytest.approx([(100 + i) * 1.6 for i in range(len(rows))])
+
+
+async def test_failed_broker_preparation_leaves_saved_and_new_rows_unstaged(broker, db, monkeypatch):
+    saved = Holding(
+        user_id=broker.user_id, ticker="AAPL", name="Apple", quantity=1,
+        average_cost_basis=60, currency="USD", sector="Saved", geography="US",
+    )
+    db.add(saved)
+    await db.commit()
+    rows = [position(), position("MSFT_US_EQ"), position("XYZ_ZZ_EQ", "GHS")]
+    monkeypatch.setattr(Trading212Client, "_request", AsyncMock(return_value=rows))
+    monkeypatch.setattr(broker_sync, "fetch_company_overview", AsyncMock(return_value=None))
+    with pytest.raises(valuation.ValuationUnavailable):
+        await broker_sync.sync_trading212(db, broker)
+    assert saved.quantity == 1
+    assert saved.broker_connection_id is None
+    assert not db.new and not db.dirty
+    assert broker.last_synced_at is None
 
 
 async def test_conflicting_share_aliases_do_not_overwrite_a_holding(

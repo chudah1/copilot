@@ -119,6 +119,15 @@ test("a partial source without an error message still prevents an all-clear", ()
   assert.equal(firstEvidenceCheckStatus({ ...pass, payload: mixed }, false), "partial");
 });
 
+test("a pass begun before a rewrite cannot count as a check of the new reason", () => {
+  const changed = "2026-12-16T11:45:00Z";
+  const inFlight = { ...pass, started_at: "2026-12-16T11:44:00Z", thesis_id: "active" };
+  const replaced = { ...pass, started_at: changed, thesis_id: "old" };
+  assert.equal(latestEvidenceCheck([inFlight, replaced], "active", changed), null);
+  const fresh = { ...pass, started_at: changed, thesis_id: "active" };
+  assert.equal(latestEvidenceCheck([inFlight, replaced, fresh], "active", changed), fresh);
+});
+
 test("first check uses a finished live pass, not an SEC poll or the lookback", () => {
   const limited = { ...pass, payload: { status: "partial" as const } };
   const live = latestEvidenceCheck([
@@ -131,6 +140,19 @@ test("first check uses a finished live pass, not an SEC poll or the lookback", (
   assert.equal(live, limited);
   assert.equal(firstEvidenceCheckStatus(live, false), "partial");
   assert.equal(firstEvidenceCheckStatus({ ...pass, payload: { status: "unavailable" } }, false), "unavailable");
+});
+
+test("first-pulse and post-earnings receipts count as live checks but never complete manual polling", () => {
+  const since = "2026-12-16T11:59:00Z";
+  for (const triggered_by of ["first_pulse", "post_earnings"]) {
+    const receipt = { ...pass, triggered_by, started_at: since, thesis_id: "current" };
+    assert.equal(latestEvidenceCheck([receipt, pass], "current", since), receipt);
+    assert.equal(latestEvidenceCheck([{ ...receipt, finished_at: null }], "current", since), null);
+    assert.equal(latestEvidenceCheck([receipt], "replacement", since), null);
+    assert.equal(latestEvidenceCheck([receipt], "current", pass.finished_at), null);
+    const pulse = { last_checked_at: receipt.finished_at, last_check_now_at: null };
+    assert.equal(manualCheckResult(pulse, Date.parse(since)), null);
+  }
 });
 
 test("only a new manual receipt ends polling, including failures and real findings", () => {

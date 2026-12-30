@@ -12,6 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.monitoring_event import MonitoringEvent
+from app.models.thesis import Thesis
+from app.services.monitoring_guard import ThesisSnapshot
 from app.models.thesis_signal import ThesisSignal
 from app.services.same_event_judge import (
     MAX_BUCKET_CANDIDATES,
@@ -186,15 +188,19 @@ async def _load_recent_evidence_keys(
     db: AsyncSession,
     holding_id: uuid.UUID,
     days: int = EVIDENCE_DEDUP_DAYS,
+    *,
+    thesis: Thesis | ThesisSnapshot | None = None,
 ) -> set[tuple[str, str]]:
     """Load (evidence_type, source_id) pairs from recent events for this holding."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    filters = [MonitoringEvent.holding_id == holding_id]
+    if thesis is not None:
+        filters.append(MonitoringEvent.thesis_id == thesis.id)
+        if thesis.case_changed_at:
+            cutoff = max(cutoff, _normalize_datetime(thesis.case_changed_at))
     result = await db.execute(
         select(MonitoringEvent.evidence_type, MonitoringEvent.raw_data, MonitoringEvent.event_type)
-        .where(
-            MonitoringEvent.holding_id == holding_id,
-            MonitoringEvent.created_at >= cutoff,
-        )
+        .where(*filters, MonitoringEvent.created_at >= cutoff)
     )
     keys: set[tuple[str, str]] = set()
     for ev_type, raw_data, event_type in result:
@@ -1076,12 +1082,14 @@ async def filter_candidates(
     db: AsyncSession,
     now: datetime | None = None,
     skip_cooldown: bool = False,
+    *,
+    thesis: Thesis | ThesisSnapshot | None = None,
 ) -> list[dict[str, Any]]:
     """Apply all noise suppression rules. Call after signal matching, before event creation."""
     if not candidates:
         return candidates
 
-    existing_keys = await _load_recent_evidence_keys(db, holding_id)
+    existing_keys = await _load_recent_evidence_keys(db, holding_id, thesis=thesis)
 
     # Rule 0: Cross-source dedup (same story from Gemini + Alpha Vantage in same run)
     before_rule0 = list(candidates)
@@ -1111,11 +1119,14 @@ async def filter_candidates(
                 if _story_anchor_uses_cooldown(candidate.get("event_type", ""))
                 and (candidate.get("evidence") or {}).get("signal_id")
             )
+            cutoff = current_time - timedelta(hours=max_story_cooldown)
+            if thesis is not None and thesis.case_changed_at:
+                cutoff = max(_normalize_datetime(cutoff), _normalize_datetime(thesis.case_changed_at))
             recent_story_anchors = await _load_recent_signal_story_anchors(
                 db,
                 holding_id,
                 story_signal_ids,
-                cutoff=current_time - timedelta(hours=max_story_cooldown),
+                cutoff=cutoff,
             )
         candidates = _apply_signal_cooldown(
             candidates,

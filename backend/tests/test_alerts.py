@@ -3,10 +3,15 @@ from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from app.services import email
 from app.services.alerts import (
+    enqueue_monitoring_alert,
     maybe_send_thesis_break_alert,
     prepare_monitoring_alert,
     send_monitoring_alert,
+    send_queued_monitoring_alert,
 )
 from app.services.email import send_thesis_warning_email
 
@@ -129,6 +134,8 @@ async def test_dispatches_warning_template():
         "u@example.com",
         "NOW",
         "Revenue growth weakened.",
+        evidence=None,
+        idempotency_key=None,
     )
 
 
@@ -161,3 +168,47 @@ async def test_email_distinguishes_forecast_from_reported_results():
     html = sender.call_args.args[3]
     assert "Analyst forecast (not reported results)" in html
     assert "javascript:" not in html
+
+
+@pytest.mark.parametrize("severity", ["warning", "thesis_breaking"])
+async def test_queued_monitoring_reuses_evidence_and_key_but_not_recipient(severity):
+    selected = _event(severity=severity)
+    selected.id = uuid4()
+    selected.source_url = "https://example.com/results"
+    thesis = SimpleNamespace(user=_user(), user_id=uuid4())
+    holding = SimpleNamespace(ticker="NOW_US_EQ")
+    with patch("app.services.email_outbox.enqueue_email", return_value=uuid4()) as enqueue:
+        await enqueue_monitoring_alert(
+            None, thesis=thesis, holding=holding, status_before="active",
+            persisted_events=[_event(verdict="supports"), selected],
+        )
+    enqueue.assert_awaited_once()
+    queued = enqueue.await_args.kwargs
+    assert queued["event_id"] == selected.id and queued["key"] == f"monitoring:{selected.id}"
+    payload = queued["payload"]
+    assert "to_email" not in payload and payload["severity"] == severity
+    with patch("app.services.email._send_email_via_resend", side_effect=[False, True]) as send:
+        for accepted in (False, True):
+            assert await send_queued_monitoring_alert(
+                "updated@example.com", payload, idempotency_key=queued["key"],
+            ) is accepted
+    assert send.await_args_list[0] == send.await_args_list[1]
+    assert send.await_args.kwargs["idempotency_key"] == queued["key"]
+    assert send.await_args.args[1] == "updated@example.com"
+    assert f"/dashboard/positions/NOW_US_EQ?tab=monitoring&amp;event={selected.id}" in send.await_args.args[3]
+    assert selected.source_url in send.await_args.args[3]
+
+
+@pytest.mark.parametrize("sender", [
+    email.send_digest_email, email.send_earnings_alert_email,
+    email.send_thesis_warning_email, email.send_thesis_break_email,
+])
+async def test_idempotency_key_reaches_resend_and_requires_provider_confirmation(sender):
+    with (
+        patch.object(email.settings, "resend_api_key", "test-only"),
+        patch("app.services.email.resend.Emails.send", side_effect=[{}, {"id": "accepted"}]) as provider,
+    ):
+        for accepted in (False, True):
+            assert await sender("u@example.com", "NOW", "Summary", idempotency_key="stable-key") is accepted
+    assert provider.call_args_list[0] == provider.call_args_list[1]
+    assert provider.call_args.args[1] == {"idempotency_key": "stable-key"}

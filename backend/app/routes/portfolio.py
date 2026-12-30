@@ -37,7 +37,8 @@ from app.schemas.holding import (
 )
 from app.services.broker_sync import ListingConflict, connect_trading212, match_holdings, sync_trading212
 from app.services.trading212 import build_auth_header, canonical_ticker, detect_trading212_base_url
-from app.services.csv_parser import parse_csv_detailed
+from app.services.bounded import bounded_map
+from app.services.csv_parser import ParsedHolding, parse_csv_detailed
 from app.services.listing_search import ListingSearchUnavailable, search_listings
 from app.services.market_data import detect_native_currency, fetch_company_overview, fetch_live_quote
 from app.services.quote_units import normalize_currency
@@ -47,7 +48,7 @@ from app.services.display_currency import (
     serialize_holding,
     serialize_holdings,
 )
-from app.services.valuation import ValuationUnavailable, apply_broker_position, refresh_holding_price, to_account_value
+from app.services.valuation import ValuationUnavailable, apply_broker_position, copy_valuation, refresh_holding_price, to_account_value
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
@@ -348,32 +349,30 @@ async def enrich_holdings(
         select(Holding).where(Holding.user_id == current_user.id)
     )
     holdings = result.scalars().all()
-    updated = []
 
-    for h in holdings:
+    async def lookup(ticker: str):
         try:
-            overview = await fetch_company_overview(h.ticker)
-            if not overview:
-                continue
-            changed = False
-            if not h.sector and overview["sector"] != "Unknown":
-                h.sector = overview["sector"]
-                changed = True
-            if not h.geography and overview["country"] != "Unknown":
-                h.geography = overview["country"]
-                changed = True
-            if h.name == h.ticker and overview["name"] != h.ticker:
-                h.name = overview["name"]
-                changed = True
-
-            if changed:
-                updated.append(h)
+            return await fetch_company_overview(ticker)
         except Exception:
-            continue
+            return None
 
+    tickers = list(dict.fromkeys(h.ticker for h in holdings if not h.sector or not h.geography or h.name == h.ticker))
+    by_ticker = dict(zip(tickers, await bounded_map(lookup, tickers)))
+    updated = []
+    for h in holdings:
+        info = by_ticker.get(h.ticker)
+        if not info:
+            continue
+        before = h.sector, h.geography, h.name
+        if not h.sector and info.get("sector") not in (None, "Unknown"):
+            h.sector = info["sector"]
+        if not h.geography and info.get("country") not in (None, "Unknown"):
+            h.geography = info["country"]
+        if h.name == h.ticker and info.get("name"):
+            h.name = info["name"]
+        if before != (h.sector, h.geography, h.name):
+            updated.append(h)
     await db.commit()
-    for h in updated:
-        await db.refresh(h)
     display = await get_display_currency_context(current_user)
     return serialize_holdings(updated, display)
 
@@ -413,47 +412,39 @@ async def upload_csv(
             )
         raise HTTPException(status_code=400, detail="No holdings found in CSV. Check the format.")
 
-    created = []
+    # match_holdings rejects duplicate canonical listings before any provider work.
     for p in parsed:
+        existing = matched.get(canonical_ticker(p.ticker))
+        if existing and existing.isin and p.isin and existing.isin != p.isin:
+            raise HTTPException(409, f"The identifier for {canonical_ticker(p.ticker)} differs from your saved position.")
+
+    async def stage(p: ParsedHolding) -> Holding:
         ticker = canonical_ticker(p.ticker)
-        holding = matched.get(ticker)
-        if holding and holding.isin and p.isin and holding.isin != p.isin:
-            raise HTTPException(409, f"The identifier for {ticker} differs from your saved position.")
-
-        enriched_name, enriched_sector, enriched_geography, native_currency = await _enrich_holding_metadata(
-            p.ticker,
-            name=p.name,
-            currency=p.currency,
+        name, sector, geography, currency = await _enrich_holding_metadata(
+            p.ticker, name=p.name, currency=p.currency,
         )
+        row = Holding(ticker=ticker, name=name, sector=sector, geography=geography, isin=p.isin)
+        await _import_holding(row, p.quantity, p.average_cost_basis, currency, average_cost_gbp=p.average_cost_gbp)
+        return row
 
+    created = []
+    for row in await bounded_map(stage, parsed):
+        holding = matched.get(row.ticker)
         if holding:
-            holding.name = enriched_name
-            if enriched_sector:
-                holding.sector = enriched_sector
-            if enriched_geography:
-                holding.geography = enriched_geography
+            holding.name = row.name
+            holding.sector = row.sector or holding.sector
+            holding.geography = row.geography or holding.geography
+            holding.isin = row.isin or holding.isin
+            copy_valuation(holding, row)
         else:
-            holding = Holding(
-                user_id=current_user.id,
-                ticker=ticker,
-                name=enriched_name,
-                sector=enriched_sector,
-                geography=enriched_geography,
-            )
+            holding = row
+            holding.user_id = current_user.id
             db.add(holding)
-
-        holding.isin = p.isin or holding.isin
-        await _import_holding(
-            holding, p.quantity, p.average_cost_basis, native_currency, average_cost_gbp=p.average_cost_gbp,
-        )
-
         created.append(holding)
 
     from app.services.onboarding import mark_portfolio_connected
     await mark_portfolio_connected(db, current_user.id)
     await db.commit()
-    for h in created:
-        await db.refresh(h)
 
     # No auto-draft on import — the user writes their own reason; AI help is opt-in.
     display = await get_display_currency_context(current_user)
@@ -477,8 +468,6 @@ async def live_prices(
     holdings = result.scalars().all()
     display = await get_display_currency_context(current_user)
 
-    import asyncio as _asyncio
-
     async def _price_for(holding: Holding) -> dict | None:
         quote = await fetch_live_quote(holding.ticker)
         if not quote or quote.currency != normalize_currency(holding.currency):
@@ -496,7 +485,7 @@ async def live_prices(
             "fx_unavailable": display.fx_unavailable or current_value_gbp is None,
         }
 
-    prices = await _asyncio.gather(*[_price_for(h) for h in holdings])
+    prices = await bounded_map(_price_for, holdings)
     return [p for p in prices if p is not None]
 
 
@@ -506,43 +495,10 @@ async def portfolio_pulse(
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.pulse import compute_portfolio_pulse
-    from app.services.digest_schedule import eligible_from, next_run
+    from app.services.dashboard_data import pulse_response
 
     pulses, next_digest_at = await compute_portfolio_pulse(current_user.id, db)
-    earliest = await eligible_from(db, current_user, datetime.now(timezone.utc))
-    if earliest is None:
-        next_digest_at = None
-    elif earliest > next_digest_at:
-        next_digest_at = next_run(earliest)
-    return PortfolioPulseResponse(
-        pulses=[
-            {
-                "holding_id": p.holding_id,
-                "ticker": p.ticker,
-                "name": p.name,
-                "pulse_status": p.pulse_status,
-                "pulse_basis": p.pulse_basis,
-                "reason": p.reason,
-                "assumption_label": p.assumption_label,
-                "latest_event_summary": p.latest_event_summary,
-                "days_since_thesis_update": p.days_since_thesis_update,
-                "has_thesis": p.has_thesis,
-                "latest_event_at": p.latest_event_at,
-                "urgency_score": p.urgency_score,
-                "pnl_pct": p.pnl_pct,
-                "last_checked_at": p.last_checked_at,
-                "recent_event_count": p.recent_event_count,
-                "unresolved_event_count": p.unresolved_event_count,
-                "sources_count": p.sources_count,
-                "coverage_status": p.coverage_status,
-                "last_check_now_at": p.last_check_now_at,
-                "last_check_now_status": p.last_check_now_status,
-                "last_check_now_events": p.last_check_now_events,
-            }
-            for p in pulses
-        ],
-        next_digest_at=next_digest_at,
-    )
+    return await pulse_response(db, current_user, pulses, next_digest_at)
 
 
 @router.get("/draft-status", response_model=DraftStatusResponse)
@@ -595,25 +551,25 @@ async def upcoming_earnings(
     db: AsyncSession = Depends(get_db),
 ):
     holdings_result = await db.execute(
-        select(Holding)
+        select(Holding.id, Holding.ticker, Holding.name)
         .where(Holding.user_id == current_user.id)
         .order_by(Holding.current_value.desc().nulls_last())
     )
-    holdings = holdings_result.scalars().all()
+    holdings = holdings_result.all()
     if not holdings:
         return []
 
-    from app.services.earnings_service import get_or_refresh_earnings
+    from app.services.earnings_service import get_or_refresh_earnings_batch
 
+    dates = await get_or_refresh_earnings_batch(db, (holding.ticker for holding in holdings))
     upcoming: list[UpcomingEarningsResponse] = []
     for holding in holdings:
-        try:
-            report_date = await get_or_refresh_earnings(db, holding.ticker)
-        except Exception:
-            continue
-
+        report_date = dates.get(holding.ticker.upper())
         if report_date is None:
             continue
+        # SQLite can return naive cache hits alongside UTC provider results.
+        if report_date.tzinfo is None:
+            report_date = report_date.replace(tzinfo=timezone.utc)
 
         days_until = _days_until(report_date)
         if days_until < 0:

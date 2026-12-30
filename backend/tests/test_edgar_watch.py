@@ -175,10 +175,13 @@ async def test_edgar_watch_emails_new_thesis_break_after_commit():
     }
     filing = MagicMock(items=["2.02"])
 
+    event_id, outbox_id = uuid.uuid4(), uuid.uuid4()
+
     async def persist_break(*args, **kwargs):
         kwargs["thesis"].status = "needs_review"
         kwargs["persisted_events_out"].append(
             SimpleNamespace(
+                id=event_id,
                 severity="thesis_breaking",
                 verdict="threatens",
                 ai_analysis="Revenue missed the floor.",
@@ -186,7 +189,23 @@ async def test_edgar_watch_emails_new_thesis_break_after_commit():
                 summary="Revenue missed the stated floor.",
             )
         )
-        return [uuid.uuid4()]
+        return [event_id]
+
+    async def enqueue(db, **kwargs):
+        assert db is mock_db
+        db.commit.assert_not_awaited()
+        assert kwargs["user_id"] == mock_thesis.user_id
+        assert kwargs["event_id"] == event_id
+        assert kwargs["key"] == f"monitoring:{event_id}"
+        assert kwargs["payload"]["severity"] == "thesis_breaking"
+        assert "to_email" not in kwargs["payload"]
+        return outbox_id
+
+    async def deliver(factory, row_id):
+        mock_db.commit.assert_awaited_once()
+        assert factory is mock_session_ctx
+        assert row_id == outbox_id
+        return True
 
     with patch("app.jobs.edgar_watch.async_session") as mock_session_ctx, \
          patch("app.jobs.edgar_watch.get_recent_8k_filings", new_callable=AsyncMock, return_value=[filing]), \
@@ -205,7 +224,8 @@ async def test_edgar_watch_emails_new_thesis_break_after_commit():
          patch("app.jobs.edgar_watch.apply_priority_suppression", new_callable=AsyncMock) as suppress, \
          patch("app.jobs.edgar_watch.persist_classified_candidates", new_callable=AsyncMock, side_effect=persist_break), \
          patch("app.jobs.edgar_watch.CoveragePassBuilder.persist", new_callable=AsyncMock), \
-         patch("app.services.email.send_thesis_break_email", new_callable=AsyncMock, return_value=True) as send_email:
+         patch("app.services.email_outbox.enqueue_email", side_effect=enqueue) as queued, \
+         patch("app.services.email_outbox.deliver_email", side_effect=deliver) as delivered:
         suppress.return_value = SimpleNamespace(
             classified=[(candidate, "thesis_breaking")],
             after_same_event_merge_count=1,
@@ -221,5 +241,5 @@ async def test_edgar_watch_emails_new_thesis_break_after_commit():
 
         await run_edgar_watch()
 
-    send_email.assert_awaited_once()
-    assert send_email.await_args.args[0] == mock_user.email
+    queued.assert_awaited_once()
+    delivered.assert_awaited_once()

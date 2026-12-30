@@ -24,6 +24,7 @@ from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
 from app.services.ai_utils import strip_code_fences
+from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
 
@@ -95,13 +96,15 @@ async def _refresh_claim(
             signals_json=json.dumps(signals_input, indent=2),
         )
         client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
+        model = "claude-haiku-4-5-20251001"
+        call = client.messages.create(
+            model=model,
             max_tokens=600,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             timeout=20,
         )
+        response = await measured_call("anthropic", "signal_label_refresh", model, call)
         updates: list[dict[str, Any]] = json.loads(
             strip_code_fences(response.content[0].text.strip())
         )

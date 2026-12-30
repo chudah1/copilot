@@ -473,8 +473,8 @@ If fresh data isn't available, the handoff labels the saved figure. A different
 issuer with the same ticker can't replace it. This doesn't buy shares, follow
 the company, or mark an update as reviewed.
 
-Run `alembic upgrade head` from the backend before release (through
-`20261226_decision_metrics`). The existing `research_follows` job must be running.
+Run `alembic upgrade head` from the backend before release. The existing
+`research_follows` job must be running on the [scheduler](../README.md#operating-the-backend).
 It shares SEC requests across all users and ideas but keeps review history separate.
 A later reporting date alone does not create an idea update. Failed checks retain the
 last verified data and show a gap. The existing opt-in filing alert groups changes in
@@ -541,7 +541,7 @@ and cost against the existing alert workflow before changing providers.
 
 From `backend/`, run `python -m tests.eval.research_runner`. To reproduce one case,
 add `--case taser-legal`. The JSON report groups failures by issuer, former name,
-phrasing, ambiguity and safety. A failed answer or provider error exits nonzero.
+phrasing, events, ambiguity and safety. A failed answer or provider error exits nonzero.
 
 - **Offline replay** runs the real Research service with scripted model replies,
   including deliberate mistakes. The SEC directory, filings, closing prices and
@@ -557,10 +557,15 @@ phrasing, ambiguity and safety. A failed answer or provider error exits nonzero.
 `overall` scores the final result. Check the source type, current company name,
 ticker and SEC identifier, and, for sourced answers, the dated text and citations.
 A refusal must have the expected reason; the model can also explicitly decline
-an ambiguous question. An outage or generic failure doesn't count. For answerable
-questions, `first_intent` separately scores the live model's first choice of source
-and metric before any retry or correction. The scorecard doesn't judge the quality
-of free-form explanations or establish that real-world news is true.
+an ambiguous question. An outage or generic failure doesn't count.
+
+`outline.zero_call_cases` counts questions that skipped the model, including
+early refusals. `outline.total_attempts` sums each row's `attempts`, including
+failures and retries. Offline these are simulated calls, not paid requests.
+For answerable questions that attempted a live outline, `first_intent` scores
+the first choice of source and metric before any retry or correction. Skipped
+outlines are excluded; a failed first attempt still counts as a miss. The
+scorecard doesn't judge free-form prose or establish that real-world news is true.
 
 The [50-question benchmark](../backend/tests/eval/RESEARCH.md) runs with
 `python -m tests.eval.research_holdout`.

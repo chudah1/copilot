@@ -3,15 +3,15 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.services.activation import after_save, decision_saved
 from app.models.holding import Holding
-from app.models.thesis import Thesis
+from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
 from app.models.thesis_entity import ThesisEntity
@@ -41,7 +41,8 @@ from app.schemas.thesis import (
     UpdateThesisRequest,
 )
 from app.services.ai_thesis import assist_thesis, generate_counter_thesis, generate_initial_draft
-from app.services.onboarding import lock_for_reason_creation, mark_reason_written
+from app.services.background_work import enqueue_work
+from app.services.onboarding import flush_new_case, lock_for_reason_creation, mark_reason_written
 from app.services.conviction_log import (
     EVIDENCE_REVIEWED,
     POST_EARNINGS_REVIEW,
@@ -54,14 +55,24 @@ from app.services.decomposition import (
     PersistedDecompositionResult,
     confirm_decomposition_for_thesis,
     debug_compare_decomposition_providers,
+    decomposition_needs_rebuild,
     generate_decomposition_for_thesis,
-    rebuild_decomposition_for_thesis,
 )
 
 router = APIRouter(prefix="/api/theses", tags=["theses"])
 
 
-CURRENT_THESIS_STATUSES = {"draft", "active", "needs_review"}
+def _require_current(thesis: Thesis, expected: datetime | None = None) -> None:
+    if not thesis.is_current:
+        raise HTTPException(409, "This reason is no longer current. Reopen the position to see its replacement.")
+    if expected is not None:
+        # SQLite returns naive UTC values; Postgres preserves timezone offsets.
+        actual = thesis.updated_at
+        if ((actual if actual.tzinfo else actual.replace(tzinfo=timezone.utc))
+                != (expected if expected.tzinfo else expected.replace(tzinfo=timezone.utc))):
+            raise HTTPException(409, "This reason changed while you were editing. Reload before saving.")
+
+
 VISIBLE_DECOMPOSITION_STATUSES = {"draft", "confirmed", "partially_confirmed"}
 
 
@@ -136,7 +147,8 @@ async def create_thesis(
         select(Thesis.id).where(
             Thesis.holding_id == body.holding_id,
             Thesis.user_id == current_user.id,
-            Thesis.status.in_(["draft", "active", "needs_review"]),
+            Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         ).limit(1)
     )
     if existing is not None:
@@ -157,7 +169,7 @@ async def create_thesis(
         source=body.source,
     )
     db.add(thesis)
-    await db.flush()
+    await flush_new_case(db)
     append_log_entry(
         db,
         thesis_id=thesis.id,
@@ -168,16 +180,15 @@ async def create_thesis(
         metadata={"confidence": thesis.confidence, "source": thesis.source},
     )
     await mark_reason_written(db, current_user.id)
+    if thesis.is_current:
+        await enqueue_work(
+            db, background_tasks, "first_pulse",
+            user_id=current_user.id, holding_id=thesis.holding_id, thesis_id=thesis.id,
+        )
     await db.commit()
     if thesis.status == "active" and thesis.why_own_it.strip():
         after_save(request, background_tasks, db, "reason_saved")
     await db.refresh(thesis)
-
-    # Give the user a real first pulse now that the position has a monitorable
-    # reason, instead of a dashboard that claims "all calm" before checking.
-    if thesis.status in ("active", "draft", "needs_review"):
-        from app.services.check_now import run_first_pulse
-        background_tasks.add_task(run_first_pulse, current_user.id, body.holding_id)
 
     return thesis
 
@@ -262,7 +273,10 @@ async def decompose_thesis(
     if thesis.holding is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found")
 
+    _require_current(thesis)
     result = await generate_decomposition_for_thesis(db=db, thesis=thesis, holding=thesis.holding)
+    if result.status == "superseded":
+        raise HTTPException(409, result.message)
     # generate_decomposition_for_thesis never hard-fails: on an unusable AI
     # result it persists a monitorable baseline floor. The pending/failed branch
     # is retained defensively but should no longer be reachable.
@@ -295,12 +309,15 @@ async def confirm_decomposition(
         thesis_id=thesis_id,
         user_id=current_user.id,
         include_holding=True,
+        lock=True,
     )
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
     if thesis.holding is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found")
 
+    _require_current(thesis)
+    previous_interpretation = thesis.interpretation
     decomposition = await confirm_decomposition_for_thesis(
         db,
         thesis=thesis,
@@ -316,10 +333,22 @@ async def confirm_decomposition(
     if latest is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Decomposition not found")
 
-    from app.services.check_now import run_historical_audit
-    background_tasks.add_task(run_historical_audit, thesis_id)
+    if thesis.interpretation != previous_interpretation:
+        thesis.historical_audit_status = None
+        thesis.historical_audit_results = None
+    if thesis.historical_audit_status in (None, "pending", "failed"):
+        await _queue_historical_audit(db, background_tasks, thesis)
+    await db.commit()
 
     return ThesisDecompositionEnvelopeResponse(status=latest.status, message=None, decomposition=latest)
+
+
+async def _queue_historical_audit(db: AsyncSession, background_tasks: BackgroundTasks, thesis: Thesis) -> None:
+    await enqueue_work(
+        db, background_tasks, "historical_audit",
+        user_id=thesis.user_id, holding_id=thesis.holding_id, thesis_id=thesis.id,
+        revision=thesis.case_changed_at,
+    )
 
 
 @router.get("/{thesis_id}/historical-audit", response_model=HistoricalAuditResponse)
@@ -329,14 +358,13 @@ async def get_historical_audit(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.services.check_now import run_historical_audit
-
     thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
 
-    if thesis.historical_audit_status in (None, "pending"):
-        background_tasks.add_task(run_historical_audit, thesis_id)
+    if thesis.is_current and thesis.historical_audit_status in (None, "pending"):
+        await _queue_historical_audit(db, background_tasks, thesis)
+        await db.commit()
 
     return HistoricalAuditResponse(
         status=thesis.historical_audit_status or "pending",
@@ -393,7 +421,8 @@ async def list_current_theses(
         select(Thesis)
         .where(
             Thesis.user_id == current_user.id,
-            Thesis.status.in_(list(CURRENT_THESIS_STATUSES)),
+            Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         )
         .order_by(Thesis.created_at.desc())
     )
@@ -425,15 +454,10 @@ async def update_thesis(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(Thesis).where(
-            Thesis.id == thesis_id,
-            Thesis.user_id == current_user.id,
-        )
-    )
-    thesis = result.scalar_one_or_none()
+    thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id, lock=True)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
+    _require_current(thesis, body.expected_updated_at)
 
     was_draft = thesis.status == "draft"
     was_pending = thesis.status == "needs_review"
@@ -442,8 +466,9 @@ async def update_thesis(
     case_text_changed = False
     audit_inputs_changed = False
 
-    if body.thesis_kind is not None:
+    if body.thesis_kind is not None and thesis.thesis_kind != body.thesis_kind:
         thesis.thesis_kind = body.thesis_kind
+        case_text_changed = True
         audit_inputs_changed = True
     if body.why_own_it is not None and body.why_own_it != thesis.why_own_it:
         changed_fields["why_own_it"] = body.why_own_it
@@ -451,7 +476,7 @@ async def update_thesis(
         reason_text_changed = True
         case_text_changed = True
         audit_inputs_changed = True
-    if body.must_remain_true is not None:
+    if "must_remain_true" in body.model_fields_set:
         if body.must_remain_true != thesis.must_remain_true:
             audit_inputs_changed = True
             case_text_changed = True
@@ -477,6 +502,16 @@ async def update_thesis(
     if body.status is not None:
         thesis.status = body.status
 
+    if db.is_modified(thesis, include_collections=False):
+        thesis.updated_at = datetime.now(timezone.utc)
+    if case_text_changed:
+        thesis.case_changed_at = thesis.updated_at
+        thesis.health_score = thesis.health_label = None
+        if body.ai_summary is None:
+            thesis.ai_summary = None
+        if "interpretation" not in body.model_fields_set or body.interpretation is None:
+            thesis.interpretation = None
+
     if audit_inputs_changed:
         thesis.historical_audit_status = None
         thesis.historical_audit_results = None
@@ -492,23 +527,25 @@ async def update_thesis(
             metadata=changed_fields if changed_fields else None,
         )
 
-    should_rebuild_decomposition = False
     if case_text_changed:
-        existing_decomposition = await db.execute(
-            select(ThesisDecomposition.id)
+        # Retire the old map in the same transaction as the new text. No
+        # monitoring pass may bind a new case to the previous assumptions.
+        await db.execute(
+            update(ThesisDecomposition)
             .where(
                 ThesisDecomposition.thesis_id == thesis.id,
                 ThesisDecomposition.status.in_(["draft", "confirmed", "partially_confirmed"]),
             )
-            .limit(1)
+            .values(status="superseded")
         )
-        should_rebuild_decomposition = existing_decomposition.scalar_one_or_none() is not None
-
-    session_factory = None
-    if should_rebuild_decomposition:
-        bind = getattr(db, "bind", None)
-        if bind is not None:
-            session_factory = async_sessionmaker(bind, class_=AsyncSession, expire_on_commit=False)
+        # A second edit can arrive before the first rebuild has published.
+        # Schedule the newest revision even if the earlier edit retired the map.
+        if await decomposition_needs_rebuild(db, thesis.id):
+            await enqueue_work(
+                db, background_tasks, "rebuild",
+                user_id=current_user.id, holding_id=thesis.holding_id, thesis_id=thesis.id,
+                revision=thesis.case_changed_at,
+            )
 
     await db.commit()
     if was_draft and thesis.status == "active" and thesis.why_own_it.strip():
@@ -516,12 +553,6 @@ async def update_thesis(
     elif was_pending and thesis.status == "active" and thesis.why_own_it.strip():
         decision_saved(request, background_tasks, db, closed=True)
     await db.refresh(thesis)
-    if session_factory is not None:
-        background_tasks.add_task(
-            rebuild_decomposition_for_thesis,
-            thesis.id,
-            session_factory,
-        )
     return thesis
 
 
@@ -585,6 +616,7 @@ async def reaffirm_thesis(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
     if thesis.status == "invalidated":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalidated theses cannot be reaffirmed")
+    _require_current(thesis)
 
     previous_status = thesis.status
     thesis.status = "active"
@@ -868,6 +900,7 @@ async def submit_thesis_claim_reviews(
     thesis = await _load_user_thesis(db, thesis_id=thesis_id, user_id=current_user.id, lock=True)
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
+    _require_current(thesis)
     holding_result = await db.execute(select(Holding).where(Holding.id == thesis.holding_id))
     holding = holding_result.scalar_one()
 

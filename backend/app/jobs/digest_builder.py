@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.database import async_session
 from app.models.digest import Digest
+from app.models.email_outbox import EmailOutbox
 from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.monitoring_event import MonitoringEvent
@@ -16,7 +17,7 @@ from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
 from app.models.research_follow import ResearchFollow
 from app.services.user_preferences import get_user_prefs
-from app.services.digest_schedule import eligible_from
+from app.services.digest_schedule import delivery_window
 from app.services.digest_story import pick_digest_story
 from app.services.following_email import render_following
 from app.models.thesis import Thesis
@@ -31,10 +32,12 @@ from app.services.adjacency import (
     source_label_for_reader,
 )
 from app.services.coverage import coverage_status
-from app.services.email import send_digest_email
+from app.services.email_outbox import deliver_email, enqueue_email
 from app.services.evidence_alert import evidence_review_path, safe_source_url
+from app.services.monitoring_guard import on_current_case
 from app.services.pulse import latest_live_pass, latest_live_passes
 from app.services.trading212 import canonical_ticker
+from app.services.work_lease import acquire_lease, release_lease
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -130,6 +133,7 @@ def _digest_headline(
     missing_count: int,
     stable_count: int,
     evidence_count: int = 0,
+    period: str = "this week",
 ) -> str:
     # reasons_flagged counts holdings whose claim check-in is actually asking
     # for review (the same deterministic rules the app uses), so the email
@@ -137,7 +141,7 @@ def _digest_headline(
     # that saw alert-shaped events below that threshold.
     if reasons_flagged > 0:
         verb = "needs" if reasons_flagged == 1 else "need"
-        return f"{reasons_flagged} of your reasons {verb} review this week."
+        return f"{reasons_flagged} of your reasons {verb} review {period}."
     if evidence_count > 0:
         return f"Evidence came in on {evidence_count} of your reasons — nothing needs a decision."
     if stale_count > 0:
@@ -145,8 +149,9 @@ def _digest_headline(
     if missing_count > 0:
         return "1 holding has no written reason." if missing_count == 1 else f"{missing_count} holdings have no written reason."
     if stable_count > 0:
-        return "Your reason held up this week." if stable_count == 1 else f"{stable_count} of your reasons held up this week."
-    return "Quiet week — nothing touched what you're watching."
+        reason = "Your reason" if stable_count == 1 else f"{stable_count} of your reasons"
+        return f"{reason} held up {period}."
+    return f"Quiet {period.removeprefix('this ')} — nothing touched what you're watching."
 
 
 def _digest_subject(
@@ -158,10 +163,11 @@ def _digest_subject(
     oldest_stale_days: int | None = None,
     missing_count: int = 0,
     evidence_count: int = 0,
+    period: str = "this week",
 ) -> str:
     if reasons_flagged > 0:
         verb = "needs" if reasons_flagged == 1 else "need"
-        return f"{reasons_flagged} of your reasons {verb} review this week"
+        return f"{reasons_flagged} of your reasons {verb} review {period}"
     if evidence_count > 0:
         noun = "reason" if evidence_count == 1 else "reasons"
         return f"Evidence noted on {evidence_count} {noun} — no decisions needed"
@@ -180,8 +186,8 @@ def _digest_subject(
     if missing_count > 0:
         return "1 holding has no written reason" if missing_count == 1 else f"{missing_count} holdings have no written reason"
     if stable_count > 0:
-        return f"Your portfolio held up this week — {stable_count} reason{'s' if stable_count != 1 else ''} checked"
-    return "Weekly portfolio check — nothing flagged this week"
+        return f"Your portfolio held up {period} — {stable_count} reason{'s' if stable_count != 1 else ''} checked"
+    return f"Portfolio check — nothing flagged {period}"
 
 
 def _digest_summary_points(
@@ -270,6 +276,7 @@ def _build_action_queue(
     open_loops: list[dict],
     missing_holdings: list[dict],
     investor_profile: InvestorProfile = None,
+    period_start: datetime | None = None,
 ) -> list[dict]:
     """One next step per position. A raw event or old timestamp isn't a review."""
     actions: list[dict] = []
@@ -288,7 +295,10 @@ def _build_action_queue(
             "cta_label": loop["cta_label"],
             "cta_href": loop["cta_href"],
             "priority": loop["priority"],
-            "carried_forward": loop["age_days"] >= 7,
+            "carried_forward": (
+                _normalize_datetime(datetime.fromisoformat(loop["opened_at"])) <= _normalize_datetime(period_start)
+                if period_start is not None else loop["age_days"] >= 7
+            ),
         })
         if len(actions) == 3:
             return actions
@@ -458,11 +468,6 @@ async def _load_investor_profile(db, user_id: uuid.UUID) -> InvestorProfile:
     return result.scalar_one_or_none()
 
 
-async def _should_skip_user_digest(db, user: User, *, now: datetime) -> bool:
-    earliest = await eligible_from(db, user, now)
-    return earliest is None or earliest > now
-
-
 async def _load_user_holdings(db, user_id: uuid.UUID) -> list[Holding]:
     holdings_result = await db.execute(
         select(Holding).where(Holding.user_id == user_id)
@@ -551,11 +556,13 @@ async def _load_events_data(
 
     events_result = await db.execute(
         select(MonitoringEvent)
-        .join(Holding)
+        .join(Holding, Holding.id == MonitoringEvent.holding_id)
+        .join(Thesis, Thesis.id == MonitoringEvent.thesis_id)
         .where(
             Holding.user_id == user_id,
             MonitoringEvent.thesis_id.in_(thesis_ids),
-            MonitoringEvent.created_at >= period_start,
+            on_current_case(MonitoringEvent.created_at),
+            MonitoringEvent.created_at > period_start,
             MonitoringEvent.created_at <= period_end,
             ~MonitoringEvent.reviews.any(),
         )
@@ -623,7 +630,7 @@ async def _incomplete_checks(
         return set(), "No written reasons to check."
     passes = await latest_live_passes(db, [thesis.id for thesis in thesis_by_holding.values()])
     now = _normalize_datetime(now)
-    start = max(_normalize_datetime(period_start), now - timedelta(hours=48))
+    start = max(_normalize_datetime(period_start) + datetime.resolution, now - timedelta(hours=48))
     end = min(_normalize_datetime(period_end), now)
     incomplete = set()
     tickers = {"missing": set(), "unavailable": set(), "partial": set()}
@@ -748,6 +755,7 @@ def _render_digest_html(
     now: datetime | None = None,
     filing_updates: str = "",
     review_first: bool = False,
+    period: str = "this week",
 ) -> str:
     # Supporting events are pulled out and rendered in a distinct 'Held up
     # this week' section instead of mixed into the ranked alerts — a
@@ -780,7 +788,7 @@ def _render_digest_html(
 
     if ranked_events:
         # Unqueued items are background, not extra requests for a decision.
-        parts.append(_section_label("Other evidence" if action_queue else "Evidence this week"))
+        parts.append(_section_label("Other evidence" if action_queue else f"Evidence {period}"))
         for event in ranked_events:
             reason = event.get("why_own_it")
             fact = _what_happened(event) or event.get("title") or "New evidence"
@@ -809,11 +817,11 @@ def _render_digest_html(
         if has_supporting_only and not coverage_note:
             parts.append(
                 f'<p style="color:{_DZ["muted"]};margin:14px 0;">'
-                "Nothing challenged what you&apos;re watching this week. Some evidence reinforced it."
+                f"Nothing challenged what you&apos;re watching {period}. Some evidence reinforced it."
                 "</p>"
             )
         elif not coverage_note and not review_first and not observations.get("missing_theses"):
-            parts.append(f'<p style="color:{_DZ["muted"]};margin:14px 0;">Your holdings were quiet this week. '
+            parts.append(f'<p style="color:{_DZ["muted"]};margin:14px 0;">Your holdings were quiet {period}. '
                          'Nothing landed that touched what you&apos;re watching.</p>')
         if stable_holdings:
             parts.append(_section_label(_stable_section_title(investor_profile=investor_profile)))
@@ -846,6 +854,7 @@ def _render_digest_html(
     # balance, not a highlight reel.
     held_up_section = _render_held_up_section(
         held_up_events, investor_profile=investor_profile, incomplete=bool(coverage_note or review_first),
+        period=period,
     )
     if held_up_section:
         parts.append(held_up_section)
@@ -860,6 +869,7 @@ def _render_digest_html(
     reviewed_section = _render_reviewed_but_dropped_section(
         reviewed_but_dropped or [],
         now=now or datetime.now(timezone.utc),
+        period=period,
     )
     if reviewed_section:
         parts.append(reviewed_section)
@@ -943,18 +953,16 @@ def _pick_held_up_events(events_data: list[dict], *, max_per_position: int = 1, 
 
 def _render_held_up_section(
     items: list[dict], *, investor_profile: InvestorProfile = None, incomplete: bool = False,
+    period: str = "this week",
 ) -> str:
     """Render the 'Held up this week' block. Distinctly positive framing —
     small green accent, no threatening border, no 'Review this reason' CTA."""
     if not items:
         return ""
-    header_copy = (
-        "This week your thesis was reinforced by:"
-        if investor_profile != "hearsay_driven"
-        else "This week your reason was reinforced by:"
-    )
+    noun = "reason" if investor_profile == "hearsay_driven" else "thesis"
+    header_copy = f"{period.capitalize()} your {noun} was reinforced by:"
     parts: list[str] = []
-    parts.append(_section_label("Supporting evidence" if incomplete else "Held up this week"))
+    parts.append(_section_label("Supporting evidence" if incomplete else f"Held up {period}"))
     if not incomplete:
         parts.append(f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">{header_copy}</p>')
     positive_border = "#3D6B41"
@@ -994,6 +1002,7 @@ def _render_reviewed_but_dropped_section(
     items: list[dict],
     *,
     now: datetime,
+    period: str = "this week",
 ) -> str:
     """Render the 'reviewed this week' block. Kept intentionally short and
     quiet so it reads as a receipt, not a to-do list. Source labels come
@@ -1002,7 +1011,7 @@ def _render_reviewed_but_dropped_section(
     if not items:
         return ""
     parts: list[str] = []
-    parts.append(_section_label("Reviewed this week"))
+    parts.append(_section_label(f"Reviewed {period}"))
     parts.append(
         f'<p style="color:{_DZ["muted"]};margin:6px 0 12px;">'
         "We looked at these against your thesis and decided they didn&apos;t rise to an alert:"
@@ -1109,11 +1118,12 @@ async def build_and_persist_user_digest(
     send_email: bool = True,
     update_streak: bool = True,
 ) -> "Digest | None":
-    """Build, persist, and optionally email one user's digest.
+    """Build a digest and optionally queue its email in the same transaction.
 
     Shared by the weekly job and the on-demand first digest after onboarding.
     Returns the Digest (added + flushed to the session) or None if the user has
-    no holdings or eligible follows. The caller owns commit/rollback.
+    no holdings or eligible follows. The caller owns commit/rollback and can
+    attempt immediate delivery only after the commit succeeds.
 
     update_streak should be left True only for the weekly cadence run, which owns
     the consecutive-quiet-weeks counter; on-demand/first builds pass False so they
@@ -1121,6 +1131,8 @@ async def build_and_persist_user_digest(
     """
     user_id = user.id
     upcoming_window = now + timedelta(days=14)
+    duration = _normalize_datetime(period_end) - _normalize_datetime(period_start)
+    period = "this week" if timedelta(days=6) <= duration < timedelta(days=8) else "this period"
 
     holdings = await _load_user_holdings(db, user_id)
     prefs = get_user_prefs(user)
@@ -1163,7 +1175,7 @@ async def build_and_persist_user_digest(
         )
         db.add(digest)
         await db.flush()
-        return await _deliver_digest(db, user, digest, send_email=send_email)
+        return await _queue_digest(db, user, digest, send_email=send_email)
 
     holdings_by_id = {holding.id: holding for holding in holdings}
     thesis_by_holding = await _load_latest_theses_by_holding(db, list(holdings_by_id))
@@ -1204,6 +1216,7 @@ async def build_and_persist_user_digest(
         missing_holdings = [item for item in missing_holdings if uuid.UUID(item["holding_id"]) not in drafts]
     action_queue = _build_action_queue(
         open_loops=serialized, missing_holdings=missing_holdings, investor_profile=investor_profile,
+        period_start=period_start,
     )
     loops_by_key = {f"follow_up:{loop['loop_key']}": loop for loop in serialized}
     digest_open_loops = [
@@ -1248,6 +1261,7 @@ async def build_and_persist_user_digest(
         len(missing_theses),
         len(stable_holdings),
         evidence_count=evidence_holdings,
+        period=period,
     )
     _stale_nudge_item = max(
         [item for item in holdings_with_theses if item.get("why_own_it") and item.get("reason_age_days", 0) >= 90],
@@ -1262,6 +1276,7 @@ async def build_and_persist_user_digest(
         oldest_stale_days=_stale_nudge_item["reason_age_days"] if _stale_nudge_item else None,
         missing_count=len(missing_theses),
         evidence_count=evidence_holdings,
+        period=period,
     )
     receipt = coverage_note or _monitoring_receipt(
         len(thesis_by_holding),
@@ -1273,7 +1288,7 @@ async def build_and_persist_user_digest(
     )
     quiet_nudge = None
     if not coverage_note and reasons_flagged and not alert_events_data:
-        receipt = "No new warnings this week. Earlier evidence still needs a decision."
+        receipt = f"No new warnings {period}. Earlier evidence still needs a decision."
     elif not events_data and not coverage_note:
         quiet_nudge = _oldest_reason_nudge(holdings_with_theses, investor_profile=investor_profile)
     next_earnings = upcoming_earnings[0] if upcoming_earnings else None
@@ -1293,12 +1308,15 @@ async def build_and_persist_user_digest(
         for item in holdings_with_theses
         if item.get("thesis_id") and item.get("holding_id")
     }
+    # These two shared readers use closed intervals. Pass the first timestamp
+    # after the prior cutoff so their windows also implement (start, end].
+    first_included = period_start + datetime.resolution
     raw_reviewed_drops = await load_reviewed_but_dropped(
         db,
         thesis_ids=thesis_ids,
         ticker_by_thesis=ticker_by_thesis,
         holding_id_by_thesis=holding_id_by_thesis,
-        period_start=period_start,
+        period_start=first_included,
         period_end=period_end,
     )
     reviewed_drops = curate_reviewed_but_dropped(
@@ -1306,7 +1324,7 @@ async def build_and_persist_user_digest(
         holdings_covered={e["ticker"] for e in events_data},
     )
 
-    if update_streak and (alert_events_data or reasons_flagged or not coverage_note):
+    if send_email and update_streak and (alert_events_data or reasons_flagged or not coverage_note):
         quiet_streak = _update_quiet_streak(user, has_events=bool(alert_events_data or reasons_flagged))
     else:
         prefs = user.preferences or {}
@@ -1316,7 +1334,7 @@ async def build_and_persist_user_digest(
     from app.services.decision_mirror import get_mirror_for_digest
 
     mirror = await get_mirror_for_digest(
-        db, user_id, period_start=period_start, period_end=period_end, now=now
+        db, user_id, period_start=first_included, period_end=period_end, now=now
     )
 
     if updated and not reasons_flagged:
@@ -1349,6 +1367,7 @@ async def build_and_persist_user_digest(
         filing_updates=(_section_label(research_summary if reasons_flagged else "Companies you follow") + research_html)
         if updated else "",
         review_first=bool(reasons_flagged),
+        period=period,
     )
 
     html_content += _story_html(story)
@@ -1404,13 +1423,15 @@ async def build_and_persist_user_digest(
     db.add(digest)
     await db.flush()
 
-    for e in events:
-        e.included_in_digest_id = digest.id
+    # A preview must not replace the event links of a queued or sent digest.
+    if send_email:
+        for event in events:
+            event.included_in_digest_id = digest.id
 
-    return await _deliver_digest(db, user, digest, send_email=send_email)
+    return await _queue_digest(db, user, digest, send_email=send_email)
 
 
-async def _deliver_digest(db, user, digest, *, send_email):
+async def _queue_digest(db, user, digest, *, send_email):
     html_content = digest.content["html"]
     subject = digest.content["subject_line"]
     headline = digest.content["headline"]
@@ -1429,21 +1450,15 @@ async def _deliver_digest(db, user, digest, *, send_email):
                 + _render_action_queue(digest.content["action_queue"])
                 + f'<p>{escape(digest.content["monitoring_receipt"])}</p>'
                 + f'<a href="{escape(report)}" style="color:{_DZ["accent_deep"]};">'
-                + f'Open the full weekly report{filing_note} &rarr;</a>'
+                + f'Open the full report{filing_note} &rarr;</a>'
             )
-        # A graceful failure returns False and we persist a "failed" digest below.
-        # A raised exception means we can't trust this user's half-built state, so we
-        # let it propagate to the outer handler, which rolls back and moves on.
-        sent = await send_digest_email(
-            to_email=user.email,
-            subject=subject,
-            html_content=_wrap_email_shell(html_content, headline=headline, preheader=subject),
+        await enqueue_email(
+            db, kind="digest", user_id=user.id, key=f"digest:{digest.id}", digest_id=digest.id,
+            payload={
+                "subject": subject,
+                "html": _wrap_email_shell(html_content, headline=headline, preheader=subject),
+            },
         )
-        digest.status = "sent" if sent else "failed"
-        digest.sent_at = datetime.now(timezone.utc) if sent else None
-        if sent and digest.content["holdings_count"]:
-            from app.services.onboarding import mark_digest_received
-            await mark_digest_received(db, user.id)
     elif html_content:
         # Persisted for in-app viewing without sending an email.
         digest.status = "ready"
@@ -1453,87 +1468,73 @@ async def _deliver_digest(db, user, digest, *, send_email):
     return digest
 
 
-async def run_digest_builder():
-    import time
-    started = time.monotonic()
-    logger.info("Starting weekly digest builder")
-
-    now = datetime.now(timezone.utc)
-    period_end = now
-    period_start = now - timedelta(days=7)
-
-    async with async_session() as db:
-        users_result = await db.execute(select(User.id))
-        user_ids = list(users_result.scalars().all())
-
-        for user_id in user_ids:
-            user = await db.get(User, user_id)
-            if user is None:
-                continue
-            try:
-                if await _should_skip_user_digest(db, user, now=now):
-                    continue
-
-                digest = await build_and_persist_user_digest(
-                    db,
-                    user,
-                    now=now,
-                    period_start=period_start,
-                    period_end=period_end,
-                    send_email=True,
-                )
-                if digest is None:
-                    continue
-
-                await db.commit()
-                logger.info("Digest %s for user %s", "sent" if digest.status == "sent" else "failed", user_id)
-
-            except Exception:
-                await db.rollback()
-                logger.exception("Digest build failed for user %s", user_id)
-                continue
-
-    elapsed = time.monotonic() - started
-    logger.info("Weekly digest builder complete in %.1fs", elapsed)
-
-
-async def build_first_digest_for_user(user_id: uuid.UUID) -> None:
-    """Build a user's first digest on demand, right after onboarding, so they see
-    the curated weekly summary in their first session instead of waiting up to a
-    week for the Sunday job. This is the product's core value artifact — delaying
-    it by days is the difference between "this is useful" and a churned user.
-
-    Background-task safe: opens its own session, only fires if the user has no
-    digest yet (truly the first), and never raises. Expects to run AFTER the first
-    monitoring pulse so the week's events are already in place.
-    """
-    try:
-        async with async_session() as db:
-            user = await db.get(User, user_id)
-            if user is None:
-                return
-
-            existing = (
-                await db.execute(select(Digest.id).where(
-                    Digest.user_id == user_id,
-                    Digest.content["digest_mode"].as_string().is_distinct_from("following"),
-                ).limit(1))
-            ).scalar_one_or_none()
+async def _build_and_send(user_id: uuid.UUID, *, now: datetime, first: bool = False, session_factory=None) -> bool | None:
+    """Return None when skipped, otherwise the result of the first delivery attempt."""
+    factory = session_factory or async_session
+    async with factory() as db:
+        # Both entry points serialize the eligibility check and insert. There is
+        # no network I/O inside this transaction; rollback also releases the claim.
+        key = f"digest:{user_id}"
+        token = await acquire_lease(db, key, now=now, ttl=timedelta(minutes=5))
+        if token is None:
+            return None
+        user = await db.get(User, user_id)
+        if user is None:
+            return None
+        window = await delivery_window(db, user, now)
+        if window is None or (not first and window.eligible_at > now):
+            return None
+        if first:
+            existing = await db.scalar(select(Digest.id).where(
+                Digest.user_id == user_id,
+                Digest.status == "sent",
+                Digest.content["digest_mode"].as_string().is_distinct_from("following"),
+            ).limit(1))
             if existing is not None:
-                return  # already has a digest — not the first
+                return None
 
-            now = datetime.now(timezone.utc)
-            digest = await build_and_persist_user_digest(
-                db,
-                user,
-                now=now,
-                period_start=now - timedelta(days=7),
-                period_end=now,
-                send_email=True,  # their first digest: deliver it and validate email
-                update_streak=False,  # the weekly job owns the quiet-streak counter
-            )
-            if digest is not None:
-                await db.commit()
-                logger.info("First digest %s for user %s", digest.status, user_id)
+        digest = await build_and_persist_user_digest(
+            db, user, now=now, period_start=window.period_start, period_end=now,
+            send_email=True, update_streak=not first,
+        )
+        if digest is None:
+            return None
+        outbox_id = await db.scalar(select(EmailOutbox.id).where(EmailOutbox.key == f"digest:{digest.id}"))
+        await release_lease(db, key, token)
+        await db.commit()
+
+    return outbox_id is not None and await deliver_email(factory, outbox_id)
+
+
+async def run_digest_builder(*, now: datetime | None = None) -> dict:
+    now = _normalize_datetime(now or datetime.now(timezone.utc))
+    async with async_session() as db:
+        user_ids = list(await db.scalars(select(User.id)))
+
+    sent = skipped = failed = 0
+    for user_id in user_ids:
+        try:
+            delivered = await _build_and_send(user_id, now=now)
+            if delivered is None:
+                skipped += 1
+            elif delivered:
+                sent += 1
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+            logger.exception("Digest build or delivery failed for user %s", user_id)
+
+    status = "ok" if not failed else "partial" if sent else "error"
+    logger.info("Digest builder %s: %d sent, %d skipped, %d failed", status, sent, skipped, failed)
+    return {"status": status, "sent": sent, "skipped": skipped, "failed": failed}
+
+
+async def build_first_digest_for_user(user_id: uuid.UUID, *, session_factory=None) -> None:
+    """Queue the first portfolio digest after onboarding's first monitoring pulse."""
+    try:
+        await _build_and_send(user_id, now=datetime.now(timezone.utc), first=True, session_factory=session_factory)
     except Exception:
+        if session_factory is not None:
+            raise
         logger.exception("First digest build failed for user %s", user_id)

@@ -1,11 +1,13 @@
 import asyncio
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timezone
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
 
 from app.models.conviction_log_entry import ConvictionLogEntry
 from app.models.holding import Holding
+from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
 from app.models.thesis import Thesis
 from app.services.ai_thesis import SynthesisOutput
@@ -17,6 +19,95 @@ async def holding(db, test_user):
     db.add(holding)
     await db.commit()
     return holding
+
+
+async def test_synthesis_cannot_create_another_reason_over_a_draft(client, db, auth_headers, holding):
+    thesis = Thesis(user_id=holding.user_id, holding_id=holding.id, status="draft", why_own_it="Original.")
+    db.add(thesis)
+    await db.commit()
+
+    with patch("app.routes.onboarding.synthesize_thesis_from_qa") as synthesize:
+        response = await client.post("/api/onboarding/synthesize", headers=auth_headers, json={
+            "holding_id": str(holding.id), "question1": "Why?", "answer1": "Sales grow.",
+            "question2": "When?", "answer2": "Sales shrink.",
+        })
+    assert response.status_code == 409
+    synthesize.assert_not_awaited()
+    assert (await db.scalars(select(Thesis.id))).one() == thesis.id
+    assert await db.scalar(select(OnboardingState.id)) is None
+
+
+@pytest.mark.parametrize(("draft_status", "thesis_status", "action"), [
+    ("reviewed", "draft", "keep"),
+    ("ready", "invalidated", "keep"),
+    ("ready", "active", "dismiss"),
+    ("ready", "draft", "dismiss"),  # rewritten in place
+])
+async def test_stale_draft_cannot_change_a_reason(
+    client, db, auth_headers, holding, draft_status, thesis_status, action,
+):
+    thesis = Thesis(user_id=holding.user_id, holding_id=holding.id, status=thesis_status, why_own_it="Original.")
+    if draft_status == "ready" and thesis_status == "draft":
+        thesis.case_changed_at = datetime.now(timezone.utc)
+    db.add(thesis)
+    await db.flush()
+    draft = OnboardingDraft(user_id=holding.user_id, holding_id=holding.id, thesis_id=thesis.id, status=draft_status)
+    db.add(draft)
+    await db.commit()
+
+    with patch("app.services.check_now.run_first_pulse", AsyncMock()) as check:
+        result = await client.post(f"/api/onboarding/drafts/{draft.id}/review", headers=auth_headers,
+                                   json={"action": action})
+    assert result.status_code == 409
+    check.assert_not_awaited()
+    await db.refresh(thesis)
+    await db.refresh(draft)
+    assert thesis.status == thesis_status
+    assert draft.status == draft_status
+    assert await db.scalar(select(OnboardingState.id)) is None
+
+
+async def test_retired_reason_cannot_gain_candidate_signals(client, db, auth_headers, holding):
+    thesis = Thesis(user_id=holding.user_id, holding_id=holding.id, status="invalidated", why_own_it="Old.")
+    db.add(thesis)
+    await db.commit()
+
+    with patch("app.routes.onboarding.apply_candidate_signals_to_thesis") as apply:
+        result = await client.post("/api/onboarding/confirm-signals", headers=auth_headers,
+                                   json={"thesis_id": str(thesis.id), "signals": []})
+    assert result.status_code == 409
+    apply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["keep", "dismiss"])
+async def test_review_commits_only_the_kept_drafts_first_pulse(
+    client, db, auth_headers, holding, action, monkeypatch,
+):
+    from app.config import settings
+    from app.models.background_work import BackgroundWork
+
+    monkeypatch.setattr(settings, "run_work_inline", False)
+    thesis = Thesis(user_id=holding.user_id, holding_id=holding.id, status="draft", why_own_it="Sales grow.")
+    db.add(thesis)
+    await db.flush()
+    draft = OnboardingDraft(user_id=holding.user_id, holding_id=holding.id, thesis_id=thesis.id, status="ready")
+    db.add(draft)
+    await db.commit()
+
+    result = await client.post(
+        f"/api/onboarding/drafts/{draft.id}/review", headers=auth_headers, json={"action": action},
+    )
+    assert result.status_code == 204
+    await db.refresh(thesis)
+    assert thesis.status == ("active" if action == "keep" else "invalidated")
+    jobs = list((await db.scalars(select(BackgroundWork))).all())
+    if action == "keep":
+        job, = jobs
+        assert (job.kind, job.status, job.user_id, job.holding_id, job.thesis_id) == (
+            "first_pulse", "pending", holding.user_id, holding.id, thesis.id,
+        )
+    else:
+        assert not jobs
 
 
 @pytest.mark.parametrize(("new_user", "complete_wizard"), [(False, True), (True, True), (False, False)])
@@ -62,9 +153,11 @@ async def test_two_tabs_can_only_save_one_written_case(
     state = (await db.scalars(select(OnboardingState).where(OnboardingState.user_id == test_user.id))).one()
     assert state.reasons_written_count == 1
     assert state.investor_profile == choices[thesis.why_own_it]
-    check.assert_awaited_once_with(test_user.id, holding.id)
+    check.assert_awaited_once_with(
+        test_user.id, holding.id, session_factory=ANY, thesis_id=thesis.id, revision=None,
+    )
     if complete_wizard:
-        digest.assert_awaited_once_with(test_user.id)
+        digest.assert_awaited_once_with(test_user.id, session_factory=ANY)
     else:
         digest.assert_not_awaited()
 

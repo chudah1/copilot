@@ -335,7 +335,7 @@ async def test_pulse_ignores_unresolved_evidence_from_an_invalidated_case(
     holding = Holding(
         id=uuid.uuid4(), ticker="AMD", name="AMD",
         quantity=5, average_cost_basis=100, currency="GBP",
-        user_id=test_user.id,
+        user_id=test_user.id, last_monitored_at=datetime.now(timezone.utc) - timedelta(days=30),
     )
     db.add(holding)
     await db.commit()
@@ -367,6 +367,58 @@ async def test_pulse_ignores_unresolved_evidence_from_an_invalidated_case(
     assert pulse["pulse_basis"] == "none"
     assert pulse["recent_event_count"] == 0
     assert pulse["unresolved_event_count"] == 0
+    assert pulse["last_checked_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_rewrite_requires_new_evidence_and_check_receipts(client, auth_headers, test_user, db):
+    now = datetime.now(timezone.utc)
+    previous = now - timedelta(hours=2)
+    holding = Holding(
+        ticker="AMD", name="AMD", quantity=5, average_cost_basis=100,
+        user_id=test_user.id, last_monitored_at=previous,
+    )
+    db.add(holding)
+    await db.flush()
+    thesis = Thesis(
+        holding_id=holding.id, user_id=test_user.id, status="active", why_own_it="New case",
+        confidence="medium", created_at=now - timedelta(days=10),
+    )
+    thesis.case_changed_at = now - timedelta(hours=1)
+    db.add(thesis)
+    await db.flush()
+    db.add_all([
+        MonitoringEvent(
+            thesis_id=thesis.id, holding_id=holding.id, event_type="gemini_news",
+            severity="thesis_breaking", verdict="threatens", title="Old", summary="Old", created_at=previous,
+        ),
+        CoveragePass(
+            thesis_id=thesis.id, holding_id=holding.id, run_id="check_now:old", triggered_by="check_now",
+            started_at=previous, finished_at=now - timedelta(minutes=30),
+            payload={"status": "complete", "sources": {"edgar_8k": {"queried": True}}},
+        ),
+    ])
+    await db.commit()
+    pulse, = (await client.get("/api/portfolio/pulse", headers=auth_headers)).json()["pulses"]
+    assert pulse["pulse_basis"] == "none"
+    assert pulse["unresolved_event_count"] == 0
+    assert pulse["last_checked_at"] is None
+    assert pulse["sources_count"] is None
+    assert pulse["coverage_status"] is None
+    assert pulse["last_check_now_at"] is None
+    assert pulse["last_check_now_status"] is None
+    assert pulse["last_check_now_events"] is None
+    assert pulse["reason"] == "Waiting for the first check."
+
+    db.add(MonitoringEvent(
+        thesis_id=thesis.id, holding_id=holding.id, event_type="gemini_news",
+        severity="thesis_breaking", verdict="threatens", title="New", summary="New", created_at=now,
+    ))
+    await db.commit()
+    pulse, = (await client.get("/api/portfolio/pulse", headers=auth_headers)).json()["pulses"]
+    assert pulse["pulse_basis"] == "evidence"
+    assert pulse["recent_event_count"] == pulse["unresolved_event_count"] == 1
+    assert datetime.fromisoformat(pulse["last_checked_at"]) == now
 
 
 @pytest.mark.asyncio

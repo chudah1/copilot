@@ -2,17 +2,22 @@
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.holding import Holding
-from app.models.thesis import Thesis
+from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 
 
-MONITORABLE_THESIS_STATUSES = ("active", "draft", "needs_review")
+MONITORABLE_THESIS_STATUSES = CURRENT_THESIS_STATUSES
+
+
+def on_current_case(timestamp):
+    """SQL predicate for rows joined to their thesis, including unedited legacy cases."""
+    return or_(Thesis.case_changed_at.is_(None), timestamp >= Thesis.case_changed_at)
 
 
 @dataclass(frozen=True)
@@ -21,6 +26,7 @@ class ThesisSnapshot:
     user_id: uuid.UUID
     holding_id: uuid.UUID
     created_at: datetime = field(compare=False)
+    case_changed_at: datetime | None
     thesis_kind: str
     interpretation: dict | None
     why_own_it: str | None
@@ -30,9 +36,13 @@ class ThesisSnapshot:
 
     @classmethod
     def capture(cls, thesis: Thesis) -> "ThesisSnapshot":
+        # SQLite reads timezone-aware timestamps back as naive UTC.
+        changed_at = thesis.case_changed_at
+        if changed_at is not None and changed_at.tzinfo is None:
+            changed_at = changed_at.replace(tzinfo=timezone.utc)
         return cls(
             id=thesis.id, user_id=thesis.user_id, holding_id=thesis.holding_id,
-            created_at=thesis.created_at, thesis_kind=thesis.thesis_kind,
+            created_at=thesis.created_at, case_changed_at=changed_at, thesis_kind=thesis.thesis_kind,
             interpretation=deepcopy(thesis.interpretation) if isinstance(thesis.interpretation, dict) else None,
             why_own_it=thesis.why_own_it, must_remain_true=thesis.must_remain_true,
             what_would_change_my_mind=thesis.what_would_change_my_mind, ai_summary=thesis.ai_summary,

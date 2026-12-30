@@ -966,6 +966,15 @@ async def test_load_recent_evidence_keys_handles_legacy_events_without_evidence_
     keys = await _load_recent_evidence_keys(db, holding_id)
 
     assert ("news", article_id) in keys
+    from app.models.thesis import Thesis
+
+    replacement = Thesis(id=uuid.uuid4(), holding_id=holding_id)
+    assert await _load_recent_evidence_keys(db, holding_id, thesis=replacement) == set()
+    from sqlalchemy import select
+    prior = Thesis(id=await db.scalar(select(MonitoringEvent.thesis_id)), holding_id=holding_id)
+    assert await _load_recent_evidence_keys(db, holding_id, thesis=prior) == keys
+    prior.case_changed_at = datetime.now(timezone.utc)
+    assert await _load_recent_evidence_keys(db, holding_id, thesis=prior) == set()
 
 
 @pytest.mark.asyncio

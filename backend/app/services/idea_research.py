@@ -13,11 +13,13 @@ from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany, Researc
 from app.services import edgar
 from app.services.company_search import search_companies
 from app.services.edgar import IssuerNames, get_sec_issuer, issuer_name_key
+from app.services.event_relevance import EventScope, event_scope
 from app.services.idea_figures import (
-    FigureRequest, FigureUnavailable, IssuerMismatch, checked_figure_request, figure_subjects, filing_idea,
+    FigureRequest, FigureUnavailable, IssuerMismatch, checked_figure_request, direct_figure, figure_subjects, filing_idea,
 )
 from app.services.idea_guides import find_guide
-from app.services.idea_quotes import quote_idea, quote_subject, simple_quote
+from app.services.idea_quotes import direct_quote, quote_idea, quote_subject, simple_quote
+from app.services.model_usage import measured_call
 from app.services.research_language import issuer_terms, unsafe_research_language
 from app.services.research_routing import ResearchIntent, required_source, resolve_source, retain_source
 from app.services.research_search import SearchResult, earnings_question, requested_day, search_news
@@ -191,7 +193,7 @@ async def _openai(prompt: str, system: str) -> _Envelope:
     from openai import AsyncOpenAI
 
     async with AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0, timeout=_MODEL_TIMEOUT) as client:
-        response = await client.chat.completions.create(
+        call = client.chat.completions.create(
             model=settings.openai_fast_model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             max_completion_tokens=_TOKEN_LIMIT,
@@ -202,6 +204,7 @@ async def _openai(prompt: str, system: str) -> _Envelope:
                 "json_schema": {"name": "research_idea", "strict": True, "schema": _SCHEMA},
             },
         )
+        response = await measured_call("openai", "research_outline", settings.openai_fast_model, call)
     message = response.choices[0].message
     if getattr(message, "refusal", None):
         raise UnsupportedIdea
@@ -212,12 +215,13 @@ async def _anthropic(prompt: str, system: str) -> _Envelope:
     from anthropic import AsyncAnthropic
 
     async with AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=0, timeout=_MODEL_TIMEOUT) as client:
-        response = await client.messages.create(
+        call = client.messages.create(
             model=settings.anthropic_model, max_tokens=_TOKEN_LIMIT, system=system,
             tools=[{"name": "research_idea", "description": "Record the research answer.", "input_schema": _SCHEMA}],
             tool_choice={"type": "tool", "name": "research_idea"},
             messages=[{"role": "user", "content": prompt}],
         )
+        response = await measured_call("anthropic", "research_outline", settings.anthropic_model, call)
     if response.stop_reason == "refusal":
         raise UnsupportedIdea
     if response.stop_reason != "tool_use":
@@ -347,7 +351,7 @@ async def _checked_companies(draft: _Lookup | _Draft, history: IssuerNames) -> l
 
 async def _outline(
     question: str, history: IssuerNames, required: ResearchIntent | None,
-) -> tuple[list[ResearchIdeaCompany], FigureRequest | ResearchIntent, _Lookup | _Draft, tuple[str, ...]]:
+) -> tuple[list[ResearchIdeaCompany], FigureRequest | ResearchIntent | EventScope, _Lookup | _Draft, tuple[str, ...]]:
     provider = _openai if settings.openai_api_key else _anthropic
     if not (settings.openai_api_key or settings.anthropic_api_key):
         raise RuntimeError("No idea provider configured")
@@ -407,6 +411,11 @@ async def _outline(
                     route = resolve_source(question, required, intent, companies)
                 if isinstance(route, ResearchIntent) and route.kind == "explanation" and not isinstance(draft, _Draft):
                     raise _InvalidAnswer("We couldn’t explain how that business works. Try rephrasing your question.")
+                if isinstance(route, ResearchIntent) and route.kind == "event":
+                    mentions = tuple(getattr(c, "subject", None) for c in draft.companies)
+                    route = await event_scope(question, companies, mentions, history)
+                    if route is None:
+                        raise _InvalidAnswer(_ISSUER_MESSAGE, "\nOnly return the named issuers; copy each subject exactly.")
                 return companies, route, draft, subjects
             except _InvalidAnswer as exc:
                 if attempt:
@@ -419,13 +428,15 @@ async def _outline(
     raise UnsupportedIdea
 
 
-async def checked_news(question: str, *, issuers: set[str] | None = None) -> SearchResult:
+async def checked_news(question: str, *, scope: EventScope | None = None) -> SearchResult:
     """Use the same source and answer checks in Research and the comparison script."""
     previous = None
-    issuers = issuers or set()
+    companies = scope.companies if scope else []
+    issuers = issuer_terms(companies)
+    names = tuple(f"{c.name} ({c.ticker})" for c in companies)
     for attempt in range(2):
         try:
-            result = await search_news(question, retry=bool(attempt))
+            result = await search_news(question, retry=bool(attempt), companies=names)
         except ValueError:
             raise UnsupportedIdea(_NO_EVIDENCE) from None
         except Exception as exc:
@@ -434,6 +445,8 @@ async def checked_news(question: str, *, issuers: set[str] | None = None) -> Sea
         # Citation titles are visible too, but like dates they can contain
         # figures that would be inappropriate in a generated explanation.
         if any(unsafe_research_language(text, issuers) for text in (result.text, *(s.title for s in result.sources))):
+            raise UnsupportedIdea(_NO_EVIDENCE)
+        if scope and not scope.supports(question, result):
             raise UnsupportedIdea(_NO_EVIDENCE)
         if not (_AMOUNT.search(result.text) or _NEWS_AMOUNT.search(result.text)):
             if previous is None:
@@ -453,14 +466,15 @@ async def checked_news(question: str, *, issuers: set[str] | None = None) -> Sea
     raise UnsupportedIdea(_NO_EVIDENCE)
 
 
-async def _news_answer(question: str, companies: list[ResearchIdeaCompany]) -> ResearchIdea:
+async def _news_answer(question: str, scope: EventScope) -> ResearchIdea:
+    companies = scope.companies
     today = datetime.now(timezone.utc).date()
     try:
         day = requested_day(question, today)
     except ValueError:
         raise UnsupportedIdea("We couldn’t read that date. Use a date like 2025-10-15.") from None
     try:
-        result = await checked_news(question, issuers=issuer_terms(companies))
+        result = await checked_news(question, scope=scope)
     except UnsupportedIdea:
         if not day:
             raise
@@ -500,6 +514,44 @@ async def _data_answer(
         return await _data_answer(question, resolved, route, history, recover=False, subjects=subjects)
 
 
+_EXPLICIT_SYMBOL = re.compile(r"(?<![\w.-])[A-Z]{2,5}(?:[.-][A-Z])?(?!\w|[.-]\w)")
+
+
+async def _direct_lookup(
+    question: str, source: ResearchIntent | None, history: IssuerNames,
+) -> ResearchIdea | None:
+    """Only skip the outline when *all* of the request binds to literal listings."""
+    if not source or source.kind not in {"filing", "quote"}:
+        return None
+    symbols = _EXPLICIT_SYMBOL.findall(question)
+    if not 1 <= len(symbols) <= (1 if source.kind == "quote" else 3):
+        return None
+    try:
+        if source.kind == "filing":
+            route = checked_figure_request(question, source.metric)
+            # Keep the metric and period parser independent of issuer suggestions.
+            subjects = figure_subjects(question, len(symbols), route)
+            if [s.upper() for s in subjects] != symbols:
+                return None
+        else:
+            route = source
+        issuers = []
+        for symbol in symbols:
+            identity = await get_sec_issuer(symbol)
+            if not identity or not re.fullmatch(edgar.listing_pattern(identity[0]), symbol):
+                return None
+            issuers.append(_Issuer(ticker=identity[0], name=identity[2]))
+        companies = await _checked_companies(_Lookup(companies=issuers), history)
+        direct = direct_figure if source.kind == "filing" else direct_quote
+        if not direct(question, companies):
+            return None
+    except (FigureUnavailable, _InvalidAnswer, ValidationError):
+        return None
+    # Price/filing checks are unchanged; a provider failure is not a reason to
+    # pay for a second routing decision or generate an unsourced answer.
+    return await _data_answer(question, companies, route, history, recover=False, subjects=())
+
+
 async def explore_idea(question: str) -> ResearchIdea:
     if guide := find_guide(question):
         return guide
@@ -521,18 +573,20 @@ async def explore_idea(question: str) -> ResearchIdea:
     async with asyncio.timeout(_SEARCH_TIMEOUT if timely else _TOTAL_TIMEOUT) as deadline:
         history = IssuerNames(_HISTORY_TIMEOUT)
         try:
+            if answer := await _direct_lookup(question, required, history):
+                return answer
             companies, route, draft, subjects = await _outline(question, history, required)
-            if isinstance(route, FigureRequest) or route.kind == "quote":
+            if isinstance(route, FigureRequest) or (isinstance(route, ResearchIntent) and route.kind == "quote"):
                 return await _data_answer(question, companies, route, history,
                                           recover=isinstance(draft, _Lookup), subjects=subjects)
         except FigureUnavailable as exc:
             raise UnsupportedIdea(str(exc)) from None
-        if route.kind == "event":
+        if isinstance(route, EventScope):
             if not can_search:
                 raise UnsupportedIdea(_SEARCH_UNAVAILABLE)
             # Share one deadline across routing, any correction and live search.
             if not timely:
                 deadline.reschedule(start + _SEARCH_TIMEOUT)
-            return await _news_answer(question, companies)
+            return await _news_answer(question, route)
         return ResearchIdea(question=question, mode="generated", companies=companies,
                             **draft.model_dump(exclude={"companies"}))

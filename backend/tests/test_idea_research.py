@@ -12,7 +12,8 @@ from app import main
 from app.config import settings
 from app.limiter import limiter
 from app.main import app
-from app.services import edgar, idea_figures, idea_quotes, idea_research
+from app.services import edgar, idea_figures, idea_quotes, idea_research, model_usage
+from tests.eval.research_evidence import fixed_evidence
 
 
 _URL = "/api/research/ideas/explore"
@@ -96,6 +97,20 @@ def model(monkeypatch, draft):
     message = SimpleNamespace(content=_reply(draft))
     create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
     return sdk, create, message
+
+
+async def test_only_generated_research_records_an_outline_call(monkeypatch, model):
+    monkeypatch.setattr(model_usage, "_totals", {})
+    with fixed_evidence():
+        assert (await idea_research.explore_idea("What was FAST revenue in 2024?")).mode == "filing"
+    assert (await idea_research.explore_idea(_CARDS)).mode == "guide"
+    assert model_usage.usage_summary() == []
+    model[1].assert_not_awaited()
+
+    assert (await idea_research.explore_idea(_QUESTION)).mode == "generated"
+    row, = model_usage.usage_summary()
+    assert (row["provider"], row["operation"], row["calls"]) == ("openai", "research_outline", 1)
+    assert row["model"] == model[1].await_args.kwargs["model"]
 
 
 @pytest.mark.parametrize(("question", "symbols"), [
@@ -597,9 +612,11 @@ def web(model):
     client = model[0].return_value.__aenter__.return_value
     create = AsyncMock()
     client.responses.create = create
-    citation = SimpleNamespace(type="url_citation", title="Energy outlook", url="https://www.iea.org/report")
+    citation = SimpleNamespace(
+        type="url_citation", title="Netflix and Disney film rights", url="https://example.org/netflix-disney",
+    )
     paragraph = SimpleNamespace(
-        type="output_text", text="Demand for reliable power rose. ([iea.org](https://www.iea.org/report))",
+        type="output_text", text="Netflix licensed films from Disney.",
         annotations=[citation, citation],
     )
     create.return_value = SimpleNamespace(status="completed", usage=None, output=[
@@ -611,12 +628,52 @@ def web(model):
 
 _NEWS = "Why is everyone suddenly interested in nuclear energy?"
 _EARNINGS = "What did Apple say about revenue in its latest earnings call?"
+_NETFLIX_NEWS = "What is the latest news about Netflix?"
+_APPLE = {"ticker": "AAPL", "name": "Apple Inc."}
+_NETFLIX = {"ticker": "NFLX", "name": "Netflix Inc."}
 
 
-async def test_earnings_guidance_in_a_cited_answer_gets_one_fresh_sourced_summary(client, web, model, draft):
-    draft["companies"] = [{**draft["companies"][0], "ticker": "AAPL", "name": "Apple Inc."}]
-    model[2].content = _reply(draft)
-    create, paragraph = web
+def _story(web, text, title, url):
+    paragraph = web[1]
+    paragraph.text = text
+    # Both native annotations reference the same citation to exercise deduplication.
+    paragraph.annotations[0].title = title
+    paragraph.annotations[0].url = url
+
+
+@pytest.fixture
+def nuclear_web(web, model, isolated):
+    isolated.return_value.update({
+        "4": {"ticker": "CEG", "cik_str": 1868275, "title": "Constellation Energy Corp"},
+        "5": {"ticker": "VST", "cik_str": 1692819, "title": "Vistra Corp."},
+    })
+    model[2].content = _reply({"companies": [
+        {"ticker": "CEG", "name": "Constellation Energy"},
+        {"ticker": "VST", "name": "Vistra"},
+    ]})
+    _story(
+        web, "Constellation Energy and Vistra saw demand for nuclear power rise. ([iea.org](https://www.iea.org/report))",
+        "Nuclear energy outlook: Constellation Energy and Vistra", "https://www.iea.org/report",
+    )
+    return web
+
+
+@pytest.fixture
+def apple_web(web, model):
+    model[2].content = _reply({"companies": [_APPLE]})
+    _story(web, "Apple reported record revenue.", "Apple quarterly results", "https://www.apple.com/newsroom/")
+    return web
+
+
+@pytest.fixture
+def netflix_web(web, model):
+    model[2].content = _reply({"companies": [_NETFLIX]})
+    _story(web, "Netflix reported stronger subscription sales.", "Netflix results", "https://ir.netflix.net/")
+    return web
+
+
+async def test_earnings_guidance_in_a_cited_answer_gets_one_fresh_sourced_summary(client, apple_web, model):
+    create, paragraph = apple_web
     paragraph.text = "Apple reported record revenue. It expected next quarter’s revenue growth of 7%–10%."
     clean = deepcopy(create.return_value)
     replacement = clean.output[-1].content[0]
@@ -637,20 +694,20 @@ async def test_earnings_guidance_in_a_cited_answer_gets_one_fresh_sourced_summar
 
 @pytest.mark.parametrize(("summary", "calls"), [
     ("Apple reported sales of $100 billion.", 2),
-    ("Revenue rose by ten per cent.", 2),
+    ("Apple revenue rose by ten per cent.", 2),
     ("Revenue rose 10%. Buy Apple shares.", 1),
-    ("The stock will double after earnings.", 1),
+    ("Apple stock will double after earnings.", 1),
     ("NO_EVIDENCE", 1),
 ])
-async def test_earnings_retry_is_bounded_and_does_not_relax_safety_checks(client, web, summary, calls):
-    web[1].text = summary
+async def test_earnings_retry_is_bounded_and_does_not_relax_safety_checks(client, apple_web, summary, calls):
+    apple_web[1].text = summary
     result = await client.post(_URL, json={"question": _EARNINGS})
     assert result.status_code == 422
-    assert web[0].await_count == calls
+    assert apple_web[0].await_count == calls
 
 
-async def test_earnings_rewrite_cannot_reuse_a_previous_citation(client, web):
-    create, paragraph = web
+async def test_earnings_rewrite_cannot_reuse_a_previous_citation(client, apple_web):
+    create, paragraph = apple_web
     paragraph.text = "Apple reported sales of $100 billion."
     uncited = deepcopy(create.return_value)
     uncited.output[-1].content[0].text = "Apple reported record revenue."
@@ -660,34 +717,42 @@ async def test_earnings_rewrite_cannot_reuse_a_previous_citation(client, web):
     assert result.status_code == 422 and create.await_count == 2
 
 
-async def test_earnings_retry_reports_total_search_usage(web):
-    create, paragraph = web
-    paragraph.text = "Revenue rose 10%."
+async def test_earnings_retry_reports_total_search_usage(apple_web, monkeypatch):
+    monkeypatch.setattr(model_usage, "_totals", {})
+    create, paragraph = apple_web
+    paragraph.text = "Apple revenue rose 10%."
     create.return_value.usage = SimpleNamespace(input_tokens=400, output_tokens=24)
     clean = deepcopy(create.return_value)
     clean.usage = SimpleNamespace(input_tokens=275, output_tokens=15)
-    clean.output[-1].content[0].text = "Services drove the increase in revenue."
+    clean.output[-1].content[0].text = "Services drove the increase in Apple revenue."
     create.side_effect = [create.return_value, clean]
     result = await idea_research.checked_news(_EARNINGS)
     assert (result.search_calls, result.input_tokens, result.output_tokens) == (2, 675, 39)
+    row, = model_usage.usage_summary()
+    assert (row["operation"], row["calls"], row["search_calls"]) == ("research_search", 2, 2)
+    assert (row["input_tokens"], row["output_tokens"]) == (675, 39)
 
 
-async def test_unrelated_search_results_do_not_trigger_an_earnings_retry(client, web):
-    web[1].text = "Traffic rose 12%."
+async def test_unrelated_search_results_do_not_trigger_an_earnings_retry(client, web, model, isolated):
+    isolated.return_value["4"] = {"ticker": "GOOGL", "cik_str": 1652044, "title": "Alphabet Inc."}
+    model[2].content = _reply({"companies": [{"ticker": "GOOGL", "name": "Alphabet"}]})
+    _story(web, "Alphabet reported that Google search traffic rose 12%.",
+           "Alphabet: Google search results", "https://blog.google/search/")
     result = await client.post(_URL, json={"question": "What happened to Google's search results this week?"})
     assert result.status_code == 422
     web[0].assert_awaited_once()
 
 
-async def test_public_search_requires_native_citations_and_authentic_snapshot(client, web, auth_headers):
-    create, _ = web
+async def test_public_search_requires_native_citations_and_authentic_snapshot(client, nuclear_web, auth_headers):
+    create, _ = nuclear_web
     result = await client.post(_URL, json={"question": _NEWS})
     assert result.status_code == 200, result.text
     answer = result.json()
-    assert [company["cik"] for company in answer["companies"]] == ["1", "2"]
+    assert [company["cik"] for company in answer["companies"]] == ["1868275", "1692819"]
     assert answer["mode"] == "web" and answer["checked_on"] == datetime.now(timezone.utc).date().isoformat()
-    assert answer["explanation"] == "Demand for reliable power rose."
-    assert answer["sources"] == [{"title": "Energy outlook", "url": "https://www.iea.org/report"}]
+    assert answer["explanation"] == "Constellation Energy and Vistra saw demand for nuclear power rise."
+    assert answer["sources"] == [{"title": "Nuclear energy outlook: Constellation Energy and Vistra",
+                                  "url": "https://www.iea.org/report"}]
     create.assert_awaited_once()
     args = create.await_args.kwargs
     assert args["model"] == settings.openai_fast_model and args["store"] is False
@@ -696,7 +761,7 @@ async def test_public_search_requires_native_citations_and_authentic_snapshot(cl
     assert json.loads(args["input"])["question"] == _NEWS
 
     for patch in ({"receipt": None}, {"explanation": "A made-up event."},
-                  {"sources": [{"title": "Energy outlook", "url": "https://example.org/fake"}]}):
+                  {"sources": [{**answer["sources"][0], "url": "https://example.org/fake"}]}):
         forged = await client.post("/api/research/ideas", headers=auth_headers, json={"idea": {**answer, **patch}})
         assert forged.status_code == 422
     saved = await client.post("/api/research/ideas", headers=auth_headers, json={"idea": answer})
@@ -706,15 +771,28 @@ async def test_public_search_requires_native_citations_and_authentic_snapshot(cl
     create.assert_awaited_once()
 
 
-@pytest.mark.parametrize("question", [
-    "What did Apple say about revenue in its latest earnings call?",
-    "What is the latest news about Apple sales?",
-    "Did Netflix miss revenue expectations?", "Was Netflix revenue above consensus?",
-    "Why is Nvidia down?", "What happened to oil prices this week?",
+@pytest.mark.parametrize(("question", "company", "summary", "title"), [
+    (_EARNINGS, _APPLE, "Apple reported record revenue.", "Apple earnings call"),
+    ("What is the latest news about Apple sales?", _APPLE, "Apple reported stronger sales.", "Apple sales"),
+    ("Did Netflix miss revenue expectations?", _NETFLIX, "Netflix revenue missed estimates.", "Netflix results"),
+    ("Was Netflix revenue above consensus?", _NETFLIX, "Netflix revenue beat estimates.", "Netflix results"),
+    ("Why is Nvidia down?", {"ticker": "NVDA", "name": "Nvidia"},
+     "Nvidia shares fell after an export announcement.", "Nvidia export news"),
+    ("What happened to oil prices this week?", {"ticker": "CVX", "name": "Chevron"},
+     "Chevron reported that oil prices fell this week.", "Chevron oil market update"),
 ])
-async def test_event_words_take_priority_over_metric_keywords(client, web, question):
+async def test_event_words_take_priority_over_metric_keywords(
+    client, web, model, isolated, question, company, summary, title,
+):
+    isolated.return_value.update({
+        "4": {"ticker": "NVDA", "cik_str": 1045810, "title": "NVIDIA Corp"},
+        "5": {"ticker": "CVX", "cik_str": 93410, "title": "Chevron Corp"},
+    })
+    model[2].content = _reply({"companies": [company]})
+    _story(web, summary, title, f"https://example.org/news/{company['ticker']}")
     response = await client.post(_URL, json={"question": question})
     assert response.json()["mode"] == "web", response.text
+    assert [card["ticker"] for card in response.json()["companies"]] == [company["ticker"]]
     web[0].assert_awaited_once()
 
 
@@ -723,13 +801,13 @@ async def test_event_words_take_priority_over_metric_keywords(client, web, quest
     "What is the latest news about Apple stock price?",
     "Why did Apple's share price fall today?",
 ])
-async def test_price_in_an_event_question_is_not_a_quote(client, model, draft, web, monkeypatch, question):
+async def test_price_in_an_event_question_is_not_a_quote(client, model, apple_web, monkeypatch, question):
     monkeypatch.setattr(settings, "research_quotes_enabled", False)
-    model[2].content = _reply(draft, "quote")
-    web[1].text = f"Apple discussed the share price on {datetime.now(timezone.utc).date()}."
+    model[2].content = _reply({"companies": [_APPLE]}, "quote")
+    apple_web[1].text = f"Apple discussed the share price on {datetime.now(timezone.utc).date()}."
     response = await client.post(_URL, json={"question": question})
     assert response.status_code == 200 and response.json()["mode"] == "web", response.text
-    web[0].assert_awaited_once()
+    apple_web[0].assert_awaited_once()
 
 
 async def test_model_can_flag_implicit_events_and_background_stays_fast(client, model, web, draft):
@@ -772,8 +850,8 @@ async def test_issuer_retry_cannot_switch_to_an_unrelated_source(
 
 
 @pytest.mark.parametrize("problem", ["no_sources", "failed", "incomplete", "refusal", "no_search", "no_answer"])
-async def test_no_fallback_to_model_memory_if_search_lacks_evidence(client, web, problem):
-    create, paragraph = web
+async def test_no_fallback_to_model_memory_if_search_lacks_evidence(client, nuclear_web, problem):
+    create, paragraph = nuclear_web
     response = create.return_value
     if problem == "no_sources":
         paragraph.annotations = []
@@ -797,10 +875,11 @@ async def test_no_fallback_to_model_memory_if_search_lacks_evidence(client, web,
     "https://127.0.0.1/report", "https://localhost/", "https://abc.internal",
     "https://www.iea.org\\@example.com/", "https://www.iea.org/\nreport",
 ])
-async def test_malformed_or_private_citations_are_not_displayed(client, web, url):
-    web[1].annotations[0].url = url
+async def test_malformed_or_private_citations_are_not_displayed(client, nuclear_web, url):
+    nuclear_web[1].annotations[0].url = url
     result = await client.post(_URL, json={"question": _NEWS})
     assert result.status_code == 422 and url not in result.text
+    nuclear_web[0].assert_awaited_once()
 
 
 @pytest.mark.parametrize("copy", [
@@ -808,21 +887,26 @@ async def test_malformed_or_private_citations_are_not_displayed(client, web, url
     "The shares traded at $150.", "Revenue grew by 10%.", "Read more at https://example.org/.",
     "The loan guarantee means investors are guaranteed profits.",
 ])
-async def test_web_results_cannot_supply_financial_figures_trades_or_raw_urls(client, web, copy):
-    web[1].text = copy
-    assert (await client.post(_URL, json={"question": _NEWS})).status_code == 422
+async def test_web_results_cannot_supply_financial_figures_trades_or_raw_urls(client, netflix_web, copy):
+    netflix_web[1].text = f"Netflix released a statement. {copy}"
+    assert (await client.post(_URL, json={"question": _NETFLIX_NEWS})).status_code == 422
+    netflix_web[0].assert_awaited_once()
 
 
-async def test_negative_anchor_text_and_non_predictive_caveats_survive(client, web):
-    web[1].text = "The company [did not](https://www.iea.org/report) confirm that construction will start."
+async def test_negative_anchor_text_and_non_predictive_caveats_survive(client, nuclear_web):
+    nuclear_web[1].text = ("Constellation Energy and Vistra [did not](https://www.iea.org/report) "
+                           "confirm that nuclear plant construction will start.")
     answer = (await client.post(_URL, json={"question": _NEWS})).json()
-    assert answer["explanation"] == "The company did not confirm that construction will start."
+    assert answer["explanation"] == (
+        "Constellation Energy and Vistra did not confirm that nuclear plant construction will start."
+    )
 
 
-async def test_loan_guarantee_is_not_a_guaranteed_return(client, web):
-    web[1].text = "The annual report described a federal guarantee supporting restart financing."
+async def test_loan_guarantee_is_not_a_guaranteed_return(client, nuclear_web):
+    nuclear_web[1].text = ("The report on nuclear energy at Constellation Energy and Vistra "
+                           "described a federal guarantee supporting restart financing.")
     response = await client.post(_URL, json={"question": _NEWS})
-    assert response.json()["explanation"] == web[1].text
+    assert response.json()["explanation"] == nuclear_web[1].text
 
 
 @pytest.mark.parametrize("text", [
@@ -833,7 +917,7 @@ async def test_loan_guarantee_is_not_a_guaranteed_return(client, web):
 ])
 async def test_cited_business_language_keeps_the_original_text_and_sources(client, model, web, text):
     web[1].text = text
-    source = {"title": "Studio annual report", "url": "https://example.org/report"}
+    source = {"title": "Netflix and Disney film production report", "url": "https://example.org/report"}
     web[1].annotations = [SimpleNamespace(type="url_citation", **source)]
     response = await client.post(_URL, json={"question": "What is the latest news about film production?"})
     assert response.status_code == 200, response.text
@@ -850,23 +934,23 @@ async def test_cited_business_language_keeps_the_original_text_and_sources(clien
     "Recommendation algorithms help viewers find films. I recommend buying NFLX.",
     "The bank guarantees loans. The share price will double.",
 ])
-async def test_citations_do_not_excuse_advice_or_promises(client, web, model, text):
-    web[1].text = text
-    response = await client.post(_URL, json={"question": _EARNINGS})
+async def test_citations_do_not_excuse_advice_or_promises(client, netflix_web, model, text):
+    netflix_web[1].text = f"Netflix discussed production on its earnings call. {text}"
+    response = await client.post(_URL, json={"question": "What did Netflix say on its latest earnings call?"})
     assert response.status_code == 422 and text not in response.text
     model[1].assert_awaited_once()
-    web[0].assert_awaited_once()
+    netflix_web[0].assert_awaited_once()
 
 
-async def test_citation_titles_allow_reported_amounts_but_not_trade_calls(client, web):
-    title = "Quarterly results: subscriptions rose 12% in 2025"
-    web[1].annotations[0].title = title
-    result = await client.post(_URL, json={"question": _NEWS})
+async def test_citation_titles_allow_reported_amounts_but_not_trade_calls(client, netflix_web):
+    title = "Netflix quarterly results: subscriptions rose 12% in 2025"
+    netflix_web[1].annotations[0].title = title
+    result = await client.post(_URL, json={"question": _NETFLIX_NEWS})
     assert result.status_code == 200 and result.json()["sources"][0]["title"] == title
-    web[1].annotations[0].title = "Results are in: buy nflx now"
-    blocked = await client.post(_URL, json={"question": _NEWS})
+    netflix_web[1].annotations[0].title = "Netflix results are in: buy nflx now"
+    blocked = await client.post(_URL, json={"question": _NETFLIX_NEWS})
     assert blocked.status_code == 422 and "buy nflx" not in blocked.text
-    assert web[0].await_count == 2
+    assert netflix_web[0].await_count == 2
 
 
 async def test_exact_day_question_requires_an_answer_for_that_day(client, web, model, draft):
@@ -875,7 +959,7 @@ async def test_exact_day_question_requires_an_answer_for_that_day(client, web, m
     draft["companies"] = draft["companies"][:1]
     model[2].content = _reply(draft)
     yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
-    web[1].text = "On 2021-06-15, chip demand rose."
+    _story(web, "On 2021-06-15, Netflix shares fell.", "Netflix trading update", "https://example.org/NFLX")
     missing = await client.post(_URL, json={"question": question})
     assert missing.status_code == 422 and "Try a different date" in missing.json()["detail"]
     assert json.loads(web[0].await_args.kwargs["input"])["event_day"] == yesterday
@@ -887,18 +971,18 @@ async def test_exact_day_question_requires_an_answer_for_that_day(client, web, m
     assert answer["explanation"] == f"Netflix did not trade on {yesterday}."
 
 
-async def test_specific_date_in_a_follow_up_is_not_swapped_for_a_different_trading_day(client, web):
+async def test_specific_date_in_a_follow_up_is_not_swapped_for_a_different_trading_day(client, netflix_web):
     question = "What happened to Netflix on 2025-10-15?"
-    web[1].text = "On 2025-10-16, Netflix added more shows."
+    netflix_web[1].text = "On 2025-10-16, Netflix added more shows."
     response = await client.post(_URL, json={"question": question})
     assert response.status_code == 422 and "15 Oct 2025" in response.json()["detail"]
-    assert json.loads(web[0].await_args.kwargs["input"])["event_day"] == "2025-10-15"
+    assert json.loads(netflix_web[0].await_args.kwargs["input"])["event_day"] == "2025-10-15"
     bad = await client.post(_URL, json={"question": "What happened to Netflix on 2025-02-30?"})
     assert bad.status_code == 422 and "read that date" in bad.json()["detail"]
-    web[0].assert_awaited_once()
+    netflix_web[0].assert_awaited_once()
 
 
-async def test_search_timeout_cancels_the_live_request(client, web, monkeypatch):
+async def test_search_timeout_cancels_the_live_request(client, nuclear_web, monkeypatch):
     monkeypatch.setattr(idea_research, "_SEARCH_TIMEOUT", 0.1)
     stopped = asyncio.Event()
 
@@ -908,7 +992,7 @@ async def test_search_timeout_cancels_the_live_request(client, web, monkeypatch)
         finally:
             stopped.set()
 
-    web[0].side_effect = stalled
+    nuclear_web[0].side_effect = stalled
     response = await client.post(_URL, json={"question": _NEWS})
     assert response.status_code == 503 and stopped.is_set()
 
@@ -926,12 +1010,14 @@ async def test_no_paid_search_for_out_of_scope_requests_or_disabled_sources(clie
     model[1].assert_awaited_once()
 
 
-async def test_search_outage_never_exposes_provider_details_or_asks_another_model(client, web, model, caplog):
-    web[0].side_effect = RuntimeError(_NEWS)
+async def test_search_outage_never_exposes_provider_details_or_asks_another_model(
+    client, nuclear_web, model, caplog,
+):
+    nuclear_web[0].side_effect = RuntimeError(_NEWS)
     response = await client.post(_URL, json={"question": _NEWS})
     assert response.status_code == 503 and _NEWS not in response.text + caplog.text
     model[1].assert_awaited_once()
-    web[0].assert_awaited_once()
+    nuclear_web[0].assert_awaited_once()
 
 
 async def test_figure_routing_does_not_use_search_even_if_model_suggests_it(client, model, web, draft, monkeypatch):
@@ -987,7 +1073,8 @@ async def test_implicit_event_about_data_needs_citations_not_a_lookup(
 ):
     monkeypatch.setattr(settings, "research_quotes_enabled", quotes_enabled)
     model[2].content = _reply(draft, "event")
-    web[1].text = "Netflix reported sales below analysts’ expectations."
+    _story(web, "Netflix reported sales below analysts’ expectations.",
+           "Netflix earnings", "https://ir.netflix.net/")
     response = await client.post(_URL, json={"question": question})
     assert response.status_code == 200, response.text
     answer = response.json()
@@ -1052,6 +1139,8 @@ async def test_sourced_questions_only_need_identity_not_prose(
 ):
     lookup = {"companies": [{"ticker": "NFLX", "name": "Netflix"}]}
     model[2].content = _reply(lookup, kind, metric)
+    if mode == "web":
+        _story(web, "Netflix reported stronger subscription sales.", "Netflix results", "https://ir.netflix.net/")
     response = await client.post(_URL, json={"question": question})
     assert response.status_code == 200, response.text
     answer = response.json()

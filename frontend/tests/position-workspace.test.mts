@@ -2,11 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  currentCaseEvents,
   loadPositionWorkspace,
+  savePositionCase,
   selectActiveThesis,
   selectLatestInvalidatedThesis,
 } from "../src/lib/position-workspace.ts";
-import type { Holding, HoldingPulse, Thesis } from "../src/types/index.ts";
+import { ApiError } from "../src/lib/errors.ts";
+import { draftAssistance } from "../src/lib/ai-assisted-thesis.ts";
+import type { Holding, HoldingPulse, MonitoringEvent, Thesis } from "../src/types/index.ts";
 
 function holding(id = "holding-1"): Holding {
   return {
@@ -165,4 +169,79 @@ test("workspace selectors keep active and historical cases distinct", () => {
   const active = thesis("active", "needs_review");
   assert.equal(selectActiveThesis([old, active, recent])?.id, "active");
   assert.equal(selectLatestInvalidatedThesis([old, active, recent])?.id, "recent");
+  assert.equal(selectActiveThesis([{ ...old, status: "active" }]), undefined);
+});
+
+test("only current evidence can trigger a position prompt, not an invalidated or earlier version", () => {
+  const current = { ...thesis("new", "active"), case_changed_at: "2026-07-08T00:00:00Z" };
+  const events = [
+    { thesis_id: "old", created_at: current.updated_at },
+    { thesis_id: "new", created_at: current.created_at },
+    { thesis_id: "new", created_at: current.case_changed_at },
+  ] as MonitoringEvent[];
+  assert.deepEqual(currentCaseEvents(events, current), [events[2]]);
+  assert.deepEqual(currentCaseEvents(events, undefined), []);
+});
+
+test("preloaded wording never carries stale AI hints into a replacement or manual rewrite", () => {
+  const original = { ...thesis("old", "active"), ai_summary: "Old summary", source: "ai_assisted" as const };
+  const draft = { ...original, must_remain_true: "New condition" };
+  const suggestion = {
+    why_own_it: draft.why_own_it, must_remain_true: draft.must_remain_true,
+    what_would_change_my_mind: "Revised threshold", ai_summary: "Fresh summary",
+    interpretation: { watch_hints: ["Revised threshold"] }, source: "ai_assisted" as const,
+  };
+  assert.equal(draftAssistance(original, original, null).ai_summary, "Old summary");
+  assert.equal(draftAssistance(original, { ...original, status: "invalidated" }, null).interpretation, null);
+  assert.deepEqual(draftAssistance(draft, original, null), { ai_summary: null, interpretation: null, source: "user" });
+  assert.equal(draftAssistance(suggestion, original, suggestion).ai_summary, "Fresh summary");
+  assert.equal(draftAssistance(draft, original, suggestion).interpretation, null);
+});
+
+test("a create conflict leaves the winning case untouched and the original draft intact", async () => {
+  const calls: string[] = [];
+  const draft = Object.freeze({ why_own_it: "My unsaved reason" });
+  const conflict = new ApiError(409, "A current thesis already exists for this holding");
+  const writer = {
+    async post(path: string, body: unknown): Promise<never> {
+      calls.push(path);
+      assert.deepEqual(body, { ...draft, holding_id: "holding-1" });
+      throw conflict;
+    },
+    async put(): Promise<never> { assert.fail("must not overwrite the competing case"); },
+  };
+  await assert.rejects(savePositionCase(writer, "holding-1", undefined, undefined, draft), conflict);
+  assert.deepEqual(calls, ["/api/theses"]);
+  assert.equal(draft.why_own_it, "My unsaved reason");
+});
+
+test("edits submit the exact original version; a rejected edit is never retried", async () => {
+  const base = thesis("active", "active", "2026-07-12T14:00:00.123456+00:00");
+  const draft = { why_own_it: "My revision" };
+  const conflict = new ApiError(409, "Updated elsewhere");
+  const calls: unknown[] = [];
+  const writer = {
+    async post(): Promise<never> { assert.fail("an edit must not create a case"); },
+    async put(path: string, body: unknown): Promise<never> {
+      calls.push([path, body]);
+      throw conflict;
+    },
+  };
+  await assert.rejects(savePositionCase(writer, base.holding_id, base, base, draft), conflict);
+  assert.deepEqual(calls, [["/api/theses/active", { ...draft, expected_updated_at: base.updated_at }]]);
+});
+
+test("refreshing a draft cannot silently retarget it to a newer version or different case", async () => {
+  const base = thesis("active", "active");
+  const writer = {
+    async post(): Promise<never> { assert.fail("unexpected create"); },
+    async put(): Promise<never> { assert.fail("unexpected edit"); },
+  };
+  const changed = { ...base, updated_at: "2026-07-17T10:00:00Z" };
+  for (const [before, now] of [
+    [undefined, base], [base, undefined], [base, changed],
+    [base, thesis("replacement", "active")], [base, thesis("active", "invalidated")],
+  ]) {
+    await assert.rejects(savePositionCase(writer, base.holding_id, before, now, {}), { status: 409 });
+  }
 });

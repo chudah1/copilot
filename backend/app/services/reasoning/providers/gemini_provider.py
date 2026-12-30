@@ -4,6 +4,7 @@ import time
 from hashlib import sha256
 
 from app.config import settings
+from app.services.model_usage import measured_call
 from app.services.reasoning.prompts import (
     DECOMPOSITION_JSON_SCHEMA,
     DECOMPOSITION_PROMPT_VERSION,
@@ -57,7 +58,7 @@ class GeminiReasoningProvider:
             )
 
             async def _call_once():
-                return await client.aio.models.generate_content(
+                call = client.aio.models.generate_content(
                     model=self.model,
                     contents=build_decomposition_prompt(request.payload),
                     config={
@@ -68,6 +69,7 @@ class GeminiReasoningProvider:
                         "max_output_tokens": self.max_output_tokens,
                     },
                 )
+                return await measured_call("gemini", "thesis_decomposition", self.model, call)
 
             try:
                 response = await _call_once()

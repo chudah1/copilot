@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -14,7 +14,7 @@ from app.models.earnings_calendar import EarningsCalendar
 from app.models.holding import Holding
 from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
-from app.models.thesis import Thesis
+from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 from app.models.user import User
 from app.schemas.onboarding import (
     CandidateSignalSchema,
@@ -31,18 +31,17 @@ from app.schemas.onboarding import (
     SynthesisResponse,
 )
 from app.services.ai_thesis import assess_thesis_vagueness, synthesize_thesis_from_qa
+from app.services.background_work import enqueue_work
 from app.services.conviction_log import REASON_CREATED, append_log_entry
 from app.services.case_research import research_metadata
 from app.services.decomposition import apply_candidate_signals_to_thesis
 from app.services.stress_test import CandidateSignal
 from app.services.thesis_grounding import build_grounding_payload
 from app.services.onboarding import (
-    get_or_create_state, lock_for_reason_creation, mark_onboarding_completed, set_investor_profile,
+    flush_new_case, get_or_create_state, lock_for_reason_creation, mark_onboarding_completed, set_investor_profile,
 )
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
-
-CURRENT_THESIS_STATUSES = ["draft", "active", "needs_review"]
 
 
 @router.get("/status", response_model=OnboardingStatusResponse)
@@ -61,6 +60,7 @@ async def onboarding_status(
             select(func.count()).select_from(Thesis).where(
                 Thesis.user_id == current_user.id,
                 Thesis.status.in_(CURRENT_THESIS_STATUSES),
+                Thesis.invalidated_at.is_(None),
             )
         )
         theses_count = theses_count_result.scalar() or 0
@@ -86,6 +86,7 @@ async def onboarding_status(
         select(func.count()).select_from(Thesis).where(
             Thesis.user_id == current_user.id,
             Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         )
     )
     theses_count = theses_count_result.scalar() or 0
@@ -162,6 +163,7 @@ async def onboarding_banner(
         select(Thesis).where(
             Thesis.user_id == current_user.id,
             Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         )
     )
     theses = theses_result.scalars().all()
@@ -324,20 +326,9 @@ async def wizard_complete(
     now = datetime.now(timezone.utc)
     if state.wizard_completed_at is None:
         state.wizard_completed_at = now
+    # One durable job keeps the first digest behind the pulse that feeds it.
+    await enqueue_work(db, background_tasks, "first_pulse_digest", user_id=current_user.id)
     await db.commit()
-
-    # The climb just left this user with active, decomposed theses. Run their
-    # first monitoring pass now so the dashboard they land on shows real signal,
-    # not an unverified "all calm". Idempotent + best-effort across all holdings.
-    from app.services.check_now import run_first_pulse
-    background_tasks.add_task(run_first_pulse, current_user.id)
-
-    # Then build their first digest — the product's core value artifact — so they
-    # get the curated summary in this session instead of waiting up to a week.
-    # Queued after the pulse (background tasks run in order) so it captures the
-    # events that pulse just produced. No-op if a digest already exists.
-    from app.jobs.digest_builder import build_first_digest_for_user
-    background_tasks.add_task(build_first_digest_for_user, current_user.id)
 
 
 @router.post("/drafts/{draft_id}/review", status_code=status.HTTP_204_NO_CONTENT)
@@ -356,39 +347,36 @@ async def review_draft(
         select(OnboardingDraft).where(
             OnboardingDraft.id == draft_id,
             OnboardingDraft.user_id == current_user.id,
-        )
+        ).with_for_update()
     )
     draft = result.scalar_one_or_none()
     if draft is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft not found")
 
-    thesis = None
-    if draft.thesis_id is not None:
-        thesis_result = await db.execute(
-            select(Thesis).where(
-                Thesis.id == draft.thesis_id,
-                Thesis.user_id == current_user.id,
-            )
-        )
-        thesis = thesis_result.scalar_one_or_none()
+    if draft.status != "ready" or draft.thesis_id is None:
+        raise HTTPException(409, "This draft is no longer available for review.")
 
     now = datetime.now(timezone.utc)
-
-    kept_holding_id = None
-    activated = False
+    # A ready card may still point at a reason edited or retired on the
+    # position page. Only transition the original draft, even on a retry.
+    transition = update(Thesis).where(
+        Thesis.id == draft.thesis_id,
+        Thesis.user_id == current_user.id,
+        Thesis.holding_id == draft.holding_id,
+        Thesis.status == "draft",
+        Thesis.invalidated_at.is_(None),
+        Thesis.case_changed_at.is_(None),
+    ).values(updated_at=now)
     if body.action == "keep":
-        if thesis is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft thesis not found")
-        activated = thesis.status == "draft" and bool(thesis.why_own_it.strip())
-        thesis.status = "active"
-        thesis.updated_at = now
-        kept_holding_id = thesis.holding_id
+        transition = transition.values(status="active")
     else:
-        if thesis is not None:
-            thesis.status = "invalidated"
-            thesis.invalidated_at = now
-            thesis.invalidation_reason = "Dismissed during onboarding review"
-            thesis.updated_at = now
+        transition = transition.values(
+            status="invalidated", invalidated_at=now,
+            invalidation_reason="Dismissed during onboarding review",
+        )
+    reason = await db.scalar(transition.returning(Thesis.why_own_it))
+    if reason is None:
+        raise HTTPException(409, "This draft changed. Reopen the position to review its current reason.")
 
     draft.status = "reviewed"
     draft.updated_at = now
@@ -397,15 +385,14 @@ async def review_draft(
     if state.drafts_reviewed_at is None:
         state.drafts_reviewed_at = now
 
+    if body.action == "keep":
+        await enqueue_work(
+            db, background_tasks, "first_pulse",
+            user_id=current_user.id, holding_id=draft.holding_id, thesis_id=draft.thesis_id,
+        )
     await db.commit()
-    if activated:
+    if body.action == "keep" and reason.strip():
         after_save(request, background_tasks, db, "reason_saved")
-
-    # A kept draft just became an active thesis — give it its first pulse so the
-    # user sees it actually being monitored, not a silent "intact".
-    if kept_holding_id is not None:
-        from app.services.check_now import run_first_pulse
-        background_tasks.add_task(run_first_pulse, current_user.id, kept_holding_id)
 
 
 @router.post("/synthesize", response_model=SynthesisResponse, status_code=status.HTTP_201_CREATED)
@@ -425,9 +412,9 @@ async def synthesize_thesis(
         raise HTTPException(422, "Write your reason and what would change your mind.")
 
     async def check_available() -> None:
-        statuses = CURRENT_THESIS_STATUSES if body.research or body.complete_wizard else ("active", "needs_review")
         existing = await db.scalar(select(Thesis.id).where(
-            Thesis.holding_id == holding.id, Thesis.status.in_(statuses),
+            Thesis.holding_id == holding.id, Thesis.status.in_(CURRENT_THESIS_STATUSES),
+            Thesis.invalidated_at.is_(None),
         ).limit(1))
         if existing:
             if not body.research:
@@ -482,7 +469,7 @@ async def synthesize_thesis(
         interpretation=output.interpretation,
     )
     db.add(thesis)
-    await db.flush()
+    await flush_new_case(db)
     append_log_entry(
         db,
         thesis_id=thesis.id,
@@ -515,21 +502,15 @@ async def synthesize_thesis(
     if body.complete_wizard and state.wizard_completed_at is None:
         state.wizard_completed_at = now
 
+    await enqueue_work(
+        db, background_tasks, "first_pulse_digest" if body.complete_wizard else "first_pulse",
+        user_id=current_user.id, holding_id=holding.id, thesis_id=thesis.id,
+    )
     await db.commit()
     if thesis.why_own_it.strip():
         after_save(request, background_tasks, db, "reason_saved")
         if body.profile_choice:
             decision_milestone(request, background_tasks, db, "profile", profile=state.investor_profile)
-
-    # The two-question onboarding path now creates the complete three-part case.
-    # Run the same truthful first check as the regular thesis creation endpoint
-    # so a new position is not presented as calm before any evidence was read.
-    from app.services.check_now import run_first_pulse
-    background_tasks.add_task(run_first_pulse, current_user.id, holding.id)
-    if body.complete_wizard:
-        from app.jobs.digest_builder import build_first_digest_for_user
-
-        background_tasks.add_task(build_first_digest_for_user, current_user.id)
 
     # Assess the user's RAW answers (not the AI-cleaned output) to decide whether
     # the thesis should enter the hype-buyer climb (ground via stress-test).
@@ -619,11 +600,13 @@ async def confirm_signals(
     live monitoring."""
     thesis = (
         await db.execute(
-            select(Thesis).where(Thesis.id == body.thesis_id, Thesis.user_id == current_user.id)
+            select(Thesis).where(Thesis.id == body.thesis_id, Thesis.user_id == current_user.id).with_for_update()
         )
     ).scalar_one_or_none()
     if thesis is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thesis not found")
+    if not thesis.is_current:
+        raise HTTPException(409, "This reason is no longer current. Reopen the position to add signals.")
 
     holding = (
         await db.execute(

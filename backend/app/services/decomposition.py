@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -23,6 +23,7 @@ from app.services.conviction_log import (
 )
 from app.services.embeddings import embed_text_map
 from app.services.monitoring import DEFAULT_PRICE_THRESHOLD_PCT
+from app.services.monitoring_guard import ThesisSnapshot
 from app.services.reasoning.gateway import ThesisReasoningGateway
 from app.services.reasoning.normalizers import normalize_decomposition_output, to_float
 from app.services.reasoning.providers import (
@@ -1260,10 +1261,23 @@ async def _persist_successful_decomposition(
     return decomposition
 
 
+async def decomposition_needs_rebuild(db: AsyncSession, thesis_id) -> bool:
+    """An edit retired the last map and no replacement has been published."""
+    status = await db.scalar(
+        select(ThesisDecomposition.status)
+        .where(ThesisDecomposition.thesis_id == thesis_id)
+        .order_by(ThesisDecomposition.version.desc())
+        .limit(1)
+    )
+    return status == "superseded"
+
+
 async def generate_decomposition_for_thesis(
     db: AsyncSession,
     thesis: Thesis,
     holding: Holding,
+    *,
+    rebuild: bool = False,
 ) -> PersistedDecompositionResult:
     request = ReasoningRequest(
         task_type=ReasoningTaskType.DECOMPOSE_THESIS,
@@ -1277,20 +1291,23 @@ async def generate_decomposition_for_thesis(
             "what_would_change_my_mind": thesis.what_would_change_my_mind,
         },
     )
+    snapshot = ThesisSnapshot.capture(thesis)
     gateway = get_reasoning_gateway()
     result = await gateway.run(request)
+    if result.retryable and not (result.success and result.normalized_output is not None):
+        logger.info("Decomposition failed (retryable) for thesis %s — retrying once", thesis.id)
+        result = await gateway.run(request)
 
+    # The model may have been running while the owner rewrote or retired the case.
+    if await snapshot.lock_current(db, holding.id) is None:
+        return PersistedDecompositionResult("superseded", "This reason changed. Reopen it to continue.", None)
+    # A manual decomposition or another worker may have published the same
+    # revision while the provider was running, even without changing the text.
+    if rebuild and not await decomposition_needs_rebuild(db, thesis.id):
+        return PersistedDecompositionResult("superseded", None, None)
     if result.success and result.normalized_output is not None:
         decomposition = await _persist_successful_decomposition(db, thesis, holding, result)
         return PersistedDecompositionResult(status=decomposition.status, message=None, decomposition=decomposition)
-
-    # One automatic retry for transient failures (network hiccup, rate limit, etc.)
-    if result.retryable:
-        logger.info("Decomposition failed (retryable) for thesis %s — retrying once", thesis.id)
-        result = await gateway.run(request)
-        if result.success and result.normalized_output is not None:
-            decomposition = await _persist_successful_decomposition(db, thesis, holding, result)
-            return PersistedDecompositionResult(status=decomposition.status, message=None, decomposition=decomposition)
 
     # The AI decomposition is unusable — but never leave the thesis unmonitored.
     # Persist a baseline floor so monitoring still fires, and surface guidance to
@@ -1316,46 +1333,23 @@ async def generate_decomposition_for_thesis(
 async def rebuild_decomposition_for_thesis(
     thesis_id,
     session_factory: async_sessionmaker[AsyncSession],
+    *,
+    revision: datetime | None = None,
 ) -> None:
-    """Rebuild the claim map after any part of the written case changes.
-
-    The new version is persisted before older versions are retired, so live
-    monitoring never loses its map halfway through a rebuild. Once complete,
-    no future evidence can bind to claims extracted from stale case text.
-    """
-    try:
-        async with session_factory() as db:
-            thesis = (
-                await db.execute(
-                    select(Thesis)
-                    .where(Thesis.id == thesis_id)
-                    .options(selectinload(Thesis.holding))
-                )
-            ).scalar_one_or_none()
-            if thesis is None or thesis.holding is None:
-                return
-
-            result = await generate_decomposition_for_thesis(
-                db=db,
-                thesis=thesis,
-                holding=thesis.holding,
-            )
-            replacement = result.decomposition
-            if replacement is None:
-                return
-
-            await db.execute(
-                update(ThesisDecomposition)
-                .where(
-                    ThesisDecomposition.thesis_id == thesis_id,
-                    ThesisDecomposition.id != replacement.id,
-                    ThesisDecomposition.status.in_(["draft", "confirmed", "partially_confirmed"]),
-                )
-                .values(status="superseded")
-            )
-            await db.commit()
-    except Exception:
-        logger.exception("Failed to rebuild decomposition for thesis %s", thesis_id)
+    """Rebuild only the retired map for this edit; let the worker retry failures."""
+    async with session_factory() as db:
+        thesis = await db.scalar(
+            select(Thesis)
+            .where(Thesis.id == thesis_id, Thesis.case_changed_at == revision)
+            .options(selectinload(Thesis.holding))
+        )
+        if thesis is None or not thesis.is_current or thesis.holding is None:
+            return
+        if not await decomposition_needs_rebuild(db, thesis_id):
+            return
+        await generate_decomposition_for_thesis(
+            db=db, thesis=thesis, holding=thesis.holding, rebuild=True,
+        )
 
 
 async def confirm_decomposition_for_thesis(
@@ -1372,6 +1366,7 @@ async def confirm_decomposition_for_thesis(
         .where(
             ThesisDecomposition.id == decomposition_id,
             ThesisDecomposition.thesis_id == thesis.id,
+            ThesisDecomposition.status.in_(["draft", "partially_confirmed", "confirmed"]),
         )
         .options(
             selectinload(ThesisDecomposition.claims)
@@ -1493,6 +1488,6 @@ async def confirm_decomposition_for_thesis(
     # signals (decomposition failure), not *unwillingness* to keep them.
 
     await _sync_claim_embeddings(decomposition)
-    await db.commit()
-    await db.refresh(decomposition)
+    # The caller commits the review and its historical audit together.
+    await db.flush()
     return decomposition

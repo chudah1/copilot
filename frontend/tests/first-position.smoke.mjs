@@ -40,6 +40,13 @@ test("mobile: research without holdings, then save the largest uncovered import 
     const reply = json => route.fulfill({ headers, json });
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     if (path === "/api/auth/me") return reply({ id: "owner" });
+    if (path === "/api/dashboard/overview") return reply({
+      workspace: {
+        investor_profile: null, summary_metrics: { holdings_count: 0, monitored_count: 0 }, top_decision: null,
+        watchlist: [], blind_spots: [], recent_decisions: [], decision_memory: { resolved_count: 0, has_pattern: false },
+      },
+      command_center: { sections: [] }, pulse: { pulses: [], next_digest_at: null }, open_loops: [],
+    });
     if (path === "/api/portfolio/holdings") return reply(imported ? [
       { ...visa, id: "small", ticker: "ONE", name: "Small", current_value: 20 },
       { ...visa, id: "covered", ticker: "TWO", name: "Covered", current_value: 800 }, visa,
@@ -58,7 +65,7 @@ test("mobile: research without holdings, then save the largest uncovered import 
       created_at: now, updated_at: now, source: "user", thesis_kind: "company",
     }]);
     if (path === "/api/monitoring/theses/new-case/coverage/passes") return reply([{
-      triggered_by: "check_now", finished_at: now, payload: { status: "partial", event_ids: [], sources: {
+      triggered_by: "first_pulse", started_at: now, finished_at: now, payload: { status: "partial", event_ids: [], sources: {
         edgar_8k: { queried: true }, qualitative_market_data: { queried: true, details: { status: "partial", missing: ["alpha_vantage"] } },
       }, classification: { unavailable: 1, credits_exhausted: true, fallback: 0 } },
     }]);

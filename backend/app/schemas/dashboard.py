@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.schemas.holding import HoldingResponse
+from app.schemas.holding import HoldingResponse, PortfolioPulseResponse
 
 
 class DashboardSummaryMetricsResponse(BaseModel):
@@ -202,3 +202,10 @@ class DashboardWorkspaceResponse(BaseModel):
     blind_spots: list[DashboardBlindSpotResponse]
     recent_decisions: list[DashboardRecentDecisionResponse]
     decision_memory: DashboardDecisionMemoryResponse
+
+
+class DashboardOverviewResponse(BaseModel):
+    workspace: DashboardWorkspaceResponse
+    command_center: DashboardCommandCenterResponse
+    pulse: PortfolioPulseResponse
+    open_loops: list[DashboardOpenLoopResponse]

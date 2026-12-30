@@ -99,7 +99,7 @@ export function PositionHeader({
                       activeThesis?.interpretation, activeThesis?.ai_summary,
                     ])}
                     holdingId={holding.id}
-                    savedAt={activeThesis?.updated_at}
+                    savedAt={activeThesis?.case_changed_at ?? activeThesis?.updated_at}
                     ticker={holding.ticker}
                     currency={holding.currency}
                     portfolioCurrency={holding.portfolio_currency ?? "GBP"}
