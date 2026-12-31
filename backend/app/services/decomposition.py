@@ -33,8 +33,8 @@ from app.services.reasoning.providers import (
 )
 from app.services.reasoning.types import ReasoningRequest, ReasoningResult, ReasoningTaskType
 from app.services.reasoning.validators import validate_decomposition_output
-from app.services.signal_quality import INTEGRATION_KEYWORDS, auto_activatable, cap_claim_signals, filter_signal_payloads
-from app.services.thesis_patterns import infer_qualitative_watch_hints
+from app.services.signal_quality import auto_activatable, cap_claim_signals, filter_signal_payloads, prepare_signal
+from app.services.thesis_patterns import QUALITATIVE_WATCH_PATTERNS, acquisition_context
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ def _build_companion_qualitative_signal(
     ]
     context = " ".join(part for part in context_parts if part)
     lowered = context.lower()
-    if not INTEGRATION_KEYWORDS.search(context):
+    if not acquisition_context(context):
         return None
 
     confidence = signal_data.get("confidence") or entity_data.get("confidence") or 0.0
@@ -199,7 +199,7 @@ def _build_companion_qualitative_signal(
     if signal_type == "revenue_growth" and any(
         token in lowered for token in ("revenue", "contribution", "new revenue", "new line", "traction")
     ):
-        watch_for = f"{subject} adds a clear new revenue line"
+        watch_for = f"The acquisition of {subject} adds a new revenue stream"
         return {
             "signal_type": "news_topic",
             "signal_label": f"{subject} integration revenue traction",
@@ -217,7 +217,7 @@ def _build_companion_qualitative_signal(
     if signal_type == "earnings_growth" and any(
         token in lowered for token in ("cost", "overhead", "drag", "dilution", "margin", "expense")
     ):
-        watch_for = f"{subject} starts reading like overhead drag"
+        watch_for = f"The acquisition of {subject} increases overhead without adding revenue"
         return {
             "signal_type": "news_topic",
             "signal_label": f"{subject} integration overhead drag",
@@ -925,8 +925,7 @@ async def _persist_successful_decomposition(
     interpretation_labels: list[str] = []
     active_with_claim: list[tuple[ThesisSignal, str]] = []
     inferred_watch_keys: set[str] = set()
-    primary_claim: ThesisClaim | None = None
-    primary_entity: ThesisEntity | None = None
+    confirmed_issuers: list[tuple[ThesisClaim, ThesisEntity]] = []
     has_pending_confirmation = False
 
     for position, claim_data in enumerate(normalized.get("claims", []), start=1):
@@ -942,9 +941,6 @@ async def _persist_successful_decomposition(
         )
         db.add(claim)
         await db.flush()
-        if primary_claim is None:
-            primary_claim = claim
-
         claim_entities = cap_claim_signals(list(claim_data.get("entities", [])))
         for entity_data in claim_entities:
             entity_confirmed = (
@@ -968,8 +964,8 @@ async def _persist_successful_decomposition(
             await db.flush()
             if entity.confirmation_required and entity.user_confirmed is None:
                 has_pending_confirmation = True
-            if primary_entity is None and _entity_matches_holding(holding, entity_data):
-                primary_entity = entity
+            if entity_confirmed:
+                confirmed_issuers.append((claim, entity))
 
             signal_payloads = list(entity_data.get("signals", []))
             existing_signal_types = {
@@ -1088,7 +1084,7 @@ async def _persist_successful_decomposition(
     if decomposition.monitorability == "high" and not active_with_claim:
         decomposition.monitorability = "medium"
 
-    if primary_claim is not None and primary_entity is not None:
+    if confirmed_issuers:
         combined_text = " ".join(
             part.strip()
             for part in (
@@ -1098,24 +1094,45 @@ async def _persist_successful_decomposition(
             )
             if part and part.strip()
         )
-        inferred_watch_hints = infer_qualitative_watch_hints(combined_text)
-        for hint in inferred_watch_hints:
-            if hint.get("kind") != "news_watch":
+        for pattern in QUALITATIVE_WATCH_PATTERNS:
+            if not pattern.matches(combined_text.lower()):
                 continue
+            # A single claim can inherit a condition omitted by the model. With
+            # several claims, only bind an unambiguous match to its own issuer.
+            owners = confirmed_issuers
+            if len(normalized["claims"]) > 1:
+                owners = [(c, e) for c, e in owners if pattern.matches(c.claim_text.lower())]
+            if len(owners) != 1:
+                continue
+            primary_claim, primary_entity = owners[0]
+            hint = pattern.build(combined_text)
             watch_for = str(hint.get("watch_for") or "").strip()
             key = _watch_hint_key(watch_for)
             if not watch_for or not key or key in inferred_watch_keys:
                 continue
+            # Keep the stored news_watch type for compatibility. Evaluate the
+            # same topic, issuer and confidence contract as a provider signal.
+            config = {"watch_for": watch_for, "direction": hint.get("direction") or "threatens"}
+            prepared = prepare_signal(
+                dict(signal_type="news_topic", signal_label=watch_for, signal_config_json=config,
+                     rationale=hint.get("rationale"), direction=config["direction"],
+                     confidence=min(0.82, primary_entity.confidence or 0, primary_claim.confidence or 0),
+                     confirmation_required=False),
+                claim_text=primary_claim.claim_text, source_field=None,
+                entity_name=primary_entity.entity_name, entity_ticker=primary_entity.entity_ticker,
+                entity_type=primary_entity.entity_type, relation_type=primary_entity.relation_type,
+            )
+            if not auto_activatable({"relation_type": primary_entity.relation_type}, prepared, config,
+                                    held_company_match=True):
+                continue
+            config.update({field: prepared[field] for field in ("quality", "observable", "materiality", "evidence_scope")})
             signal = ThesisSignal(
                 entity_id=primary_entity.id,
                 signal_type="news_watch",
                 signal_label=watch_for[:120],
-                signal_config_json={
-                    "watch_for": watch_for,
-                    "direction": hint.get("direction") or "threatens",
-                },
+                signal_config_json=config,
                 rationale=hint.get("rationale") or watch_for,
-                confidence=0.82,
+                confidence=prepared["confidence"],
                 confirmation_required=False,
                 user_confirmed=True,
                 active=True,

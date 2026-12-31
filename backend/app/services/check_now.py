@@ -57,6 +57,7 @@ from app.services.coverage import (
     coverage_status,
     persist_failed_pass,
 )
+from app.services.matching_session import matching_session
 from app.services.signal_matching import (
     adjudicate_signal_matches,
     build_evidence_summary,
@@ -285,8 +286,9 @@ async def run_check_now(
     if not token:
         return CheckNowResult(status="running")
     try:
-        return await _run_claimed_check(holding_snapshot, thesis_snapshot, session_factory, now,
-                                        key, token, trigger, prefix, send_alerts)
+        with matching_session():
+            return await _run_claimed_check(holding_snapshot, thesis_snapshot, session_factory, now,
+                                            key, token, trigger, prefix, send_alerts)
     finally:
         async with session_factory() as lock_db:
             await release_lease(lock_db, key, token)
@@ -416,7 +418,7 @@ async def _run_claimed_check(
         # Qualitative news_watch matching — BEFORE noise filtering, so a matched
         # news item is tagged (and survives minimum-relevance) and gets cooldown.
         news_watches = extract_news_watches(claims)
-        if not news_watches:
+        if decomposition is None and not news_watches:
             news_watches = extract_provisional_news_watches(thesis_snapshot.interpretation)
         nw_matched = await match_thesis_news_watches(candidates, news_watches)
 
@@ -831,6 +833,7 @@ def _build_coverage_gap_items(
     candidates: list[dict],
     nw_matched: dict[int, tuple[object, str, str]] | None,
     signals_by_id: dict[str, object],
+    has_decomposition: bool = False,
 ) -> list[dict]:
     """Return an informational audit row when source coverage looks thin.
 
@@ -867,6 +870,8 @@ def _build_coverage_gap_items(
     ]
     provisional_labels: list[str] = []
     if not active_qualitative:
+        if has_decomposition:
+            return []
         watch_hints = (thesis.interpretation or {}).get("watch_hints")
         if isinstance(watch_hints, list):
             provisional_labels = [
@@ -1010,7 +1015,7 @@ async def _run_historical_audit_with_session(
         investor_profile = await load_investor_profile(db, thesis.user_id)
 
         news_watches = extract_news_watches(claims)
-        if not news_watches:
+        if decomposition is None and not news_watches:
             news_watches = extract_provisional_news_watches(thesis.interpretation)
         nw_matched = await match_thesis_news_watches(candidates, news_watches)
         candidates = await expand_transcript_candidates_for_signals(candidates, claims)
@@ -1056,6 +1061,7 @@ async def _run_historical_audit_with_session(
         if not results:
             results = _build_coverage_gap_items(
                 thesis=thesis,
+                has_decomposition=decomposition is not None,
                 candidates=candidates,
                 nw_matched=nw_matched,
                 signals_by_id=signals_by_id,
@@ -1094,7 +1100,8 @@ async def run_historical_audit(
             await db.execute(update(Thesis).where(*target).values(historical_audit_status="failed"))
             await db.commit()
             return
-        await _run_historical_audit_with_session(db, thesis_id=thesis_id, revision=revision)
+        with matching_session():
+            await _run_historical_audit_with_session(db, thesis_id=thesis_id, revision=revision)
         # A confirmation can change the interpretation without changing the
         # case revision. Its enqueue shares our key, so a rejected stale write
         # must leave the job retryable unless a newer result has already landed.

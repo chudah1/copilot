@@ -1767,9 +1767,9 @@ async def test_decompose_adds_active_integration_companion_watches(client, auth_
                             "signals": [
                                 {
                                     "signal_type": "revenue_growth",
-                                    "signal_label": "TargetCo acquisition revenue contribution",
+                                    "signal_label": "TargetCo revenue contribution",
                                     "signal_config_json": {"operator": ">=", "threshold_pct": 0.0},
-                                    "rationale": "Revenue contribution validates the acquisition case.",
+                                    "rationale": "Sales should grow.",
                                     "confidence": 0.84,
                                     "confirmation_required": False,
                                 },
@@ -1949,10 +1949,12 @@ async def test_decompose_adds_fallback_regulatory_watch_when_model_misses_it(cli
     fallback_watch = next(s for s in signals if s["signal_type"] == "news_watch")
     assert fallback_watch["active"] is True
     assert fallback_watch["user_confirmed"] is True
+    assert fallback_watch["signal_config_json"]["quality"]["status"] == "ready"
     assert "App Store economics" in fallback_watch["signal_config_json"]["watch_for"]
 
 
-async def test_decompose_adds_fallback_credit_and_usage_watches_when_model_misses_them(client, auth_headers, holding):
+@pytest.mark.parametrize("multiple_claims", [False, True])
+async def test_decompose_adds_fallback_credit_and_usage_watches_when_model_misses_them(client, auth_headers, holding, multiple_claims):
     create = await client.post(
         "/api/theses",
         json={
@@ -2014,16 +2016,25 @@ async def test_decompose_adds_fallback_credit_and_usage_watches_when_model_misse
         failure_reason=None,
     )
 
+    if multiple_claims:
+        claims = gateway_result.normalized_output["claims"]
+        claims[0]["confidence"] = 0.6
+        claims.append(dict(claim_text="Funding capacity stays available and credit quality holds.",
+                           claim_type="risk", confidence=0.9,
+                           entities=[dict(claims[0]["entities"][0], signals=[])]))
     with patch("app.services.decomposition.get_reasoning_gateway", return_value=MockGateway(gateway_result)):
         response = await client.post(f"/api/theses/{thesis_id}/decompose", headers=auth_headers)
 
     assert response.status_code == 201
-    signals = response.json()["decomposition"]["claims"][0]["entities"][0]["signals"]
+    saved = response.json()["decomposition"]["claims"]
+    signals = saved[-1]["entities"][0]["signals"]
+    if multiple_claims:
+        assert not any(s["signal_type"] == "news_watch" for s in saved[0]["entities"][0]["signals"])
     fallback_watches = [s for s in signals if s["signal_type"] == "news_watch" and s["active"]]
     watch_fors = {s["signal_config_json"]["watch_for"] for s in fallback_watches}
     assert "funding costs spike or funding capacity tightens and management cannot offset it" in watch_fors
     assert "delinquencies rise enough to show underwriting is breaking" in watch_fors
-    assert "merchant growth stalls and repeat usage weakens materially" in watch_fors
+    assert ("merchant growth stalls and repeat usage weakens materially" in watch_fors) == (not multiple_claims)
 
 
 async def test_confirm_decomposition_can_reject_active_signal_and_clear_interpretation(

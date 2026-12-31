@@ -611,3 +611,7 @@ def test_build_coverage_gap_items_uses_provisional_watch_hints_when_no_active_de
     assert len(gap_items) == 1
     assert gap_items[0]["event_type"] == "coverage_gap"
     assert "Blackwell" in gap_items[0]["analysis"]
+    # Once a decomposition exists, the absence of active topics is meaningful.
+    assert not _build_coverage_gap_items(
+        thesis=thesis, candidates=[], nw_matched={}, signals_by_id={}, has_decomposition=True,
+    )

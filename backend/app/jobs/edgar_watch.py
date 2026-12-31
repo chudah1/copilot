@@ -38,6 +38,7 @@ from app.services.monitoring_pipeline import (
     signal_search_descriptors_from_claims,
 )
 from app.services.noise_filter import apply_priority_suppression, apply_thesis_floor, filter_candidates
+from app.services.matching_session import matching_session
 from app.services.signal_matching import (
     adjudicate_signal_matches,
     enrich_candidates_with_embedding_matches,
@@ -113,27 +114,28 @@ async def run_edgar_watch():
             claims = decomposition.claims if decomposition else None
             signal_descriptors = signal_search_descriptors_from_claims(claims)
             coverage.record_stage(STAGE_CANDIDATES_GENERATED, len(candidates))
-            candidates = match_candidates_to_signals(candidates, claims)
-            coverage.record_stage(STAGE_AFTER_MATCH, len(candidates))
-            candidates = await enrich_candidates_with_embedding_matches(candidates, claims)
-            coverage.record_stage(STAGE_AFTER_EMBEDDING_ENRICH, len(candidates))
-            candidates = await adjudicate_signal_matches(candidates, claims)
-            coverage.record_stage(STAGE_AFTER_LLM_ADJUDICATION, len(candidates))
-            if claims:
-                candidates = await filter_candidates_by_thesis_relevance(
-                    candidates,
-                    signal_descriptors=signal_descriptors,
-                    ticker=holding.ticker,
-                    why_own_it=thesis.why_own_it or "",
-                )
-                coverage.record_stage(STAGE_AFTER_RELEVANCE_FILTER, len(candidates))
+            with matching_session():
                 candidates = match_candidates_to_signals(candidates, claims)
+                coverage.record_stage(STAGE_AFTER_MATCH, len(candidates))
                 candidates = await enrich_candidates_with_embedding_matches(candidates, claims)
+                coverage.record_stage(STAGE_AFTER_EMBEDDING_ENRICH, len(candidates))
                 candidates = await adjudicate_signal_matches(candidates, claims)
+                coverage.record_stage(STAGE_AFTER_LLM_ADJUDICATION, len(candidates))
+                if claims:
+                    candidates = await filter_candidates_by_thesis_relevance(
+                        candidates,
+                        signal_descriptors=signal_descriptors,
+                        ticker=holding.ticker,
+                        why_own_it=thesis.why_own_it or "",
+                    )
+                    coverage.record_stage(STAGE_AFTER_RELEVANCE_FILTER, len(candidates))
+                    candidates = match_candidates_to_signals(candidates, claims)
+                    candidates = await enrich_candidates_with_embedding_matches(candidates, claims)
+                    candidates = await adjudicate_signal_matches(candidates, claims)
 
-            # News-watch matching — must run before noise filtering
-            news_watches = extract_news_watches(claims)
-            nw_matched = await match_thesis_news_watches(candidates, news_watches)
+                # News-watch matching — must run before noise filtering
+                news_watches = extract_news_watches(claims)
+                nw_matched = await match_thesis_news_watches(candidates, news_watches)
             candidates = await expand_transcript_candidates_for_signals(candidates, claims)
             await best_effort_persist_candidate_evidence_chunks(
                 db, thesis=thesis, holding=holding, candidates=candidates

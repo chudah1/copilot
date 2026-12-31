@@ -1,0 +1,298 @@
+"""Verify comparable quantities in a claimed breach, never promote a model verdict.
+
+A condition is a predicate on reported values, not on the model's analysis.
+Unsupported or ambiguous evidence for a recognised test stays a warning.
+"""
+from calendar import month_name
+from dataclasses import dataclass, replace
+from decimal import Decimal
+import re
+
+from app.services.monitoring import OPERATORS
+
+
+_COMPARISONS = {
+    "above": ">", "over": ">", "more than": ">", "greater than": ">", "exceed": ">",
+    "below": "<", "under": "<", "less than": "<", "fewer than": "<",
+    "at least": ">=", "no less than": ">=", "at most": "<=", "no more than": "<=",
+    "or more": ">=", "or higher": ">=", "or better": ">=", "or above": ">=",
+    "or less": "<=", "or lower": "<=", "or below": "<=",
+}
+_BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=True)) + r")|([<>]=?))\s*$")
+_AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
+_QUANTITY = re.compile(
+    r"(?<![\w.])(?P<currency>[$£€]?)\s*(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b))?"
+)
+_SCALE = {"million": 10**6, "billion": 10**9, "thousand": 1000}
+_UNCONFIRMED = re.compile(
+    r"\b(?:guidance|forecasts?|forecasting|guides?|guided|expects?|expected|projects?|projected|"
+    r"estimates?|would|could|may|might|will|targeted|anticipates?|not|never|unlikely)\b|n['’]t\b"
+)
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+_CLAUSE = re.compile(r"\s+(?:and|but|while|whereas)\s+|;\s*")
+_ANNUAL = re.compile(r"\b(?:annual(?:ly)?|full[ -]year|(?:fiscal|calendar|per|each) year|(?:for|in|over) (?:the|a) year|year[ -]end|year ended)\b")
+_MONTH = re.compile(r"\b(?:" + "|".join(name.lower() for name in month_name if name) + r")\b")
+_ORDINALS = ("first", "second", "third", "fourth")
+_NAMED_QUARTER = re.compile(r"\bq([1-4])\b|\b(first|second|third|fourth)[ -]quarter\b")
+_CONSEQUENCE = re.compile(
+    r"(?:,|\band\b)\s*(?:then\s+)?(?:i\b|my\b|we\b|our\b|even\b|whatever\b|regardless of\b|despite\b)"
+    r"|\b(?:would|will)\s+(?:change|end|break|invalidate)\s+(?:my|the|our)\b"
+)
+_QUARTER = re.compile(r"\b(?:q[1-4]|quarters?|quarterly)\b")
+_COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*) (?:consecutive |successive |straight )?(quarters?|months?|years?|periods?)\b")
+_COUNTS = {word: i for i, word in enumerate("one two three four five six".split(), 1)}
+_DOWN = re.compile(r"\b(?:fall|falls|fell|fallen|down|drop(?:s|ped)?|declin(?:e|ed|es)|decrease[ds]?|shrank)\b")
+_UP = re.compile(r"\b(?:rise|rises|rose|up|grow|grew|increase[ds]?|gain(?:ed|s)?)\b")
+# Ignore sentence structure, units and time markers when comparing metric descriptions.
+_GRAMMAR = frozenset("""
+    a about above actual after an and annual another any are as at be before below better billion
+    both break breaks by calendar call case come company consecutive could data decline decrease
+    do down drop drops each end ending ends even every exceed fall fell fewer final finish firm first
+    fiscal five for four fourth from full growth has have higher hit hold holds carrying i if in including
+    increase is it keep keeps last least less level longer lower maximum me measure metric goes
+    million minimum monthly more most must my need needs new next no now number of on once one only
+    or our out over percent percentage period periods point points prior quarter quarterly
+    quarters reach remain report reported reporting reports result rise rose row same say second
+    settle should single six so stay stays straight sustained tally target than that the there
+    these third this three threshold time to total trigger two under was were when whichever will
+    with would wrong year years you basis bps per
+""".split())
+
+
+def _terms(text: str) -> set[str]:
+    return {w.removesuffix("s") if len(w) > 3 else w
+            for w in re.findall(r"[a-z]{2,}", text.lower()) if w not in _GRAMMAR}
+
+
+def _value(match: re.Match) -> tuple[Decimal, str]:
+    unit = match["unit"] or ""
+    value = Decimal(match["number"].replace(",", "")) * _SCALE.get(unit, 1)
+    if unit in ("bps", "basis point", "basis points"):
+        return value / 100, "points"
+    if unit.startswith("percentage point"):
+        return value, "points"
+    if unit in ("percent", "%"):
+        return value, "%"
+    return value, match["currency"] or "number"
+
+
+@dataclass(frozen=True)
+class _Test:
+    metric: set[str]
+    op: str
+    threshold: Decimal
+    unit: str
+    period: str
+    count: int
+    direction: int
+    stop: bool
+    year: str | None
+    month: str | None
+    quarter: int | None
+    inherited: bool = False
+
+
+@dataclass(frozen=True)
+class Verification:
+    met: bool
+    decisive: bool
+
+
+def _comparison(text: str, number: re.Match) -> str | None:
+    before = _BEFORE.search(text[:number.start()])
+    if before:
+        key = before[1] or before[2]
+        return _COMPARISONS.get(key, key)
+    after = _AFTER.match(text[number.end():])
+    return _COMPARISONS[after[1]] if after else None
+
+
+def _test(text: str, *, stop: bool) -> _Test | None:
+    text = _CONSEQUENCE.split(text.lower(), maxsplit=1)[0]
+    for number in _QUANTITY.finditer(text):
+        op = _comparison(text, number)
+        if not op:
+            continue
+        threshold, unit = _value(number)
+        count = _COUNT.search(text)
+        period = (count[2].rstrip("s") if count else "year" if _ANNUAL.search(text)
+                  else "quarter" if _QUARTER.search(text) else "")
+        n = (_COUNTS.get(count[1]) or int(count[1])) if count else 1
+        # A decline by X is negative growth; a decline *to* X is a level.
+        change = text[:number.start()]
+        direction = 0
+        if not re.search(r"\b(?:to|below|above|under|over)\s*$", change):
+            direction = -1 if _DOWN.search(change) else 1 if _UP.search(change) else 0
+        metric = _terms(re.split(r"\b(?:including|excluding)\b", text)[0])
+        year = _YEAR.search(text)
+        month = _MONTH.search(text)
+        return _Test(metric, op, threshold, unit, period, n, direction, stop,
+                     year[0] if year else None, month[0] if month else None, _quarter_number(text))
+    return None
+
+
+def _quarter_number(text: str) -> int | None:
+    match = _NAMED_QUARTER.search(text)
+    if not match:
+        return None
+    return int(match[1]) if match[1] else _ORDINALS.index(match[2]) + 1
+
+
+def _quarter(text: str) -> int | None:
+    q = _quarter_number(text)
+    if not q:
+        return None
+    year = _YEAR.search(text)
+    return q + (int(year[0]) * 4 if year else 0)
+
+
+def _observations(rule: _Test, facts: list[str]):
+    for sentence in facts:
+        text = sentence.lower()
+        # A month in a dated result is not the modal verb "may".
+        if _UNCONFIRMED.search(re.sub(r"\b(in|for|during|through|of) may\b", r"\1", text)):
+            continue
+        # A historic comparator is not a second current reading. Only count
+        # multiple readings when their periods can be independently identified.
+        clauses = re.split(r"\b(?:after|versus|compared (?:with|to)|up from|down from|vs\.?)\b", text)
+        if not _QUANTITY.search(clauses[0]):
+            clauses = [text]
+        if rule.count == 1:
+            clauses = clauses[:1]
+        for i, group in enumerate(clauses):
+            year = _YEAR.search(group)
+            if (rule.year and rule.year not in group) or (rule.month and rule.month not in group):
+                continue
+            if rule.quarter and _quarter_number(group) != rule.quarter:
+                continue
+            if rule.period == "year" and not (_ANNUAL.search(group) or (year and not _QUARTER.search(group))):
+                continue
+            if rule.period == "quarter" and not _QUARTER.search(group):
+                continue
+            if rule.period == "month" and not re.search(r"\bmonths?\b|monthly", group):
+                continue
+            # A reported net total can follow the gross inputs in separate
+            # clauses. Never derive a net value by guessing which to subtract.
+            if "net" in rule.metric:
+                parts = re.split(r",\s*(?:for|yielding|giving|resulting in)\s+(?:a\s+)?(?=net\b)", group)
+                if len(parts) == 2 and "net" not in _terms(parts[0]):
+                    total = parts[1]
+                    if len(list(_QUANTITY.finditer(total))) == 1:
+                        for value in _read_values(rule, total, _terms(parts[0])):
+                            period = int(year[0]) if rule.period == "year" and year else _quarter(group)
+                            yield period, value, len(rule.metric)
+                    continue
+            for clause in _CLAUSE.split(group):
+                fallback = _terms(clauses[0]) if i and not _terms(clause) else set()
+                for value in _read_values(rule, clause, fallback):
+                    period = int(year[0]) if rule.period == "year" and year else _quarter(clause)
+                    yield period, value, len(rule.metric & (_terms(clause) or fallback))
+
+
+def _read_values(rule: _Test, clause: str, fallback: set[str]):
+    terms = _terms(clause) | fallback
+    if "net" in rule.metric and "net" not in terms:
+        return
+    if rule.inherited and not rule.metric.issubset(terms):
+        return
+    if not rule.metric or len(terms & rule.metric) < (2 * len(rule.metric) + 2) // 3:
+        return
+    numbers = [m for m in _QUANTITY.finditer(clause) if _value(m)[1] == rule.unit
+               and not (rule.unit == "number" and re.fullmatch(r"(?:19|20)\d\d", m["number"]))]
+    if not numbers or (len(numbers) > 1 and not re.search(r"\b(?:from|to)\b", clause)):
+        return
+    number = numbers[-1] if len(numbers) == 2 and " to " in clause else numbers[0]
+    value, _ = _value(number)
+    prefix = clause[:number.start()]
+    if rule.direction:
+        if re.search(r"\bto\s*$", prefix):
+            return
+        motion = clause if fallback else prefix
+        if _DOWN.search(motion):
+            value = -abs(value)
+        elif not _UP.search(motion) and not number["number"].startswith(("+", "-")):
+            return
+        value *= rule.direction
+    elif rule.unit == "number" and "net" in rule.metric and re.search(r"\bnet\s+\w+\s+of\s*$", prefix):
+        # An explicit net count is a level, even if its noun also expresses motion.
+        if _DOWN.search(prefix) or re.search(r"\bloss\b", prefix):
+            value = -abs(value)
+    elif re.search(r"\bby\s*$", prefix) or (
+        (_DOWN.search(prefix) or _UP.search(prefix)) and not re.search(r"\bto\s*$", prefix)
+        and rule.count == 1
+    ):
+        return
+    yield value
+
+
+def _verified(rule: _Test, facts: list[str]) -> bool:
+    observed = list(_observations(rule, facts))
+    if not observed:
+        return False
+
+    def violated(value):
+        return OPERATORS[rule.op](value, rule.threshold) == rule.stop
+
+    if rule.count == 1:
+        # Prefer the most specific attribution; never choose the first
+        # number simply because it precedes the actual segment result.
+        best = max(score for _, _, score in observed)
+        return all(violated(value) for _, value, score in observed if score == best)
+    if rule.period not in {"quarter", "year"}:
+        return False
+    periods = {q for q, _, _ in observed if q is not None}
+    return (len(periods) == rule.count and max(periods) - min(periods) == rule.count - 1
+            and all(violated(value) for _, value, _ in observed))
+
+
+def verify_condition(
+    *, references: dict[str, str], cited: list[str], facts: list[str], trigger: str,
+    issuer_names: tuple[str | None, ...] = (),
+) -> Verification | None:
+    """Return None for qualitative cases; use the stricter rule for the same metric.
+
+    Never require an unrelated exit clause for a separately decisive event.
+    Citation IDs are validated by the caller before reaching this point.
+    """
+    # Only the supplied issuer's possessive is redundant. Never strip
+    # arbitrary proper nouns: they can identify a geography or business line.
+    for name in issuer_names:
+        if name and name.strip():
+            issuer = re.compile(rf"\b{re.escape(name.strip())}['’]s\s+", re.I)
+            references = {key: issuer.sub("", text) for key, text in references.items()}
+    tests = {key: _test(text, stop=key.startswith("break")) for key, text in references.items()}
+    required = [key for key in cited if not key.startswith("break")]
+    subject = set().union(*(_terms(references[key]) for key in required))
+    observed = _terms(" ".join(facts))
+    for key, rule in tests.items():
+        if not rule and key.startswith("break"):
+            text = references[key].lower()
+            if (_COUNT.search(text) and _QUANTITY.search(text)
+                    and (key in cited or _terms(text) & subject & observed)):
+                return Verification(False, False)
+        if not rule or not rule.stop:
+            continue
+        # Include an omitted, more specific limit only when it describes
+        # the same thing as the cited requirement and the reported result.
+        if key not in cited and not (rule.metric & subject & observed):
+            continue
+        # A restatement ("at that deadline", "on that measure") inherits
+        # the original scope only for one compatible, cited requirement.
+        if not rule.metric or re.search(r"\b(?:that|this|the same)\s+(?:deadline|date|measure|metric|level)\b",
+                                        references[key], re.I):
+            sources = [tests[k] for k in set(required) if tests[k] and tests[k].metric
+                       and tests[k].unit == rule.unit and tests[k].threshold == rule.threshold
+                       and (not rule.metric or rule.metric & tests[k].metric)]
+            if len(sources) != 1:
+                return Verification(False, False)
+            source = sources[0]
+            rule = replace(rule, metric=source.metric, period=rule.period or source.period,
+                           year=rule.year or source.year, month=rule.month or source.month,
+                           quarter=rule.quarter or source.quarter, inherited=True)
+        return Verification(_verified(rule, facts), trigger == "decisive")
+    for key in required:
+        rule = tests[key]
+        if rule:
+            return Verification(_verified(rule, facts), False)
+    return None

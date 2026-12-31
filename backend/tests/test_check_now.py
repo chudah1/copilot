@@ -492,7 +492,9 @@ async def test_run_check_now_uses_broader_current_transcript_window(db, test_use
     assert mock_generate.call_args.kwargs["transcript_max_age_days"] == MAX_CURRENT_TRANSCRIPT_AGE_DAYS
 
 
-async def test_run_check_now_uses_provisional_news_watches_without_decomposition(db, test_user):
+@pytest.mark.parametrize("has_decomposition", [False, True])
+async def test_run_check_now_only_uses_provisional_watches_before_decomposition(db, test_user, has_decomposition):
+    from types import SimpleNamespace
     holding = Holding(
         user_id=test_user.id,
         ticker="HIMS",
@@ -549,7 +551,7 @@ async def test_run_check_now_uses_provisional_news_watches_without_decomposition
     ), patch(
         "app.services.check_now.load_active_decomposition",
         new_callable=AsyncMock,
-        return_value=None,
+        return_value=SimpleNamespace(claims=[]) if has_decomposition else None,
     ), patch(
         "app.services.monitoring_sources.collect_news_evidence",
         new_callable=AsyncMock,
@@ -573,6 +575,9 @@ async def test_run_check_now_uses_provisional_news_watches_without_decomposition
         result = await run_check_now(holding, thesis, db)
 
     assert result.status == "completed"
+    if has_decomposition:
+        assert not captured["watches"]
+        return
     assert len(captured["watches"]) == 1
     assert captured["watches"][0].signal_id is None
     assert "compounded GLP-1" in captured["watches"][0].watch_for

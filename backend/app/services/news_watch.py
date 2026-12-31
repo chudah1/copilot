@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.embeddings import embed_text_map
+from app.services.matching_session import current_session
 from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
@@ -200,7 +201,11 @@ async def build_embedding_similarity(texts: list[str]) -> Callable[[str, str], f
     if not unique or not settings.openai_api_key:
         return _word_overlap_similarity
 
-    vecs = await embed_text_map(unique)
+    session = current_session.get()
+    vecs = session.vectors if session else {}
+    missing = [text for text in unique if text not in vecs]
+    if missing:
+        vecs.update(await embed_text_map(missing))
     if not vecs:
         logger.warning("news_watch embedding failed, falling back to word overlap")
         return _word_overlap_similarity

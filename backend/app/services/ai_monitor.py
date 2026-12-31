@@ -5,6 +5,7 @@ import re
 import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
+from app.services.condition_verification import verify_condition
 from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,9 @@ Return only JSON, with exactly these fields:
 Only completed evidence can justify breach. For a breach, list the IDs of the exact investor
 sentences that set the test and any deadline in condition_ids (why, must or break IDs). List
 the fact IDs that establish the result in observation_ids. Include all required periods.
+If the investor sets a stricter break condition on the same metric, test it before calling
+a miss a breach. Match the period, unit and business segment. Do not substitute an easier
+target, a previous comparison, a forecast or a different business line for the actual result.
 Use only the supplied IDs, never copy text or cite context. For other bases use empty arrays.
 
 Requirements for analysis:
@@ -365,6 +369,7 @@ def _resolve_citation(ids: object, references: dict[str, str]) -> str:
 
 def _parse_classification_response(
     text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
+    ticker: str | None = None, company_name: str | None = None,
 ) -> ClassificationResult:
     data = json.loads(strip_code_fences(text))
     # Accept legacy replies during rollout, but never grandfather in an
@@ -386,7 +391,8 @@ def _parse_classification_response(
     if severity != "thesis_breaking":
         return ClassificationResult(severity, analysis, direction)
 
-    if "condition_ids" in data or "observation_ids" in data or "trigger" in data:
+    structured = "condition_ids" in data or "observation_ids" in data or "trigger" in data
+    if structured:
         trigger = data.get("trigger")
         condition = _resolve_citation(data.get("condition_ids"), _condition_references(conditions))
         observation = _resolve_citation(data.get("observation_ids"), _references(fact=event))
@@ -400,9 +406,18 @@ def _parse_classification_response(
         # A warning can also trigger email. Don't reuse the unverified
         # conclusion as user-facing copy or as an adverse signal.
         return ClassificationResult("info", "", "neutral")
+    check = None
+    if structured and stage == "completed" and scope == "direct" and trigger != "review":
+        check = verify_condition(
+            references=_condition_references(conditions), cited=data["condition_ids"],
+            facts=[text for key, text in _references(fact=event).items() if key in data["observation_ids"]],
+            trigger=trigger, issuer_names=(ticker, company_name),
+        )
     if (
         stage != "completed" or scope != "direct" or trigger == "review"
+        or (check is not None and not check.met)
         or (_small_single_miss(condition, observation)
+            and not (check and check.decisive)
             and not (trigger == "decisive" and _FIXED_TEST.search(condition)))
     ):
         # A real quote about a rival's launch or a proposal isn't proof
@@ -467,7 +482,8 @@ async def classify_event(
             )
             response = await measured_call("openai", "classify_event", settings.openai_reasoning_model, call)
             text = (response.choices[0].message.content or "").strip()
-            parsed = _parse_classification_response(text, conditions=conditions, event=event)
+            parsed = _parse_classification_response(text, conditions=conditions, event=event,
+                                                    ticker=ticker, company_name=company_name)
             if parsed.severity == "skip":
                 return None
             return ClassificationResult(
@@ -505,7 +521,8 @@ async def classify_event(
             )
             response = await measured_call("anthropic", "classify_event", settings.anthropic_model, call)
             text = response.content[0].text.strip()
-            parsed = _parse_classification_response(text, conditions=conditions, event=event)
+            parsed = _parse_classification_response(text, conditions=conditions, event=event,
+                                                    ticker=ticker, company_name=company_name)
             if diagnostics and openai_failed:
                 diagnostics.fallback += 1
             if parsed.severity == "skip":

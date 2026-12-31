@@ -1,4 +1,21 @@
-from app.services.signal_quality import cap_claim_signals, filter_signal_payloads, prepare_signal
+import pytest
+
+from app.services.signal_quality import auto_activatable, cap_claim_signals, filter_signal_payloads, prepare_signal
+from app.services.thesis_patterns import infer_qualitative_watch_hints
+
+
+@pytest.mark.parametrize("text", [
+    "Clients value independence when awarding contested deal advisory mandates.",
+    "Customer acquisition costs stay low as subscription revenue rises.",
+    "The integration with accounting software should reduce overhead.",
+    "The company should continue winning new distribution deals.",
+])
+def test_do_not_invent_acquisition_risk_or_override_review(text):
+    assert not infer_qualitative_watch_hints(text)
+    signal = dict(signal_type="news_topic", signal_label=text, quality={"status": "ready"},
+                  confidence=0.82, observable=True, confirmation_required=True)
+    assert not auto_activatable({"relation_type": "validated_by"}, signal,
+                                {"topic": text}, held_company_match=False)
 
 
 def test_prepare_signal_makes_generic_labels_search_ready_and_infers_threat_direction():

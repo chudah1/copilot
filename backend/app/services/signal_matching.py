@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,7 @@ from app.models.thesis_decomposition import ThesisDecomposition
 from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
 from app.services.macro_series import mentions_series, watched_series
+from app.services.matching_session import current_session
 from app.services.model_usage import measured_call
 from app.services.text_cleaning import clean_text
 
@@ -475,29 +477,25 @@ async def adjudicate_signal_matches(
     if not work:
         return candidates
 
-    try:
+    session = current_session.get()
+    answers = session.judgments if session else {}
+    keys = [(label_by_signal.get(sid, ""), claim_by_signal.get(sid, ""), headline, summary)
+            for _, sid, headline, summary in work]
+    missing = dict.fromkeys(key for key in keys if key not in answers)
+    if missing:
         from openai import AsyncOpenAI
-    except ImportError:
-        return candidates
-    client = AsyncOpenAI(api_key=settings.openai_api_key)
-
-    import asyncio as _asyncio
-    judgments = await _asyncio.gather(
-        *(
-            _adjudicate_one(
-                client,
-                signal_label=label_by_signal.get(sid, ""),
-                claim_text=claim_by_signal.get(sid, ""),
-                headline=headline,
-                summary=summary,
-            )
-            for _, sid, headline, summary in work
-        ),
-        return_exceptions=False,
-    )
+        client = AsyncOpenAI(api_key=settings.openai_api_key)
+        results = await asyncio.gather(*(
+            _adjudicate_one(client, signal_label=label, claim_text=claim, headline=headline, summary=summary)
+            for label, claim, headline, summary in missing
+        ))
+        # A zero is a successful rejection. A failed request can be retried
+        # when the second pass adds more labels to the same candidate.
+        answers.update((key, value) for key, value in zip(missing, results) if value is not None)
 
     # Apply each judgment back onto the corresponding candidate.
-    for (evidence, sid, _, _), confidence in zip(work, judgments):
+    for (evidence, sid, _, _), key in zip(work, keys):
+        confidence = answers.get(key)
         if confidence is None:
             continue
         confidence_map = evidence.get("match_confidence_by_signal")

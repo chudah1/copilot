@@ -124,8 +124,24 @@ def _matches_merchant_repeat(text: str) -> bool:
     return merchant_repeat_context and any(contains_keyword(text, kw) for kw in ("stall", "weakens", "compounding", "growth"))
 
 
+def acquisition_context(text: str) -> bool:
+    """A sale, an advisory mandate or a technical integration isn't an acquisition."""
+    text = re.sub(r"\b(?:customer|user|client|subscriber|talent|traffic)[ -]acquisition\b", "", text.lower())
+    return bool(re.search(
+        r"\b(?:acquisition|acquired|merger|takeover|post[- ]merger|acquiring (?:a|the) (?:company|business))\b"
+        r"|\b(?:integration|deal)\b[^.;]{0,100}\b(?:synergies|moneti[sz]ation|overhead drag|cost drag)\b",
+        text,
+    ))
+
+
 def _matches_integration_drag(text: str) -> bool:
-    return any(contains_keyword(text, kw) for kw in ("eucalyptus", "acquisition", "deal", "integration", "overhead drag"))
+    # Don't invent a cost-versus-revenue trade-off from a passing mention.
+    return any(
+        acquisition_context(part)
+        and re.search(r"\b(?:revenues?|sales)\b", part)
+        and re.search(r"\b(?:overhead|costs?|expenses?|drag)\b", part)
+        for part in re.split(r"[.!?;\n]", text)
+    )
 
 
 QUALITATIVE_WATCH_PATTERNS: tuple[QualitativeWatchPattern, ...] = (

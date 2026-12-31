@@ -54,6 +54,7 @@ from app.services.coverage import (
     CoveragePassBuilder,
     persist_failed_pass,
 )
+from app.services.matching_session import matching_session
 from app.services.signal_matching import (
     load_active_decomposition,
     adjudicate_signal_matches,
@@ -436,10 +437,11 @@ async def _run_daily_case(ctx: MonitoringContext, session_factory, run_id: str, 
         run_id=run_id, triggered_by="monitoring_run",
     )
     try:
-        outbox_id = await _process_monitoring_thesis(
-            ctx=ctx, ticker_data=ticker_data, session_factory=session_factory,
-            coverage=coverage, now=coverage.started_at,
-        )
+        with matching_session():
+            outbox_id = await _process_monitoring_thesis(
+                ctx=ctx, ticker_data=ticker_data, session_factory=session_factory,
+                coverage=coverage, now=coverage.started_at,
+            )
     except Exception as exc:
         await persist_failed_pass(session_factory, coverage, f"Check failed ({type(exc).__name__}).", snapshot=ctx.thesis)
         raise

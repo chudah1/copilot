@@ -8,6 +8,8 @@ deterministic prevents a second model call from becoming the source of truth.
 import re
 from typing import Any
 
+from app.services.thesis_patterns import acquisition_context
+
 
 VALID_SIGNAL_DIRECTIONS = {"supports", "threatens"}
 VALID_EVIDENCE_SCOPES = {"company", "industry", "market", "macro", "competitor"}
@@ -22,10 +24,6 @@ APPROVED_DIRECT_SIGNAL_TYPES = {
     "news_topic",
     "transcript_topic",
 }
-INTEGRATION_KEYWORDS = re.compile(
-    r"\b(acquisition|acquire|acquired|deal|integration|integrate|merger|overhead drag|cost drag)\b",
-    re.I,
-)
 
 _SIGNAL_WORDS = {
     "price_move": "price move",
@@ -83,7 +81,7 @@ def auto_activatable(
         config.get("watch_for"), config.get("topic"), signal_data.get("signal_label"),
         signal_data.get("rationale"), entity_data.get("entity_name"),
     ) if part)
-    return bool(config.get("integration_watch") or INTEGRATION_KEYWORDS.search(context))
+    return acquisition_context(context)
 
 
 def _clean(value: Any) -> str:

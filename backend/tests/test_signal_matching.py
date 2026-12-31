@@ -1199,6 +1199,43 @@ async def test_embedding_enrichment_binds_semantic_matches_without_word_overlap(
     assert evidence.get("signal_id") == str(margin_signal.id)
 
 
+async def test_matching_reuses_only_identical_successful_work_inside_one_check(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.services import news_watch, signal_matching
+    from app.services.matching_session import matching_session
+
+    monkeypatch.setattr(signal_matching.settings, "openai_api_key", "offline")
+    monkeypatch.setattr("openai.AsyncOpenAI", MagicMock())
+    embed = AsyncMock(side_effect=lambda texts: {t: [1.0] for t in texts})
+    judge = AsyncMock(return_value=0.0)
+    monkeypatch.setattr(news_watch, "embed_text_map", embed)
+    monkeypatch.setattr(signal_matching, "_adjudicate_one", judge)
+    claim, signal = _make_active_signal("Renewals", signal_type="news_topic", signal_label="Renewals")
+    sid = str(signal.id)
+
+    async def check(text):
+        await news_watch.build_embedding_similarity(["topic", text])
+        items = [dict(event_type="news_or_earnings_candidate", description=text, evidence={
+            "matched_signal_ids": [sid], "match_confidence_by_signal": {sid: 0.65},
+        }) for _ in range(2)]
+        await signal_matching.adjudicate_signal_matches(items, [claim])
+        return [item["evidence"]["matched_signal_ids"] for item in items]
+
+    with matching_session():
+        assert await check("original") == [[], []]
+        assert await check("original") == [[], []]
+        assert (embed.await_count, judge.await_count) == (1, 1)
+        await check("changed")
+        assert embed.await_args.args == (["changed"],)
+        assert judge.await_count == 2
+    with matching_session():
+        judge.side_effect = [None, 0.0]
+        embed.side_effect = [{}, {"original": [1.0], "topic": [1.0]}]
+        assert await check("original") == [[sid], [sid]]
+        assert await check("original") == [[], []]
+        assert (embed.await_count, judge.await_count) == (4, 4)
+
+
 async def test_adjudicator_keeps_high_llm_confidence_match_and_overrides_cosine():
     """LLM adjudication on borderline cosine matches replaces the cosine score
     with the LLM's judgment in match_confidence_by_signal."""
