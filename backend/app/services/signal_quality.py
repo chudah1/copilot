@@ -12,6 +12,20 @@ from typing import Any
 VALID_SIGNAL_DIRECTIONS = {"supports", "threatens"}
 VALID_EVIDENCE_SCOPES = {"company", "industry", "market", "macro", "competitor"}
 VALID_MATERIALITY = {"low", "medium", "high"}
+APPROVED_DIRECT_SIGNAL_TYPES = {
+    "price_move",
+    "revenue_growth",
+    "earnings_growth",
+    "guidance_change",
+    "earnings_surprise",
+    "dividend_change",
+    "news_topic",
+    "transcript_topic",
+}
+INTEGRATION_KEYWORDS = re.compile(
+    r"\b(acquisition|acquire|acquired|deal|integration|integrate|merger|overhead drag|cost drag)\b",
+    re.I,
+)
 
 _SIGNAL_WORDS = {
     "price_move": "price move",
@@ -34,6 +48,42 @@ _GENERIC_SIGNAL_TAILS = {
     "the moat",
     "the story",
 }
+
+
+def auto_activatable(
+    entity_data: dict,
+    signal_data: dict,
+    config: dict,
+    *,
+    held_company_match: bool,
+) -> bool:
+    """Use the same activation boundary for provider selection and persistence."""
+    quality = signal_data.get("quality") or config.get("quality") or {}
+    signal_type = signal_data.get("signal_type")
+    confidence = signal_data.get("confidence") or 0.0
+    if (
+        signal_type not in APPROVED_DIRECT_SIGNAL_TYPES or not 0.8 <= confidence <= 1
+        or quality.get("status") != "ready"
+        or config.get("proxy_review_required") or signal_data.get("observable") is not True
+    ):
+        return False
+    if held_company_match and not signal_data.get("confirmation_required", True):
+        return True
+    if signal_type not in {"news_topic", "transcript_topic"} or not (config.get("watch_for") or config.get("topic")):
+        return False
+
+    relation = entity_data.get("relation_type")
+    if held_company_match and relation == "validated_by":
+        return True
+    if signal_type == "news_topic" and relation == "threatened_by" and confidence >= 0.85:
+        return True
+    if relation not in {"validated_by", "threatened_by"}:
+        return False
+    context = " ".join(str(part) for part in (
+        config.get("watch_for"), config.get("topic"), signal_data.get("signal_label"),
+        signal_data.get("rationale"), entity_data.get("entity_name"),
+    ) if part)
+    return bool(config.get("integration_watch") or INTEGRATION_KEYWORDS.search(context))
 
 
 def _clean(value: Any) -> str:

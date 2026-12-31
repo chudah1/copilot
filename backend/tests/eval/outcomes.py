@@ -9,6 +9,8 @@ from app.models.holding import Holding
 from app.models.thesis import Thesis
 from app.models.user import User
 from app.services import decomposition
+from app.services.monitoring_pipeline import signal_search_descriptors_from_claims
+from app.services.signal_matching import load_active_decomposition
 
 
 @asynccontextmanager
@@ -45,15 +47,22 @@ async def saved_rating(inp, result):
             saved = await decomposition._persist_successful_decomposition(db, thesis, holding, result)
         await db.refresh(saved)
         await db.refresh(thesis)
+        live = await load_active_decomposition(db, thesis.id)
+        descriptors = signal_search_descriptors_from_claims(live.claims if live else [])
         active = await decomposition._load_active_signals_with_claims(db, saved.id)
         return {
             "model": result.model,
+            "watch_review": result.watch_review,
             "raw_monitorability": result.raw_output.get("monitorability"),
             "gateway_monitorability": result.normalized_output.get("monitorability"),
             "actual_monitorability": saved.monitorability,
             "display_monitorability": (thesis.interpretation or {}).get("monitorability"),
             "status": saved.status,
             "active_signals": len(active),
+            "live_watches": [
+                {key: row[key] for key in ("signal_type", "label", "claim_text")}
+                for row in descriptors if row.get("source") != "floor"
+            ],
             "central_signals": [s.signal_label for s, _ in active
                                 if (s.signal_config_json or {}).get("central_test")],
         }

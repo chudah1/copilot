@@ -33,21 +33,10 @@ from app.services.reasoning.providers import (
 )
 from app.services.reasoning.types import ReasoningRequest, ReasoningResult, ReasoningTaskType
 from app.services.reasoning.validators import validate_decomposition_output
-from app.services.signal_quality import cap_claim_signals, filter_signal_payloads
+from app.services.signal_quality import INTEGRATION_KEYWORDS, auto_activatable, cap_claim_signals, filter_signal_payloads
 from app.services.thesis_patterns import infer_qualitative_watch_hints
 
 logger = logging.getLogger(__name__)
-
-APPROVED_DIRECT_SIGNAL_TYPES = {
-    "price_move",
-    "revenue_growth",
-    "earnings_growth",
-    "guidance_change",
-    "earnings_surprise",
-    "dividend_change",
-    "news_topic",
-    "transcript_topic",
-}
 
 # Monitorability floor: the baseline that guarantees *every* thesis — however
 # vague or hard to parse — ends up with at least one active monitorable signal,
@@ -62,10 +51,6 @@ FLOOR_SIGNAL_SOURCE = "floor"
 SUPPORTED_NUMERIC_SIGNAL_METRICS = {"revenue_growth_yoy", "earnings_growth_yoy"}
 
 _PROXY_REVIEW_KEYWORDS = re.compile(r"\b(margin|cost|expense|overhead|dilution|burn|profitability)\b", re.I)
-_ACQUISITION_INTEGRATION_KEYWORDS = re.compile(
-    r"\b(acquisition|acquire|acquired|deal|integration|integrate|merger|overhead drag|cost drag)\b",
-    re.I,
-)
 _TEXT_THRESHOLD_HINTS: list[tuple[re.Pattern[str], float]] = [
     (re.compile(r"\bdouble[ -]?digits?\b", re.I), 10.0),
     (re.compile(r"\blow single[ -]?digits?\b", re.I), 5.0),
@@ -178,84 +163,6 @@ async def debug_compare_decomposition_providers(payload: dict[str, Any]) -> dict
     }
 
 
-def _signal_is_direct_and_auto_activatable(
-    holding: Holding,
-    entity_data: dict,
-    signal_data: dict,
-    normalized_signal_config: dict[str, Any] | None = None,
-) -> bool:
-    config = normalized_signal_config or {}
-    quality = config.get("quality") if isinstance(config.get("quality"), dict) else {}
-    signal_type = signal_data.get("signal_type")
-    confidence = signal_data.get("confidence") or 0.0
-    relation_type = str(entity_data.get("relation_type") or "").strip()
-    entity_type = entity_data.get("entity_type")
-    held_company_match = _entity_matches_holding(holding, entity_data)
-    explicit_threat_watch = (
-        signal_type == "news_topic"
-        and relation_type == "threatened_by"
-        and confidence >= 0.85
-        and bool(config.get("watch_for") or config.get("topic"))
-    )
-    integration_context = " ".join(
-        part
-        for part in (
-            str(config.get("watch_for") or "").strip(),
-            str(config.get("topic") or "").strip(),
-            str(signal_data.get("signal_label") or "").strip(),
-            str(signal_data.get("rationale") or "").strip(),
-            str(entity_data.get("entity_name") or "").strip(),
-        )
-        if part
-    )
-    explicit_integration_watch = (
-        signal_type in {"news_topic", "transcript_topic"}
-        and relation_type in {"validated_by", "threatened_by"}
-        and confidence >= 0.8
-        and (
-            bool(config.get("integration_watch"))
-            or bool(_ACQUISITION_INTEGRATION_KEYWORDS.search(integration_context))
-        )
-        and bool(config.get("watch_for") or config.get("topic"))
-    )
-    explicit_transcript_watch = (
-        signal_type == "transcript_topic"
-        and held_company_match
-        and relation_type == "validated_by"
-        and confidence >= 0.8
-        and bool(config.get("watch_for") or config.get("topic"))
-    )
-    explicit_support_news_watch = (
-        signal_type == "news_topic"
-        and held_company_match
-        and relation_type == "validated_by"
-        and confidence >= 0.8
-        and bool(config.get("watch_for") or config.get("topic"))
-    )
-
-    return (
-        (
-            held_company_match
-            or explicit_threat_watch
-            or explicit_integration_watch
-            or explicit_transcript_watch
-            or explicit_support_news_watch
-        )
-        and signal_type in APPROVED_DIRECT_SIGNAL_TYPES
-        and confidence >= 0.8
-        and (
-            explicit_threat_watch
-            or explicit_integration_watch
-            or explicit_transcript_watch
-            or explicit_support_news_watch
-            or not signal_data.get("confirmation_required", True)
-        )
-        and not bool(config.get("proxy_review_required"))
-        and quality.get("status", "ready") == "ready"
-        and config.get("observable", True) is True
-    )
-
-
 def _build_companion_qualitative_signal(
     *,
     holding: Holding,
@@ -281,7 +188,7 @@ def _build_companion_qualitative_signal(
     ]
     context = " ".join(part for part in context_parts if part)
     lowered = context.lower()
-    if not _ACQUISITION_INTEGRATION_KEYWORDS.search(context):
+    if not INTEGRATION_KEYWORDS.search(context):
         return None
 
     confidence = signal_data.get("confidence") or entity_data.get("confidence") or 0.0
@@ -1016,8 +923,7 @@ async def _persist_successful_decomposition(
     await db.flush()
 
     interpretation_labels: list[str] = []
-    active_signals: list[ThesisSignal] = []
-    signal_claim_map: dict[str, str] = {}  # signal_id -> claim_id for freshly built signals
+    active_with_claim: list[tuple[ThesisSignal, str]] = []
     inferred_watch_keys: set[str] = set()
     primary_claim: ThesisClaim | None = None
     primary_entity: ThesisEntity | None = None
@@ -1145,11 +1051,9 @@ async def _persist_successful_decomposition(
                             or signal_data.get("signal_label")
                         )
                     )
-                auto_activate = _signal_is_direct_and_auto_activatable(
-                    holding,
-                    entity_data,
-                    signal_data,
-                    normalized_signal_config,
+                auto_activate = auto_activatable(
+                    entity_data, signal_data, normalized_signal_config,
+                    held_company_match=_entity_matches_holding(holding, entity_data),
                 )
                 signal_confirmation_required = (
                     signal_data.get("confirmation_required", True)
@@ -1177,12 +1081,11 @@ async def _persist_successful_decomposition(
                 if signal.confirmation_required and signal.user_confirmed is None:
                     has_pending_confirmation = True
                 if auto_activate:
-                    active_signals.append(signal)
-                    signal_claim_map[str(signal.id)] = str(claim.id)
+                    active_with_claim.append((signal, str(claim.id)))
 
     # Some seemingly direct metrics become proxies requiring confirmation
     # during config normalization. A fallback watch is not direct coverage.
-    if decomposition.monitorability == "high" and not active_signals:
+    if decomposition.monitorability == "high" and not active_with_claim:
         decomposition.monitorability = "medium"
 
     if primary_claim is not None and primary_entity is not None:
@@ -1219,18 +1122,18 @@ async def _persist_successful_decomposition(
                 raw_extraction_json={"source": "thesis_text_fallback"},
             )
             db.add(signal)
-            await db.flush()
-            active_signals.append(signal)
-            signal_claim_map[str(signal.id)] = str(primary_claim.id)
+            active_with_claim.append((signal, str(primary_claim.id)))
             inferred_watch_keys.add(key)
 
     await db.flush()
+    # Signal UUIDs are assigned on INSERT. Resolve the mapping only after the flush.
+    active_signals = [signal for signal, _ in active_with_claim]
     _sync_interpretation_cache(
         thesis,
         decomposition=decomposition,
         labels=interpretation_labels,
         active_signals=active_signals,
-        signal_claim_map=signal_claim_map,
+        signal_claim_map={str(signal.id): claim_id for signal, claim_id in active_with_claim},
     )
 
     # Conviction log: signals generated

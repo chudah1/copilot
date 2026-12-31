@@ -98,6 +98,78 @@ async def _assess(raw, must="Service revenue growth stays above 12%."):
     return result
 
 
+@pytest.mark.parametrize("review", [
+    "verified", "unverified", "unavailable", "wrong_company", "already_active", "speculative",
+    "price_only", "still_pending", "unrelated_field", "different_check", "malformed", "proxy",
+])
+async def test_only_use_a_second_read_if_it_recovers_a_concrete_watch(review):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    from tests.eval.outcomes import saved_rating
+
+    request = _request("Existing customers stay with the service because switching is costly.")
+    request.payload.update(ticker="EX", name="Example", must_remain_true="Repeat service bookings are my best clue.")
+    raw = _assessed_output()
+    raw["assessment"].update(kind="indirect", quote=request.payload["must_remain_true"],
+                             signal_label="Repeat service bookings")
+    claim = raw["claims"][0]
+    claim.update(claim_text="Repeat service bookings stay steady.", claim_type="demand")
+    entity = claim["entities"][0]
+    entity.update(relation_type="validated_by", confirmation_required=True)
+    signal = entity["signals"][0]
+    signal.update(confidence=0.76, confirmation_required=True, signal_label="Repeat service bookings",
+                  signal_config_json={"topic": "Example repeat service bookings"})
+    second = deepcopy(raw)
+    checked = second["claims"][0]["entities"][0]
+    checked.update(confirmation_required=False, entity_ticker="OTHER" if review == "wrong_company" else "EX")
+    checked["signals"][0].update(confidence=0.91 if review != "unverified" else 0.65, confirmation_required=False)
+    if review == "price_only":
+        checked["signals"][0].update(signal_type="price_move", signal_config_json={"threshold_pct": 5})
+    if review == "still_pending":
+        checked["signals"][0]["confirmation_required"] = True
+    if review == "unrelated_field":
+        second["claims"][0]["source_field"] = "why_own_it"
+    if review == "different_check":
+        request.payload["must_remain_true"] += " Service costs must stay flat."
+        second["assessment"].update(quote="Service costs must stay flat.", signal_label="Service costs")
+        checked["signals"][0].update(signal_label="Service costs", signal_config_json={"topic": "Example service costs"})
+    if review == "malformed":
+        second["claims"][0]["claim_text"] = ["invalid"]
+    if review == "proxy":
+        entity["signals"].append(dict(signal, signal_label="Example operating margin",
+            signal_type="earnings_growth", confidence=0.92, confirmation_required=False,
+            signal_config_json={"metric": "operating_margin"}))
+    if review == "already_active":
+        signal.update(confidence=0.9, confirmation_required=False)
+    if review == "speculative":
+        raw["assessment"]["kind"] = "speculative"
+        raw["monitorability"] = "low"
+
+    def provider(name, output):
+        return StubProvider(name, ReasoningResult(True, "success", name, name, "test", None, output, None, 1, None))
+
+    first, fallback = provider("openai_luna", raw), provider("openai", second)
+    fallback.run = AsyncMock(wraps=fallback.run, side_effect=TimeoutError if review == "unavailable" else None)
+    unused = provider("third", second)
+    unused.run = AsyncMock()
+    result = await ThesisReasoningGateway([first, fallback, unused]).run(request)
+    assert fallback.run.await_count == (0 if review in {"already_active", "speculative"} else 1)
+    unused.run.assert_not_awaited()
+    recovered = review in {"verified", "proxy"}
+    assert result.success and result.provider == ("openai" if recovered else "openai_luna")
+    rating = await saved_rating(request.payload, result)
+    assert rating["watch_review"] == (
+        "recovered" if recovered else "retained_draft" if fallback.run.await_count else None
+    )
+    assert rating["active_signals"] == int(recovered or review == "already_active")
+    assert rating["actual_monitorability"] == raw["monitorability"]
+    assert rating["central_signals"] == []
+    assert len(rating["live_watches"]) == rating["active_signals"]
+    if review == "verified":
+        assert rating["live_watches"][0]["label"] == "EX Repeat service bookings"
+
+
 async def test_direct_test_requires_both_material_coverage_and_a_high_assessment():
     raw = _assessed_output()
     result = await _assess(raw)

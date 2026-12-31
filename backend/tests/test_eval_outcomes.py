@@ -21,6 +21,7 @@ async def test_score_saved_rating_even_when_the_judge_is_down(monkeypatch):
     assert row["raw_monitorability"] == row["gateway_monitorability"] == "high"
     assert row["actual_monitorability"] == "medium"
     assert row["active_signals"] == 0
+    assert row["live_watches"] == [] and row["status"] == "draft"
     assert row["judge_failed"] and not row["monitorability_match"]
 
 
@@ -49,6 +50,17 @@ def test_unavailable_and_suppressed_alerts_count_as_misses():
     assert metrics["missed_urgent"] == 2 and metrics["false_urgent"] == 1
     assert metrics["direction_accuracy"] == 0
     assert metrics["severity_accuracy"] == 1 / 3
+
+
+def test_watch_coverage_counts_live_retrieval_not_ratings_or_raw_signals():
+    from tests.eval.paired import watch_coverage
+
+    rows = [
+        {"ticker": "A", "expected_monitorability": "medium", "rating_error": "unavailable"},
+        {"ticker": "B", "expected_monitorability": "medium", "status": "draft", "active_signals": 1},
+        {"ticker": "C", "expected_monitorability": "medium", "live_watches": [{"label": "Fleet usage"}]},
+    ]
+    assert watch_coverage(rows)["medium"] == {"cases": 3, "monitored": 1, "drafts": ["B"]}
 
 
 async def test_quality_gate_uses_previous_decomposition_before_saving(monkeypatch, tmp_path):

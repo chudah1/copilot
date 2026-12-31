@@ -29,3 +29,4 @@ class ReasoningResult:
     latency_ms: int | None
     failure_reason: str | None
     retryable: bool = True
+    watch_review: str | None = None

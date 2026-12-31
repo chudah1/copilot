@@ -1,4 +1,4 @@
-DECOMPOSITION_PROMPT_VERSION = "v12"
+DECOMPOSITION_PROMPT_VERSION = "v13"
 
 DECOMPOSITION_JSON_SCHEMA = {
     "type": "object",
@@ -224,8 +224,10 @@ Read all three fields first. A subjective explanation may have a concrete failur
   the central outcome. Examples: a moat inferred from market share, a valuation multiple,
   policy transmission, uncertain adoption or a mix of equally important untested assumptions.
   Use this when the investor names an observable clue to an uncertain explanation.
-  Quote the check itself, not the background motivation. Do not mark an explicit
-  company event as needing confirmation just because its consequences are uncertain.
+  Start with the investor's most specific observable check from must_remain_true or
+  what_would_change_my_mind if available. Quote that sentence, not the motivation.
+  When it names a specific metric or event, use the ticker plus the investor's
+  phrase for the label. Put search synonyms in the topic instead.
   If the central bet still depends on an unverified change in behaviour, an outside trend or
   successful execution of a new strategy, a measurable side condition alone is not direct proof.
 
@@ -253,7 +255,13 @@ Rules:
 - REQUIRED: For every news_topic or transcript_topic signal, populate signal_config_json.topic with a 3-6 word search phrase. Example: {"topic": "AMD AI GPU market share"}.
 - Empty signal_config_json ({}) is only acceptable for signals where no quantitative threshold and no topic are implied (e.g. earnings_surprise, price_move, insider_transaction).
 - Never invent a cutoff, duration or number. A historical number is not a threshold. Use an empty config for an unquantified trend. Do not hallucinate entities not grounded in the thesis.
-- Mark speculative mappings with lower confidence and confirmation_required=true.
+- Signal confidence measures how certain you are that this is the check the investor
+  named. It does not measure how reliably the check predicts their investment outcome.
+  For a clearly named, publicly observable company test in a direct or indirect case, use high mapping
+  confidence and confirmation_required=false on the held company and that signal.
+  The overall case may still be indirect. Do not copy overall confidence to each signal.
+  For inferred substitutes, ambiguous entities or uncertain mappings use lower confidence
+  and confirmation_required=true. Never invent a company event to cover an outside trend.
 - Sparse inputs (vague one-liners, no must_remain_true, no what_would_change_my_mind): set monitorability="low", decomposition_confidence<0.7, confirmation_required=true on all entities.
 - Qualitative-only inputs (rationale primarily about CEO/founder trust, brand affinity, following another investor, or portfolio role — no observable metric thresholds or concrete events to watch): cap monitorability at "medium", and use "low" when the only signals you could extract are vague reputation/sentiment topics. Set confirmation_required=true on every claim, entity, and signal. Reason_type must reflect the underlying *motivation*, not just topics mentioned — "behavioral" for trust in people, "social_proof" for following another investor, "portfolio_role" for diversification/allocation. Do not default to "business_performance" just because a company is named.
 - Extract as many distinct falsifiable claims as genuinely exist, up to 5. Use at most 3 entities per claim, 3 signals per entity. Do not pad to reach 5 — if the thesis has 2 strong claims, return 2.

@@ -943,6 +943,7 @@ async def test_decompose_auto_activates_direct_high_confidence_signal_and_syncs_
     assert interpretation is not None
     assert interpretation["monitorability"] == expected
     assert interpretation["watch_hints"][0]["metric"] == "revenue_growth_yoy"
+    assert interpretation["watch_hints"][0]["claim_id"] == decomposition["claims"][0]["id"]
     if assessment == "direct":
         restored = await client.post(
             f"/api/theses/{thesis_id}/decomposition/confirm",

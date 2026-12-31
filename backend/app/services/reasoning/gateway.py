@@ -1,7 +1,11 @@
 import logging
 
 from app.services.reasoning.complexity import classify_complexity
-from app.services.reasoning.normalizers import calibrated_monitorability, normalize_decomposition_output
+from app.services.reasoning.normalizers import (
+    calibrated_monitorability,
+    normalize_decomposition_output,
+    partial_watch_key,
+)
 from app.services.reasoning.providers import (
     AnthropicReasoningProvider,
     OpenAILunaProvider,
@@ -60,7 +64,7 @@ class ThesisReasoningGateway:
         original_text = str(request.payload.get("why_own_it", ""))
         providers = self._select_providers(request.payload)
 
-        for provider in providers:
+        for index, provider in enumerate(providers):
             try:
                 result = await provider.run(request)
             except Exception as exc:
@@ -156,6 +160,21 @@ class ThesisReasoningGateway:
             result.normalized_output = normalized_output
             result.confidence = normalized_output.get("decomposition_confidence")
             result.status = "success"
+            if index == 0 and provider.name == OpenAILunaProvider.name and len(providers) > 1:
+                pending = partial_watch_key(normalized_output, request.payload, result.raw_output or {})
+                if pending:
+                    # Validate the optional review exactly as a normal response,
+                    # but never cascade to another provider or lose a usable draft.
+                    try:
+                        review = await ThesisReasoningGateway([providers[1]]).run(request)
+                        if review.success and pending == partial_watch_key(
+                            review.normalized_output, request.payload, review.raw_output or {}, verify=True,
+                        ):
+                            review.watch_review = "recovered"
+                            return review
+                    except Exception:
+                        logger.warning("Invalid watch review; keeping initial draft", exc_info=True)
+                    result.watch_review = "retained_draft"
             return result
 
         return ReasoningResult(

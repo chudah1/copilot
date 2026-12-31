@@ -49,6 +49,19 @@ async def run_pairs(cases):
     return await asyncio.gather(*(one(case) for case in cases))
 
 
+def watch_coverage(rows):
+    """Use frozen labels for denominators; include outages and drafts."""
+    result = {}
+    for level in ("high", "medium", "low"):
+        group = [row for row in rows if row["expected_monitorability"] == level]
+        result[level] = {
+            "cases": len(group),
+            "monitored": sum(bool(row.get("live_watches")) for row in group),
+            "drafts": [row["ticker"] for row in group if row.get("status") == "draft"],
+        }
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", required=True, action="store_true", help="Allow paid model calls")
@@ -56,6 +69,7 @@ if __name__ == "__main__":
     data = Path(__file__).with_name("monitor_pairs.json").read_bytes()
     rows = asyncio.run(run_pairs(json.loads(data)))
     print(json.dumps({"cases_sha256": hashlib.sha256(data).hexdigest(), **alert_metrics(rows),
+                      "watch_coverage": watch_coverage(rows),
                       "saved_correct": sum(r["monitorability_match"] for r in rows),
                       "total": len(rows)}))
     if any("alert_error" in r or "rating_error" in r for r in rows):

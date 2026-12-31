@@ -2,7 +2,7 @@ import re
 from typing import Any
 
 from app.services.monitoring import company_metric_matches_signal_scope
-from app.services.signal_quality import cap_claim_signals, filter_signal_payloads
+from app.services.signal_quality import auto_activatable, cap_claim_signals, filter_signal_payloads
 
 
 VALID_REASON_TYPES = {
@@ -132,6 +132,50 @@ def _label_key(label: object, ticker: str) -> str:
     if not isinstance(label, str):
         return ""
     return " ".join(label.casefold().split()).removeprefix(ticker.casefold() + " ")
+
+
+def partial_watch_key(
+    output: dict, payload: dict, raw: dict, *, verify: bool = False,
+) -> tuple[str, str] | None:
+    """Only retry an unambiguous, investor-named check with no usable watch."""
+    assessment = raw.get("assessment")
+    ticker = (payload.get("ticker") or "").strip().upper()
+    if (not ticker or output["monitorability"] != "medium" or not isinstance(assessment, dict)
+            or assessment.get("kind") != "indirect" or not _grounded_test(assessment, payload)):
+        return None
+    label = _label_key(assessment.get("signal_label"), ticker)
+    if len(label.split()) < 2:
+        return None
+    phrase = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)")
+    match = None
+    for claim in output["claims"]:
+        field = claim["source_field"]
+        for entity in claim["entities"]:
+            held = entity["entity_type"] == "held_company" and entity["entity_ticker"] == ticker
+            for signal in entity["signals"]:
+                config = signal["signal_config_json"]
+                active = auto_activatable(entity, signal, config, held_company_match=held)
+                if active and not verify and _direct_metric_supported(signal, payload):
+                    return None
+                if (not held or field not in {"must_remain_true", "what_would_change_my_mind"}
+                        or _label_key(signal["signal_label"], ticker) != label
+                        or not phrase.search(" ".join((payload.get(field) or "").casefold().split()))
+                        or signal["signal_type"] not in {"news_topic", "transcript_topic"}
+                        or signal["evidence_scope"] != "company" or not signal["quality"]["material"]
+                        or signal["quality"]["status"] != "ready" or not config.get("topic")
+                        or signal["raw_extraction_json"].get("observable") is not True
+                        or any(config.get(k) for k in ("proxy_for", "proxy_source_metric", "proxy_review_required"))):
+                    continue
+                if verify and (
+                    not active or entity["confirmation_required"] or signal["confirmation_required"]
+                    or assessment.get("source_field") != field
+                    or not phrase.search(" ".join(assessment["quote"].casefold().split()))
+                ):
+                    continue
+                if match is not None:
+                    return None
+                match = field, label
+    return match
 
 
 def calibrated_monitorability(output: dict[str, Any], *, payload: dict, raw_output: dict) -> str:
