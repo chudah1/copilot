@@ -23,31 +23,11 @@ os.environ.setdefault("ANTHROPIC_API_KEY", settings.anthropic_api_key)
 os.environ.setdefault("OPENAI_API_KEY", settings.openai_api_key)
 os.environ.setdefault("GEMINI_API_KEY", settings.gemini_api_key)
 
-from tests.eval.monitor_rubric import JUDGE_SYSTEM_PROMPT, JUDGE_USER_TEMPLATE, DIMENSIONS
+from tests.eval.judge import judge, require_judge
+from tests.eval.monitor_rubric import JUDGE_SYSTEM_PROMPT, JUDGE_USER_TEMPLATE
 
 DATASET_PATH = Path(__file__).parent / "monitor_dataset.json"
 RESULTS_DIR = Path(__file__).parent / "results"
-
-
-def _judge_family(model: str) -> str:
-    m = model.lower()
-    if "claude" in m:
-        return "anthropic"
-    if m.startswith(("gpt", "o1", "o3", "o4")):
-        return "openai"
-    if "gemini" in m:
-        return "gemini"
-    return "anthropic"
-
-
-def _strip_fences(text: str) -> str:
-    text = (text or "").strip()
-    if text.startswith("```"):
-        text = text.split("```", 2)[1]
-        if text.startswith("json"):
-            text = text[4:]
-        text = text.strip()
-    return text
 
 
 async def _judge_output(case: dict, output_severity: str, output_analysis: str, judge_model: str) -> dict:
@@ -65,85 +45,45 @@ async def _judge_output(case: dict, output_severity: str, output_analysis: str, 
         output_analysis=output_analysis,
     )
 
-    family = _judge_family(judge_model)
-
-    if family == "anthropic":
-        key = os.environ.get("ANTHROPIC_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"ANTHROPIC_API_KEY required for judge '{judge_model}'")
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=key)
-        response = await client.messages.create(
-            model=judge_model,
-            max_tokens=1024,
-            system=JUDGE_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_msg}],
-            temperature=0,
-        )
-        raw = next((b.text for b in response.content if hasattr(b, "text")), "")
-        return json.loads(_strip_fences(raw))
-
-    if family == "openai":
-        key = os.environ.get("OPENAI_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"OPENAI_API_KEY required for judge '{judge_model}'")
-        from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=key)
-        is_o_series = judge_model.startswith(("o1", "o3", "o4"))
-        kwargs = {
-            "model": judge_model,
-            "messages": [
-                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
-        }
-        if not is_o_series:
-            kwargs["temperature"] = 0
-            kwargs["response_format"] = {"type": "json_object"}
-        response = await client.chat.completions.create(**kwargs)
-        return json.loads(_strip_fences(response.choices[0].message.content or "{}"))
-
-    if family == "gemini":
-        key = os.environ.get("GEMINI_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"GEMINI_API_KEY required for judge '{judge_model}'")
-        from google import genai
-        from google.genai import types as gtypes
-        client = genai.Client(api_key=key)
-        response = await asyncio.to_thread(
-            client.models.generate_content,
-            model=judge_model,
-            contents=f"{JUDGE_SYSTEM_PROMPT}\n\n{user_msg}",
-            config=gtypes.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0,
-            ),
-        )
-        return json.loads(_strip_fences(response.text or "{}"))
-
-    raise RuntimeError(f"Unknown judge family for model '{judge_model}'")
+    return await judge(judge_model, JUDGE_SYSTEM_PROMPT, user_msg)
 
 
-async def _run_classification(case: dict) -> tuple[str, str, str] | None:
-    """A provider outage is a failed evaluation, never a correct skip."""
-    from app.services.ai_monitor import ClassificationCoverage, classify_event
+async def evaluate_alert(case: dict) -> dict | None:
+    """Run an unlinked news candidate through the app, stopping before delivery."""
+    from app.services.ai_monitor import ClassificationCoverage
+    from app.services.alerts import prepare_monitoring_alert
+    from app.services.monitoring_pipeline import classify_candidates_for_thesis, persist_classified_candidates
+    from tests.eval.outcomes import position
+
     diagnostics = ClassificationCoverage()
     inp = case["input"]
-    result = await classify_event(
-        why_own_it=inp["why_own_it"],
-        must_remain_true=inp.get("must_remain_true"),
-        what_would_change_my_mind=inp.get("what_would_change_my_mind"),
-        ai_summary=inp.get("ai_summary"),
-        event_description=inp["event_description"],
-        investor_profile=case.get("investor_profile"),
-        sector=inp.get("sector"),
-        ticker=inp.get("ticker"),
-        company_name=inp.get("company_name"),
-        diagnostics=diagnostics,
-    )
-    if result is None:
-        return None if diagnostics.unavailable else ("skip", "", "")
-    return result.severity, result.analysis, result.direction
+    candidate = {"event_type": "news_or_earnings_candidate",
+                 "description": inp["event_description"], "evidence": {}}
+    async with position(inp) as (db, thesis, holding):
+        classified = await classify_candidates_for_thesis(
+            thesis, [candidate], ticker=holding.ticker, sector=inp.get("sector"),
+            company_name=inp.get("company_name"), investor_profile=case.get("investor_profile"),
+            diagnostics=diagnostics,
+        )
+        if diagnostics.unavailable:
+            return None
+        before = thesis.status
+        events = []
+        await persist_classified_candidates(
+            db, thesis=thesis, holding=holding, classified=classified, claims_by_id={}, signals_by_id={},
+            now=datetime.now(timezone.utc), investor_profile=case.get("investor_profile"),
+            persisted_events_out=events,
+        )
+        alert = prepare_monitoring_alert(email="eval@example.invalid", preferences={},
+                                         ticker=holding.ticker, status_before=before, persisted_events=events)
+        return {
+            "actual_severity": classified[0][1] if classified else "skip",
+            "analysis": (classified[0][2] or "") if classified else "",
+            "actual_direction": candidate["evidence"].get("signal_direction", ""),
+            "verdict": events[0].verdict if events else None,
+            "alert": alert.severity if alert else None,
+            "needs_review": thesis.status == "needs_review",
+        }
 
 
 async def run_eval(
@@ -151,6 +91,7 @@ async def run_eval(
     prompt_version: str = "unknown",
     judge_model: str = "claude-sonnet-4-6",
 ) -> list[dict]:
+    require_judge(judge_model)
     with open(DATASET_PATH) as f:
         dataset = json.load(f)
 
@@ -164,13 +105,14 @@ async def run_eval(
             await asyncio.sleep(2)
         print(f"  Running {cid}...", flush=True)
 
-        output = await _run_classification(case)
+        output = await evaluate_alert(case)
         if output is None:
             results.append({
                 "id": cid,
                 "description": case["description"],
                 "expected_severity": case["expected_severity"],
                 "classification_success": False,
+                "expected_direction": case.get("expected_direction"),
                 "scores": None,
                 "reasons": None,
                 "total": 0,
@@ -179,14 +121,15 @@ async def run_eval(
             print("    FAILED to classify", flush=True)
             continue
 
-        output_severity, output_analysis, output_direction = output
+        output_severity, output_analysis = output["actual_severity"], output["analysis"]
+        output_direction = output["actual_direction"]
         severity_match = output_severity == case["expected_severity"]
         expected_direction = case.get("expected_direction")
         # Direction is scored as a deterministic label match — no LLM judge.
         direction_match = (output_direction == expected_direction) if expected_direction else None
         direction_fields = {
             "expected_direction": expected_direction,
-            "actual_direction": output_direction,
+            **output,
             "direction_match": direction_match,
         }
 
@@ -287,7 +230,7 @@ def print_table(results: list[dict], prompt_version: str) -> None:
 
     if scores_list:
         avg = sum(scores_list) / len(scores_list)
-        total = sum(1 for r in results if r["classification_success"])
+        total = len(results)
         accuracy = correct / total if total else 0
         failed = sum(1 for r in results if not r["classification_success"])
         print("-" * 80)
@@ -300,6 +243,24 @@ def print_table(results: list[dict], prompt_version: str) -> None:
         if failed:
             print(f"  ({failed} case(s) failed classification)")
     print(f"{'='*80}\n")
+
+
+def alert_metrics(results: list[dict]) -> dict:
+    directional = [r for r in results if r.get("expected_direction")]
+    urgent = [r for r in results if r["expected_severity"] == "thesis_breaking"]
+    caught = sum(r.get("alert") == "thesis_breaking" and bool(r.get("needs_review")) for r in urgent)
+    false = sum(r.get("alert") == "thesis_breaking" and r["expected_severity"] != "thesis_breaking"
+                for r in results)
+    return {
+        "severity_accuracy": sum(bool(r.get("severity_match")) for r in results) / max(len(results), 1),
+        "direction_cases": len(directional),
+        "direction_accuracy": sum(bool(r.get("direction_match")) for r in directional) / max(len(directional), 1),
+        "expected_urgent": len(urgent),
+        "missed_urgent": len(urgent) - caught,
+        "false_urgent": false,
+        "urgent_recall": caught / len(urgent) if urgent else None,
+        "urgent_precision": caught / (caught + false) if caught + false else None,
+    }
 
 
 def save_results(results: list[dict], prompt_version: str) -> Path:
@@ -316,13 +277,8 @@ def save_results(results: list[dict], prompt_version: str) -> Path:
             "summary": {
                 "total_cases": len(results),
                 "success_rate": len(successes) / len(results) if results else 0,
-                "severity_accuracy": sum(1 for r in successes if r["severity_match"]) / len(successes) if successes else 0,
+                **alert_metrics(results),
                 "avg_score": sum(r["normalised_10"] for r in successes) / len(successes) if successes else 0,
-                "direction_cases": sum(1 for r in successes if r.get("expected_direction")),
-                "direction_accuracy": (
-                    sum(1 for r in successes if r.get("direction_match"))
-                    / max(sum(1 for r in successes if r.get("expected_direction")), 1)
-                ),
             },
         }, f, indent=2)
     return path

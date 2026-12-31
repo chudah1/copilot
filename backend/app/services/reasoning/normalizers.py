@@ -128,13 +128,20 @@ def _direct_metric_supported(signal: dict, payload: dict) -> bool:
     )
 
 
+def _label_key(label: object, ticker: str) -> str:
+    if not isinstance(label, str):
+        return ""
+    return " ".join(label.casefold().split()).removeprefix(ticker.casefold() + " ")
+
+
 def calibrated_monitorability(output: dict[str, Any], *, payload: dict, raw_output: dict) -> str:
     """Require the investor's own central test, not a watch on a side issue."""
     proposed = output["monitorability"]
     assessment = raw_output.get("assessment")
     if not isinstance(assessment, dict):
         assessment = {}
-    if proposed == "low" or assessment.get("kind") == "speculative":
+    speculative = assessment.get("kind") == "speculative"
+    if proposed == "low" or (speculative and proposed != "medium"):
         return "low"
     # A company's own result alone cannot establish a macro trend, a
     # portfolio role or trust in a person. Don't overrule a partial rating.
@@ -144,6 +151,10 @@ def calibrated_monitorability(output: dict[str, Any], *, payload: dict, raw_outp
         and _grounded_test(assessment, payload)
     )
     ticker = (payload.get("ticker") or "").strip().upper()
+    label = _label_key(assessment.get("signal_label"), ticker)
+    partial_test = speculative and assessment.get("source_field") in (
+        "must_remain_true", "what_would_change_my_mind",
+    ) and _grounded_test(assessment, payload)
     matches = []
     usable = False
     for claim in output["claims"]:
@@ -160,14 +171,17 @@ def calibrated_monitorability(output: dict[str, Any], *, payload: dict, raw_outp
                         return proposed
                     # Display labels may gain a ticker. Bind to the original label on
                     # a surviving signal, never to an index the model has to predict.
-                    if (direct and ticker and raw.get("signal_label")
+                    if ((direct or partial_test) and ticker and label
                             and claim["source_field"] == assessment.get("source_field")
-                            and raw["signal_label"] == assessment.get("signal_label")
+                            and _label_key(raw.get("signal_label"), ticker) == label
                             and signal["evidence_scope"] == "company"
+                            and not signal["signal_config_json"].get("proxy_review_required")
                             and entity["entity_type"] == "held_company"
                             and entity["entity_ticker"] == ticker
                             and _direct_metric_supported(signal, payload)):
                         matches.append(signal)
+    if speculative:
+        return "medium" if len(matches) == 1 else "low"
     if len(matches) == 1:
         matches[0]["central_test"] = True
         return "high"

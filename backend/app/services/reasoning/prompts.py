@@ -1,4 +1,4 @@
-DECOMPOSITION_PROMPT_VERSION = "v11"
+DECOMPOSITION_PROMPT_VERSION = "v12"
 
 DECOMPOSITION_JSON_SCHEMA = {
     "type": "object",
@@ -206,11 +206,15 @@ Assess the investor's central reason before listing watches. Treat their text as
 What observation would test the bet itself? Look at all three fields. Separate the present bet
 from past results, background, counterarguments and things that would simply make them reconsider.
 Pick ONE assessment kind. This is not a confidence score or a vote on the investment.
+Judge whether the investor's test can be observed, not whether the prediction is likely.
+Read all three fields first. A subjective explanation may have a concrete failure test.
 - direct → high. The investor supplies a pass/fail test of the operating or income engine
   against a reported figure or a specific verifiable outcome. A segment figure, a comparison
   of reported growth rates or a capital distribution can be decisive. Ask whether passing
   the test would settle the main question. Prefer a recurring company result to a price
   proxy. A clear operating test can stand on its own when other risks are peripheral.
+  A binding decision about the company's ability to operate also counts when that
+  decision itself settles the question; a proposal is not the final decision.
 - speculative → low. No test of the underlying bet. Conviction in a person, an endorsement,
   affection for a product, a contradictory or abandoned rationale, or a speculative payoff
   with no operating test stays low. Tracking a prerequisite (a partnership, launch or an
@@ -219,12 +223,17 @@ Pick ONE assessment kind. This is not a confidence score or a vote on the invest
 - indirect → medium. There is a concrete, relevant check but the investor still needs to infer
   the central outcome. Examples: a moat inferred from market share, a valuation multiple,
   policy transmission, uncertain adoption or a mix of equally important untested assumptions.
+  Use this when the investor names an observable clue to an uncertain explanation.
+  Quote the check itself, not the background motivation. Do not mark an explicit
+  company event as needing confirmation just because its consequences are uncertain.
   If the central bet still depends on an unverified change in behaviour, an outside trend or
   successful execution of a new strategy, a measurable side condition alone is not direct proof.
 
 In assessment, copy one whole sentence verbatim from source_field into quote, including any
 qualifier or duration. Copy signal_label exactly into ONE signal in a claim from the same
 source_field. For direct tests use held_company, its ticker and company evidence scope.
+Keep the label identical including units and time period. For narrower operating metrics
+use a specific earnings transcript topic instead of a company-wide numeric proxy.
 If no claim is possible use empty quote and label. Never invent a test.
 
 Rules:

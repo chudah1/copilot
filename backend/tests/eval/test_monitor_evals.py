@@ -4,37 +4,32 @@ Prompt quality gate for event classification (ai_monitor).
 Skipped in default pytest runs. Invoke with:
   pytest tests/eval/test_monitor_evals.py -m eval -v
 
-Requires ANTHROPIC_API_KEY (or OPENAI_API_KEY for the judge fallback).
+Requires ANTHROPIC_API_KEY for the default judge. No silent judge fallback.
 
 Fails if:
   - Classification call fails on any case
   - Severity label accuracy drops below MIN_SEVERITY_ACCURACY
   - Average judge score drops below MIN_AVG_SCORE
 """
-import os
-
 import pytest
 
-from app.config import settings
-from tests.eval.monitor_runner import run_eval, save_results
+from tests.eval.monitor_runner import alert_metrics, run_eval, save_results
 
 MIN_SEVERITY_ACCURACY = 0.90
 MIN_AVG_SCORE = 8.0
 MIN_CLASSIFICATION_SUCCESS_RATE = 1.0
 
 
-def _require_api_keys() -> None:
-    if not settings.anthropic_api_key and not os.environ.get("OPENAI_API_KEY"):
-        pytest.skip("ANTHROPIC_API_KEY or OPENAI_API_KEY required for monitor eval tests")
-
-
 @pytest.mark.eval
 @pytest.mark.asyncio
 async def test_monitor_classification_quality():
     """Live monitor prompt must match expected severity on the eval dataset."""
-    _require_api_keys()
-
     results = await run_eval(prompt_version="ci")
+    metrics = alert_metrics(results)
+    assert not any(r.get("judge_failed") for r in results), "Judge unavailable; incomplete quality score"
+    assert (metrics["urgent_recall"] or 0) >= 0.8, metrics
+    assert (metrics["urgent_precision"] or 0) >= 0.8, metrics
+    assert metrics["direction_accuracy"] >= 0.8, metrics
 
     successes = [r for r in results if r["classification_success"]]
     success_rate = len(successes) / len(results) if results else 0

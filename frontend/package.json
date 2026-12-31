@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:onboarding-flow": "node --test tests/first-position.smoke.mjs",
+    "test:critical": "node --require playwright --test --test-concurrency=1 tests/first-position.smoke.mjs tests/claim-decisions.smoke.mjs tests/dashboard-overview.smoke.mjs tests/digest-review.smoke.mjs",
     "test:onboarding-selection": "node --test tests/onboarding-selection.test.mts",
     "test:stress-test-continuation": "node --test tests/auth-redirect.test.mts tests/stress-test-continuation.smoke.mjs",
     "test:position-note-dialog": "node --test tests/position-note-dialog.smoke.mjs",
@@ -35,6 +36,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.2.6",
     "lightningcss": "^1.32.0",
+    "playwright": "1.62.1",
     "tailwindcss": "^4",
     "typescript": "5.9.3"
   },

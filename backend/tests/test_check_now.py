@@ -50,6 +50,55 @@ def _make_company_data(ticker="AAPL", current_price=120.0):
     )
 
 
+async def test_first_check_opens_one_review_then_clears_it(client, monkeypatch, db):
+    import json
+    from types import SimpleNamespace
+
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "enable_first_pulse", True)
+    monkeypatch.setattr(settings, "run_work_inline", True)
+    monkeypatch.setattr(settings, "openai_api_key", "test-only")
+    monkeypatch.setattr(settings, "anthropic_api_key", "")
+    signup = await client.post("/api/auth/register", json={"email": "flow@example.com", "password": "test-only-123"})
+    assert signup.status_code == 201
+    holding = await client.post("/api/portfolio/holdings", json={
+        "ticker": "AAPL", "name": "Apple", "quantity": 1, "average_cost_basis": 120,
+    })
+    assert holding.status_code == 201
+    item = {"event_type": "gemini_news", "description": "Apple ended its dividend.",
+            "evidence": {"headline": "Apple ended its dividend."}}
+    reply = json.dumps({"basis": "breach", "direction": "threatens", "scope": "direct",
+                        "stage": "completed", "trigger": "decisive", "condition_ids": ["break1"],
+                        "observation_ids": ["fact1"], "analysis": "Apple ended its dividend."})
+    with (
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=_make_company_data()),
+        patch("app.services.monitoring_sources.collect_news_evidence", return_value=[item]),
+        patch("openai.AsyncOpenAI") as provider,
+        patch("app.services.email_outbox.deliver_email") as deliver,
+    ):
+        provider.return_value.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=reply))]))
+        saved = await client.post("/api/theses", json={
+            "holding_id": holding.json()["id"], "status": "active",
+            "why_own_it": "I rely on the dividend for income.",
+            "what_would_change_my_mind": "Ending the dividend breaks my case.",
+        })
+        assert saved.status_code == 201
+        deliver.assert_not_awaited()  # First check is in-app only.
+    loops = await client.get("/api/dashboard/open-loops")
+    reviews = [row for row in loops.json() if row["loop_type"] == "claim_review"]
+    assert len(reviews) == 1
+    event_id = reviews[0]["loop_key"].split(":")[-1]
+    assert reviews[0]["cta_href"] == f"/dashboard/positions/AAPL?tab=monitoring&event={event_id}"
+    dismissed = await client.post(f"/api/monitoring/events/{event_id}/review", json={"action": "not_relevant"})
+    assert dismissed.status_code == 200 and dismissed.json()["thesis"]["status"] == "active"
+    after = (await client.get("/api/dashboard/open-loops")).json()
+    assert not any(row["loop_type"] == "claim_review" for row in after)
+    assert (await client.get("/api/portfolio/pulse")).json()["pulses"][0]["unresolved_event_count"] == 0
+    assert await db.scalar(select(EmailOutbox.id)) is None
+
+
 async def test_check_now_preserves_baseline_watch_without_warning_during_outage(db, test_user):
     from app.models import ThesisDecomposition
     from app.services.decomposition import ensure_signal_floor

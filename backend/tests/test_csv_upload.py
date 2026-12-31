@@ -197,14 +197,21 @@ async def test_upload_csv_endpoint(client, auth_headers):
     assert data[1]["ticker"] == "TSLA"
 
 
-async def test_upload_csv_upserts_existing(client, auth_headers):
+async def test_initial_import_advances_onboarding_and_reimport_updates_in_place(client, auth_headers):
     # First upload
     csv1 = b"ticker,name,quantity,average_cost_basis\nAAPL,Apple Inc,10,150.50"
-    await client.post(
+    first = await client.post(
         "/api/portfolio/upload-csv",
         files={"file": ("portfolio.csv", csv1, "text/csv")},
         headers=auth_headers,
     )
+    assert first.status_code == 201
+    onboarding = await client.get("/api/onboarding/status", headers=auth_headers)
+    assert onboarding.status_code == 200
+    data = onboarding.json()
+    assert data["steps"]["import_holdings"]["done"] is True
+    assert data["steps"]["import_holdings"]["count"] == 1
+    assert data["current_step"] == "write_first_thesis"
 
     # Second upload with updated quantity
     csv2 = b"ticker,name,quantity,average_cost_basis\nAAPL,Apple Inc,15,155.00"
@@ -222,24 +229,6 @@ async def test_upload_csv_upserts_existing(client, auth_headers):
     # Verify only one holding exists
     holdings = await client.get("/api/portfolio/holdings", headers=auth_headers)
     assert len(holdings.json()) == 1
-
-
-async def test_upload_csv_marks_portfolio_connected_for_onboarding(client, auth_headers):
-    csv_content = b"ticker,name,quantity,average_cost_basis\nAAPL,Apple Inc,10,150.50"
-
-    response = await client.post(
-        "/api/portfolio/upload-csv",
-        files={"file": ("portfolio.csv", csv_content, "text/csv")},
-        headers=auth_headers,
-    )
-    assert response.status_code == 201
-
-    onboarding = await client.get("/api/onboarding/status", headers=auth_headers)
-    assert onboarding.status_code == 200
-    data = onboarding.json()
-    assert data["steps"]["import_holdings"]["done"] is True
-    assert data["steps"]["import_holdings"]["count"] == 1
-    assert data["current_step"] == "write_first_thesis"
 
 
 async def test_upload_csv_requires_auth(client):

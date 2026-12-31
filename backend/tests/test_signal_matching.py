@@ -824,15 +824,7 @@ def test_determine_verdict_info():
     assert determine_verdict("info") == "neutral"
 
 
-def test_determine_verdict_info_supports_when_signal_direction_is_supportive():
-    candidate = {
-        "event_type": "earnings_call_transcript",
-        "evidence": {"signal_direction": "supports"},
-    }
-    assert determine_verdict("info", candidate) == "supports"
-
-
-def test_determine_verdict_supports_direction_wins_at_higher_severities_too():
+def test_determine_verdict_supports_direction_wins_at_every_severity():
     # A thesis_breaking-severity event with direction=supports is an
     # unusually strong positive read ("management explicitly confirmed the
     # moat is widening") — it should surface as supports, not fall through

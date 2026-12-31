@@ -80,8 +80,7 @@ Identify what stage that evidence establishes for the particular condition, NOT 
 Then choose one basis, testing independent conditions separately. Use the strongest supported basis:
 - breach: an actual result or completed event contradicts a specific condition. A confirmed cut,
   ban, cancellation or change in business practice can meet a qualitative condition immediately,
-  even when a separate numerical miss is small. Cite the binding action and its impact together,
-  not just the resulting percentage. A proposal or a pilot is not a completed outcome.
+  even when a separate numerical miss is small. A proposal or a pilot is not a completed outcome.
   For a duration or count, require ALL observations. Guidance and forecasts do not count as actual
   periods. Otherwise a one-off miss of up to five percentage points is pressure, not a decisive
   breach, unless the investor explicitly defines that single observation as decisive.
@@ -112,15 +111,22 @@ investor wrote a price condition. Disregard market sentiment, speculation and th
 when judging those facts. Solid operating performance alongside a sell-off on doubts is
 pressure + supports, not threatens. A rally can mask a miss. Price alone is neutral.
 
+Separately identify the investor's trigger. "decisive" means the investor explicitly makes
+one result decisive, sets a firm deadline, or relies on a binding outcome such as a final
+order. The five-point buffer does NOT apply to those. "target" means an ordinary operating
+requirement. "review" means a reason to worry, reassess or watch, or a clue to the real
+outcome. Meeting a review cue is pressure, not a breach, even if the cue itself is confirmed.
+
 Return only JSON, with exactly these fields:
 {"scope":"direct|competitive_move|peer_results|industry_proxy|unrelated",
  "stage":"completed|precursor|pending|incomplete|indirect|none",
  "basis":"unrelated|context|pressure|breach","direction":"supports|threatens|neutral",
- "condition":"","observation":"","analysis":"Two short sentences, or empty for unrelated."}
-Only completed evidence can justify breach. For breach only, copy one or more complete sentences verbatim from the investor's own fields
-into condition, and the complete sentence(s) establishing it from the new data point into
-observation. "What to look for" and proxy explanations are context, never observations.
-Do not paraphrase either excerpt. If evidence is incomplete use pressure, leaving both empty.
+ "trigger":"decisive|target|review","condition_ids":[],"observation_ids":[],
+ "analysis":"Two short sentences, or empty for unrelated."}
+Only completed evidence can justify breach. For a breach, list the IDs of the exact investor
+sentences that set the test and any deadline in condition_ids (why, must or break IDs). List
+the fact IDs that establish the result in observation_ids. Include all required periods.
+Use only the supplied IDs, never copy text or cite context. For other bases use empty arrays.
 
 Requirements for analysis:
 - Lead with the conclusion. Sentence 1 must name the company, metric, customer group, competitor, or regulator and state plainly what is holding up, weakening, or has happened.
@@ -143,16 +149,16 @@ Output ONLY valid JSON."""
 _CLASSIFY_USER_TEMPLATE = """Holding: {ticker} ({company_name})
 
 Thesis:
-- Why own it: {why_own_it}
-- What must remain true: {must_remain_true}
-- What would change the user's mind: {what_would_change_my_mind}
+Investor sentences (why = reason, must = requirement, break = what would change their mind):
+{conditions}
 - AI summary: {ai_summary}
 - Investor profile: {investor_profile_label}
 - Decision framing: {investor_profile_guidance}
 - Holding sector: {sector}
 
 New data point:
-{event_description}"""
+{facts}
+{context}"""
 
 
 def _classification_profile_context(investor_profile: str | None) -> tuple[str, str]:
@@ -261,6 +267,18 @@ def _normalize_analysis_text(
     return " ".join([*content, action]).strip()
 
 
+def _references(**fields: str | None) -> dict[str, str]:
+    return {
+        f"{prefix}{index}": sentence
+        for prefix, value in fields.items()
+        for index, sentence in enumerate(_sentences(value or ""), start=1)
+    }
+
+
+def _condition_references(conditions: tuple[str | None, ...]) -> dict[str, str]:
+    return _references(**dict(zip(("why", "must", "break"), conditions)))
+
+
 def _build_classification_prompt(
     *,
     why_own_it: str,
@@ -272,16 +290,19 @@ def _build_classification_prompt(
     sector: str | None = None,
     ticker: str | None = None,
     company_name: str | None = None,
+    source_text: str | None = None,
 ) -> str:
     investor_profile_label, investor_profile_guidance = _classification_profile_context(investor_profile)
     return _CLASSIFY_USER_TEMPLATE.format(
         ticker=ticker or "Unknown",
         company_name=company_name or ticker or "Unknown",
-        why_own_it=why_own_it,
-        must_remain_true=must_remain_true or "Not specified",
-        what_would_change_my_mind=what_would_change_my_mind or "Not specified",
+        conditions=json.dumps(_condition_references(
+            (why_own_it, must_remain_true, what_would_change_my_mind),
+        ), ensure_ascii=False),
         ai_summary=ai_summary or "Not available",
-        event_description=event_description,
+        facts=json.dumps(_references(fact=event_description if source_text is None else source_text), ensure_ascii=False),
+        context=(f"Context only, not evidence: {event_description}"
+                 if source_text is not None and source_text != event_description else ""),
         investor_profile_label=investor_profile_label,
         investor_profile_guidance=investor_profile_guidance,
         sector=sector or "Not specified",
@@ -313,9 +334,15 @@ _OBSERVATION_COUNT = re.compile(
 )
 
 
+_FIXED_TEST = re.compile(
+    r"\b(?:binding|final|deadline|at (?:the )?close|by (?:the )?end|at (?:the )?end|"
+    r"one (?:miss|breach|result)|first (?:miss|breach)|once is enough)\b", re.I,
+)
+
+
 def _small_single_miss(condition: str, observation: str) -> bool:
     """Apply the prompt's five-point buffer to a simple level, not changes or multiple tests."""
-    thresholds = _PERCENT.findall(condition)
+    thresholds = list(dict.fromkeys(_PERCENT.findall(condition)))
     if len(thresholds) != 1 or _OBSERVATION_COUNT.search(condition):
         return False
     # A historical comparator or "first time in years" isn't another observation.
@@ -327,6 +354,13 @@ def _small_single_miss(condition: str, observation: str) -> bool:
     if len(values) != 1 or _OBSERVATION_COUNT.search(current) or re.search(r"\b(?:by|from)\s+[-+]?\d", current, re.I):
         return False
     return abs(float(thresholds[0]) - float(values[0])) <= 5
+
+
+def _resolve_citation(ids: object, references: dict[str, str]) -> str:
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in references for i in ids):
+        return ""
+    selected = " ".join(text for key, text in references.items() if key in ids)
+    return selected if len(re.findall(r"\w+", selected)) >= 2 else ""
 
 
 def _parse_classification_response(
@@ -349,22 +383,31 @@ def _parse_classification_response(
         or (stage == "none" and (direction != "supports" or severity == "thesis_breaking"))
     ):
         return ClassificationResult("info", "", "neutral")
-    if severity == "thesis_breaking" and (
-        scope not in {"direct", "competitive_move", "industry_proxy"}
-        or stage not in {"completed", "precursor", "pending", "incomplete", "indirect"}
-        or not _cited(data.get("condition"), conditions)
-        or not _cited(data.get("observation"), (event,))
-    ):
+    if severity != "thesis_breaking":
+        return ClassificationResult(severity, analysis, direction)
+
+    if "condition_ids" in data or "observation_ids" in data or "trigger" in data:
+        trigger = data.get("trigger")
+        condition = _resolve_citation(data.get("condition_ids"), _condition_references(conditions))
+        observation = _resolve_citation(data.get("observation_ids"), _references(fact=event))
+        grounded = condition and observation and trigger in ("decisive", "target", "review")
+    else:
+        trigger = "target"
+        condition, observation = data.get("condition"), data.get("observation")
+        grounded = _cited(condition, conditions) and _cited(observation, (event,))
+    if (not grounded or scope not in ("direct", "competitive_move", "industry_proxy")
+            or stage not in ("completed", "precursor", "pending", "incomplete", "indirect")):
         # A warning can also trigger email. Don't reuse the unverified
         # conclusion as user-facing copy or as an adverse signal.
         return ClassificationResult("info", "", "neutral")
-    if severity == "thesis_breaking" and (
-        stage != "completed" or scope != "direct"
-        or _small_single_miss(data["condition"], data["observation"])
+    if (
+        stage != "completed" or scope != "direct" or trigger == "review"
+        or (_small_single_miss(condition, observation)
+            and not (trigger == "decisive" and _FIXED_TEST.search(condition)))
     ):
         # A real quote about a rival's launch or a proposal isn't proof
         # of damage. Do not reuse the model's unsupported conclusion.
-        return ClassificationResult("warning", data["observation"], direction)
+        return ClassificationResult("warning", observation, direction)
     return _normalize_classification_result(ClassificationResult(severity, analysis, direction))
 
 
@@ -402,6 +445,7 @@ async def classify_event(
         sector=sector,
         ticker=ticker,
         company_name=company_name,
+        source_text=source_text,
     )
     conditions = (why_own_it, must_remain_true, what_would_change_my_mind)
     event = event_description if source_text is None else source_text

@@ -26,32 +26,11 @@ os.environ.setdefault("ANTHROPIC_API_KEY", settings.anthropic_api_key)
 os.environ.setdefault("OPENAI_API_KEY", settings.openai_api_key)
 os.environ.setdefault("GEMINI_API_KEY", settings.gemini_api_key)
 
-from tests.eval.rubric import JUDGE_SYSTEM_PROMPT, JUDGE_USER_TEMPLATE, DIMENSIONS
+from tests.eval.judge import judge, require_judge
+from tests.eval.rubric import JUDGE_SYSTEM_PROMPT, JUDGE_USER_TEMPLATE
 
 DATASET_PATH = Path(__file__).parent / "dataset.json"
 RESULTS_DIR = Path(__file__).parent / "results"
-
-
-def _strip_fences(raw: str) -> str:
-    raw = raw.strip()
-    if raw.startswith("```"):
-        raw = raw.split("```", 2)[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-        raw = raw.strip()
-    return raw
-
-
-def _judge_family(model: str) -> str:
-    """Route a judge model name to the right provider family."""
-    m = model.lower()
-    if "claude" in m:
-        return "anthropic"
-    if m.startswith("gpt") or m.startswith("o3") or m.startswith("o1") or m.startswith("o4"):
-        return "openai"
-    if "gemini" in m:
-        return "gemini"
-    return "anthropic"
 
 
 async def _judge_output(input_case: dict, output: dict, judge_model: str) -> dict:
@@ -69,65 +48,7 @@ async def _judge_output(input_case: dict, output: dict, judge_model: str) -> dic
         output_json=_json.dumps(output, indent=2),
     )
 
-    family = _judge_family(judge_model)
-
-    if family == "anthropic":
-        key = os.environ.get("ANTHROPIC_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"ANTHROPIC_API_KEY required for judge '{judge_model}'")
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=key)
-        response = await client.messages.create(
-            model=judge_model,
-            max_tokens=1024,
-            system=JUDGE_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_msg}],
-            temperature=0,
-        )
-        raw = next((b.text for b in response.content if hasattr(b, "text")), "")
-        return json.loads(_strip_fences(raw))
-
-    if family == "openai":
-        key = os.environ.get("OPENAI_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"OPENAI_API_KEY required for judge '{judge_model}'")
-        from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=key)
-        # o-series models reject temperature=0 and response_format
-        is_o_series = judge_model.startswith(("o1", "o3", "o4"))
-        kwargs = {
-            "model": judge_model,
-            "messages": [
-                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
-        }
-        if not is_o_series:
-            kwargs["temperature"] = 0
-            kwargs["response_format"] = {"type": "json_object"}
-        response = await client.chat.completions.create(**kwargs)
-        raw = response.choices[0].message.content or "{}"
-        return json.loads(_strip_fences(raw))
-
-    if family == "gemini":
-        key = os.environ.get("GEMINI_API_KEY", "")
-        if not key:
-            raise RuntimeError(f"GEMINI_API_KEY required for judge '{judge_model}'")
-        from google import genai
-        from google.genai import types as gtypes
-        client = genai.Client(api_key=key)
-        response = await asyncio.to_thread(
-            client.models.generate_content,
-            model=judge_model,
-            contents=f"{JUDGE_SYSTEM_PROMPT}\n\n{user_msg}",
-            config=gtypes.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0,
-            ),
-        )
-        return json.loads(_strip_fences(response.text or "{}"))
-
-    raise RuntimeError(f"Unknown judge family for model '{judge_model}'")
+    return await judge(judge_model, JUDGE_SYSTEM_PROMPT, user_msg)
 
 
 def _build_providers(decompose_provider: str) -> list | None:
@@ -185,8 +106,8 @@ def _build_providers(decompose_provider: str) -> list | None:
     return providers
 
 
-async def _run_decomposition(input_case: dict, decompose_provider: str = "auto") -> dict | None:
-    """Run thesis decomposition for a single case. Returns raw output or None on failure."""
+async def _run_decomposition(input_case: dict, decompose_provider: str = "auto"):
+    """Keep both provider and gateway outputs for the persistence check."""
     from app.services.reasoning.gateway import ThesisReasoningGateway
     from app.services.reasoning.types import ReasoningRequest, ReasoningTaskType
 
@@ -199,8 +120,8 @@ async def _run_decomposition(input_case: dict, decompose_provider: str = "auto")
         payload=input_case["input"],
     )
     result = await gateway.run(request)
-    if result.success and result.raw_output:
-        return result.raw_output
+    if result.success and result.raw_output and result.normalized_output:
+        return result
     return None
 
 
@@ -209,8 +130,6 @@ async def run_eval(
     prompt_version: str = "unknown",
     judge_model: str = "claude-sonnet-4-6",
     decompose_provider: str = "auto",
-    skip_decomposition: bool = False,
-    precomputed_outputs: dict | None = None,
     dataset_path: Path | None = None,
 ) -> list[dict]:
     """
@@ -220,10 +139,11 @@ async def run_eval(
         case_ids: subset of case IDs to run; None = all
         prompt_version: tag for results file (e.g. "v5")
         judge_model: model to use for judging
-        skip_decomposition: if True, precomputed_outputs must be provided
-        precomputed_outputs: {case_id: output_dict} to use instead of live decomposition
         dataset_path: dataset JSON file; defaults to dataset.json
     """
+    from tests.eval.outcomes import saved_rating
+
+    require_judge(judge_model)
     with open(dataset_path or DATASET_PATH) as f:
         dataset = json.load(f)
 
@@ -238,12 +158,8 @@ async def run_eval(
             await asyncio.sleep(2)
         print(f"  Running {cid}...", flush=True)
 
-        if skip_decomposition and precomputed_outputs:
-            output = precomputed_outputs.get(cid)
-        else:
-            output = await _run_decomposition(case, decompose_provider=decompose_provider)
-
-        if output is None:
+        response = await _run_decomposition(case, decompose_provider=decompose_provider)
+        if response is None:
             results.append({
                 "id": cid,
                 "description": case["description"],
@@ -258,18 +174,23 @@ async def run_eval(
             print(f"    FAILED to decompose", flush=True)
             continue
 
+        rating = await saved_rating(case["input"], response)
+        output = {**response.raw_output, "monitorability": rating["actual_monitorability"]}
         try:
             judgment = await _judge_output(case, output, judge_model)
         except Exception as exc:
-            print(f"    Judge error: {exc}", flush=True)
-            continue
+            print(f"    Judge error: {type(exc).__name__}", flush=True)
+            judgment = {"judge_failed": True}
 
         result = {
             "id": cid,
             "description": case["description"],
             "complexity": case.get("complexity"),
             "expected_monitorability": case.get("expected_monitorability"),
+            **rating,
             "actual_monitorability": output.get("monitorability"),
+            "monitorability_match": output.get("monitorability") == case.get("expected_monitorability"),
+            "judge_failed": judgment.get("judge_failed", False),
             "decomposition_success": True,
             "claims_extracted": len(output.get("claims", [])),
             "scores": judgment.get("scores", {}),
@@ -330,6 +251,8 @@ def save_results(results: list[dict], prompt_version: str) -> Path:
             "results": results,
             "summary": {
                 "total_cases": len(results),
+                "monitorability_accuracy": sum(bool(r.get("monitorability_match")) for r in results) / max(1, len(results)),
+                "judge_failures": sum(bool(r.get("judge_failed")) for r in results),
                 "success_rate": sum(1 for r in results if r["decomposition_success"]) / len(results) if results else 0,
                 "avg_score": sum(r["normalised_10"] for r in results if r["decomposition_success"]) / max(1, sum(1 for r in results if r["decomposition_success"])),
             },

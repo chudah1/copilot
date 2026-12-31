@@ -42,6 +42,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+addopts = "-m 'not eval'"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [

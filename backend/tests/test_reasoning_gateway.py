@@ -175,8 +175,19 @@ async def test_reference_survives_display_label_and_order_but_not_ambiguity():
     assert selected["signal_label"] == "EX Service revenue growth"
     assert selected["central_test"] is True
     assert result.normalized_output["monitorability"] == "high"
+    raw["assessment"]["signal_label"] = "EX  service REVENUE growth"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "high"
     other["source_field"] = "must_remain_true"
     assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+async def test_speculative_explanation_can_have_a_verifiable_partial_test():
+    raw = _assessed_output()
+    raw["assessment"]["kind"] = "speculative"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+    assert (await _assess(raw, must="")).normalized_output["monitorability"] == "low"
+    raw["claims"][0]["entities"][0]["signals"][0]["confirmation_required"] = True
+    assert (await _assess(raw)).normalized_output["monitorability"] == "low"
 
 
 async def test_unverified_signal_cannot_sustain_a_high_rating():
@@ -568,19 +579,9 @@ def test_proxy_gate_skipped_when_every_signal_self_flagged_for_confirmation():
     assert escalate is False, f"Should not escalate when self-flagged; reason={reason}"
 
 
-def test_proxy_gate_still_fires_when_any_signal_not_self_flagged():
-    """If the LLM mixed flagged and unflagged signals, treat it as
-    insufficiently humble — gate still fires."""
-    output = _proxy_heavy_output(0.6, all_signals_require_confirmation=True, include_unflagged_signal=True)
-    escalate, reason = output_needs_escalation(output, original_text="some messy diary thesis")
-    assert escalate is True
-    assert reason == "Proxy-heavy decomposition requires higher confidence"
-
-
-def test_proxy_gate_still_fires_when_signal_lacks_confirmation_field_entirely():
-    """Older outputs without the confirmation_required field must not silently
-    bypass the gate."""
-    output = _proxy_heavy_output(0.6, all_signals_require_confirmation=False)
+@pytest.mark.parametrize("mixed", [False, True], ids=["explicit-false", "missing-flag-in-mix"])
+def test_proxy_gate_requires_every_signal_to_request_confirmation(mixed):
+    output = _proxy_heavy_output(0.6, all_signals_require_confirmation=mixed, include_unflagged_signal=mixed)
     escalate, reason = output_needs_escalation(output, original_text="some messy diary thesis")
     assert escalate is True
     assert reason == "Proxy-heavy decomposition requires higher confidence"

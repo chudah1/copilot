@@ -104,6 +104,53 @@ def test_one_small_percentage_miss_is_pressure_unless_decisive(condition, observ
         assert "case has broken" not in result.analysis
 
 
+async def test_cross_field_deadline_uses_only_the_investors_terms_and_reported_result(monkeypatch):
+    monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
+    monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "")
+    reply = dict(scope="direct", stage="completed", basis="breach", direction="threatens",
+                 trigger="decisive", condition_ids=["must1", "break1"], observation_ids=["fact2"],
+                 analysis="The settlement fixed the final rate below the agreed floor.")
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))]))
+    with patch("openai.AsyncOpenAI", return_value=client):
+        result = await classify_event(
+            "I need a return on my capital.", "The new rate must be at least 7%.",
+            "The final rate is binding even if they appeal.", None,
+            "The company requested 8%. The final settlement set a 6.5% rate. What to look for: a rate cut.",
+            source_text="The company requested 8%. The final settlement set a 6.5% rate.",
+        )
+    assert (result.severity, result.direction) == ("thesis_breaking", "threatens")
+    assert "A decision is needed" in result.analysis
+
+
+@pytest.mark.parametrize(("condition", "event", "ids", "expected"), [
+    ("Keep margin above 20%.", "Margin fell to 19%.", ["fact1"], "warning"),
+    ("Default ends the case.", "Example Inc. defaulted.", ["fact1", "fact2"], "thesis_breaking"),
+])
+def test_decisive_label_does_not_replace_source_checks(condition, event, ids, expected):
+    result = _parse_classification_response(json.dumps({
+        "basis": "breach", "trigger": "decisive", "condition_ids": ["why1"], "observation_ids": ids,
+        "scope": "direct", "stage": "completed", "direction": "threatens", "analysis": "A breach.",
+    }), conditions=(condition,), event=event)
+    assert result.severity == expected
+
+
+@pytest.mark.parametrize(("trigger", "facts", "level"), [
+    ("review", ["fact1"], "warning"), ("decisive", ["fact2"], "info"),
+    ("decisive", ["must1"], "info"), ("decisive", [True], "info"),
+    ("decisive", ["fact1", "fact0"], "info"), ("unknown", ["fact1"], "info"),
+])
+def test_review_cues_and_unresolved_source_references_cannot_break_a_case(trigger, facts, level):
+    result = _parse_classification_response(json.dumps({
+        "basis": "breach", "trigger": trigger, "condition_ids": ["break1"], "observation_ids": facts,
+        "scope": "direct", "stage": "completed", "direction": "threatens", "analysis": "Demand collapsed.",
+    }), conditions=("I rely on new orders.", None, "I'd reassess if factory plans were delayed."),
+        event="The contractor postponed an expansion.")
+    assert result.severity == level
+    assert "Demand collapsed" not in result.analysis
+
+
 def test_no_adverse_development_does_not_erase_supportive_facts():
     result = _parse_classification_response(json.dumps({
         "stage": "none", "scope": "direct", "basis": "pressure", "direction": "supports",

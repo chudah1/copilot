@@ -77,8 +77,8 @@ async def test_gap_history_is_scoped_and_redacted(client, auth_headers, db, test
 
 
 async def test_monitor_eval_does_not_reward_a_provider_failure(monkeypatch):
-    from tests.eval.monitor_runner import _run_classification
+    from tests.eval.monitor_runner import evaluate_alert
 
     monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "")
     monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "")
-    assert await _run_classification({"input": {"why_own_it": "Sales grow", "event_description": "News"}}) is None
+    assert await evaluate_alert({"input": {"ticker": "EX", "why_own_it": "Sales grow", "event_description": "News"}}) is None

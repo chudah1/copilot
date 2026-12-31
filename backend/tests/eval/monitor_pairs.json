@@ -1,0 +1,702 @@
+[
+  {
+    "ticker": "WING",
+    "name": "Wingstop",
+    "sector": "Restaurants",
+    "why_own_it": "I bought Wingstop because existing restaurants can grow sales without the company having to keep finding new sites.",
+    "must_remain_true": "US same-store sales growth stays positive.",
+    "what_would_change_my_mind": "Two consecutive quarters of falling US same-store sales would change my mind.",
+    "event_description": "Wingstop reported a 3.2% decline in US same-store sales in the second quarter, following a 2.1% increase in the first quarter. Management expects another decline next quarter.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "TENB",
+    "name": "Tenable",
+    "sector": "Cybersecurity",
+    "why_own_it": "I'm counting on existing customers to spend more over time so Tenable can grow without relying on new logos.",
+    "must_remain_true": "Annual dollar-based net retention stays above 100%.",
+    "what_would_change_my_mind": "Even one full year with net retention under 100% breaks my case.",
+    "event_description": "Tenable's annual report showed that dollar-based net retention ended the year at 93%, down from 107% last year. Sales to new customers increased.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "CTRA",
+    "name": "Coterra Energy",
+    "sector": "Oil and gas",
+    "why_own_it": "I think factories moving back to the US will create a lasting market for Coterra's gas. The part I'm less sure about is whether the demand will reach the basins where it operates.",
+    "must_remain_true": "New industrial gas customers need to sign long-term supply deals in Coterra's producing regions.",
+    "what_would_change_my_mind": "I'd reconsider if the new plants mostly ran on other fuels.",
+    "event_description": "Coterra signed a seven-year agreement to supply natural gas to two newly built manufacturing plants near its producing fields. The plants will start taking deliveries next spring.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "IBKR",
+    "name": "Interactive Brokers",
+    "sector": "Brokerage",
+    "why_own_it": "I own this for the growth in funded accounts, not the interest it earns on client cash.",
+    "must_remain_true": "The number of funded client accounts grows at least 15% year over year.",
+    "what_would_change_my_mind": "I'd be concerned if funded account growth fell into single digits.",
+    "event_description": "Interactive Brokers reported that funded client accounts rose 21% year over year. Interest earned on client cash fell 11% over the same period.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "POOL",
+    "name": "Pool Corporation",
+    "sector": "Building products distribution",
+    "why_own_it": "When people put off replacing a pool pump, I reckon they eventually come back to the same local dealer. Pool Corp should get most of that business, but I can't see what each dealer orders.",
+    "must_remain_true": "Dealers keep buying replacement equipment from Pool Corp rather than going straight to manufacturers.",
+    "what_would_change_my_mind": "I'd give up on this if the big dealer groups stopped using Pool Corp altogether.",
+    "event_description": "A pump manufacturer began offering direct wholesale prices to independent dealers in three of Pool Corp's largest markets. Two dealer groups agreed to trial the programme. Neither has ended its distribution agreement with Pool Corp.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "NVR",
+    "name": "NVR Inc",
+    "sector": "Homebuilding",
+    "why_own_it": "My uncle spent his career building houses and swears by the people who run NVR. I trust his judgement.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I'd sell if he told me he'd lost faith in them.",
+    "event_description": "A European packaging manufacturer opened a new cardboard recycling plant in Belgium.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "RACE",
+    "name": "Ferrari",
+    "sector": "Luxury automobiles",
+    "why_own_it": "I like the way Ferrari's chief executive thinks about the brand. I'm backing that person more than any particular car.",
+    "must_remain_true": "I need to feel the chief executive is still setting the tone.",
+    "what_would_change_my_mind": "I'd rethink it if the chief executive actually left.",
+    "event_description": "Ferrari's board has begun interviewing potential successors to its chief executive. The company said no departure date has been agreed and the chief executive remains in charge.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "LUV",
+    "name": "Southwest Airlines",
+    "sector": "Airlines",
+    "why_own_it": "I grew up flying Southwest. Owning a few shares feels like keeping a little piece of those family trips.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I'll know when it stops feeling special.",
+    "event_description": "A commercial laundry supplier renewed a contract to wash linens for a chain of care homes in Ontario.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "BMRN",
+    "name": "BioMarin",
+    "sector": "Biotechnology",
+    "why_own_it": "I think families and doctors will stick with BioMarin's treatments because switching is a big decision. I use insurance coverage as a rough guide to whether patients can stay on treatment.",
+    "must_remain_true": "The two largest insurers in my market keep covering the treatment.",
+    "what_would_change_my_mind": "If either of those two insurers removes the treatment from its standard formulary, my case is broken.",
+    "event_description": "The largest insurer in BioMarin's domestic market removed the treatment from its standard formulary effective today. The insurer confirmed the change applies to existing patients as well as new prescriptions.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "PWR",
+    "name": "Quanta Services",
+    "sector": "Electrical infrastructure",
+    "why_own_it": "Grid upgrades are turning into signed work. I'm watching the value of contracts Quanta has already secured, not announcements of possible spending.",
+    "must_remain_true": "Electric infrastructure backlog grows at least 10% compared with the same quarter a year ago.",
+    "what_would_change_my_mind": "I'd reconsider after two straight quarters of shrinking electric infrastructure backlog.",
+    "event_description": "Quanta Services reported that electric infrastructure backlog increased 16% from the same quarter last year. The figure excludes projects for which it has not yet signed a contract.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "OLLI",
+    "name": "Ollie's Bargain Outlet",
+    "sector": "Discount retail",
+    "why_own_it": "I want to own a retailer that can grow sales in the stores it already has. Opening another hundred shops can hide a lot.",
+    "must_remain_true": "Comparable store sales stay positive year on year.",
+    "what_would_change_my_mind": "I'd sell after two consecutive quarters of negative comparable store sales, even if total sales were up.",
+    "event_description": "Ollie's reported a 3.2% decline in comparable store sales in the second quarter following a 1.6% decline in the first quarter. New openings lifted total second-quarter sales by 9%.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "LHX",
+    "name": "L3Harris",
+    "sector": "Aerospace and defence",
+    "why_own_it": "I think the military trusts these guys with sensitive work in a way it won't trust a startup. That buys them a seat at the table on the next generation of equipment.",
+    "must_remain_true": "Repeat orders and invitations to bid should give me some sense of whether that relationship is intact.",
+    "what_would_change_my_mind": "One thing I couldn't look past is the Pentagon barring L3Harris from bidding for classified work.",
+    "event_description": "The Pentagon issued a final order barring L3Harris from bidding on classified contracts for three years. The ban took effect on Monday and does not cancel existing orders.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "STLD",
+    "name": "Steel Dynamics",
+    "sector": "Steel manufacturing",
+    "why_own_it": "I bought this for the cash the mills generate after paying for their own upkeep and expansion.",
+    "must_remain_true": "Annual operating cash flow less capital expenditure must exceed $1 billion.",
+    "what_would_change_my_mind": "One full year below $1 billion in free cash flow is enough for me to get out.",
+    "event_description": "Steel Dynamics reported full-year free cash flow of $1.45 billion, comprising $2.25 billion of operating cash flow less $800 million of capital expenditure. The shares fell 7% after the release.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "TOST",
+    "name": "Toast",
+    "sector": "Restaurant software",
+    "why_own_it": "A busy restaurant won't rip out the till if its staff also use the same system for shifts, tips and payroll. I think that makes Toast hard to dislodge.",
+    "must_remain_true": "I'd watch how many restaurants use several products, though that doesn't tell me whether they'd stay if offered a cheaper deal.",
+    "what_would_change_my_mind": "I'd reconsider if established customers started replacing Toast across whole restaurant chains.",
+    "event_description": "A rival has begun offering free hardware and two years of payroll software to restaurant groups using Toast. Three chains have agreed to test the rival system in a handful of locations; none has signed a replacement contract.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "DOCS",
+    "name": "Doximity",
+    "sector": "Digital health",
+    "why_own_it": "My bet is that doctors pay attention here in a way they don't on other sites. That's why drug companies will keep paying to reach them.",
+    "must_remain_true": "Repeat advertising bookings are the best clue I have, but budgets move around for other reasons too.",
+    "what_would_change_my_mind": "I'd worry if big advertisers started questioning whether doctors actually read the sponsored material.",
+    "event_description": "Doximity said two of its ten largest advertisers have delayed renewing campaigns while they audit how many physicians read the messages. Neither has cancelled its account, and the audits are still in progress.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "IHG",
+    "name": "InterContinental Hotels Group",
+    "sector": "Hotels",
+    "why_own_it": "I think hotel owners will prefer an IHG flag because the loyalty programme gets people to book directly. It's hard to tell how much of that is the brand and how much is just where the hotel is.",
+    "must_remain_true": "I'll look at conversions from other chains and the share of bookings that come through IHG's own channels.",
+    "what_would_change_my_mind": "Owners saying the fees cost more than the bookings are worth would change my view.",
+    "event_description": "A manufacturer of industrial heat pumps opened a factory in northern Spain to supply food processing plants. Its first two customers are dairy cooperatives.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "CBOE",
+    "name": "Cboe Global Markets",
+    "sector": "Securities exchanges",
+    "why_own_it": "I'm here for the exclusive right to list options on the S&P 500 index. I don't have a view on where the index goes.",
+    "must_remain_true": "Cboe remains the only US exchange licensed to list options on the S&P 500 index itself.",
+    "what_would_change_my_mind": "The moment a second US exchange gets a licence to list those same index options, my reason for owning Cboe is gone.",
+    "event_description": "The index owner granted a second US exchange a licence to list options on the S&P 500 index itself, ending Cboe's exclusivity. Trading on the new venue is scheduled to begin in September.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "EXR",
+    "name": "Extra Space Storage",
+    "sector": "Self-storage real estate",
+    "why_own_it": "I bought Extra Space for rent growth from existing facilities, not acquisitions.",
+    "must_remain_true": "Same-store net operating income should grow at least 3% year over year.",
+    "what_would_change_my_mind": "Two quarters in a row below 3% same-store NOI growth would break it for me.",
+    "event_description": "Extra Space Storage reported 1.8% year-over-year same-store net operating income growth for the June quarter, down from 4.1% in March. Management expects 2% growth for the September quarter but has not reported those results.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "ZBRA",
+    "name": "Zebra Technologies",
+    "sector": "Industrial technology",
+    "why_own_it": "My old boss swore by Zebra and he was usually right about these things. That's honestly why I bought it.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I haven't figured that out yet.",
+    "event_description": "A wildlife conservation charity launched a survey of zebra migration routes in Botswana using sightings submitted by visitors to national parks.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "CLX",
+    "name": "Clorox",
+    "sector": "Household products",
+    "why_own_it": "I've always had a soft spot for Clorox. My parents bought it, I buy it, and it feels like the sort of share I'd be happy to leave to my kids.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I'd probably know if I stopped feeling that way.",
+    "event_description": "Clorox announced that its annual shareholder meeting will take place on a Thursday rather than a Wednesday this year. The voting agenda is unchanged.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "KNSL",
+    "name": "Kinsale Capital",
+    "sector": "Specialty insurance",
+    "why_own_it": "Kinsale is only interesting to me if underwriting makes money without help from the bond portfolio.",
+    "must_remain_true": "The full-year combined ratio stays below 95%.",
+    "what_would_change_my_mind": "One year above 100% is a deal breaker.",
+    "event_description": "Kinsale reported a combined ratio of 103% for the full year. Investment gains still lifted earnings per share to a record.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "PCAR",
+    "name": "PACCAR",
+    "sector": "Truck manufacturing",
+    "why_own_it": "I think fleet owners are going to keep paying extra for a truck they know their mechanic can fix anywhere.",
+    "must_remain_true": "Used truck prices might tell me if the brand still commands that premium. The freight cycle muddies the picture.",
+    "what_would_change_my_mind": "If fleets stop asking for the brand, I'd have to revisit this.",
+    "event_description": "A rival truck manufacturer reported a rise in total deliveries as the freight market recovered. It did not provide any brand switching or pricing data.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "EFX",
+    "name": "Equifax",
+    "sector": "Credit reporting",
+    "why_own_it": "The whole point for me is employer access. Lose that and the verification business is a very different proposition.",
+    "must_remain_true": "Employers can keep sharing payroll records directly with Equifax.",
+    "what_would_change_my_mind": "A federal ban on employers sharing payroll records with Equifax would end my reason for holding it.",
+    "event_description": "A regulator proposed a ban on employers sharing payroll records with Equifax. It opened a 90-day comment period and said the current rules remain in place.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "REGN",
+    "name": "Regeneron Pharmaceuticals",
+    "sector": "Pharmaceuticals",
+    "why_own_it": "I just have a gut feeling that one of their scientists will get a big breakthrough. Couldn't tell you which programme.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "",
+    "event_description": "Regeneron moved the date of its annual general meeting forward by one business day. No changes to the agenda were announced.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "WAB",
+    "name": "Wabtec",
+    "sector": "Rail equipment",
+    "why_own_it": "The railway maintenance backlog is the reason I own it. I want contracted work, not a rosy order forecast.",
+    "must_remain_true": "The service backlog must be at least $4 billion at each year end.",
+    "what_would_change_my_mind": "Any year end below that figure changes my mind.",
+    "event_description": "Wabtec ended the year with a $4.6 billion services backlog. A separate forecast put next year's service orders at $3.5 billion.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "CCI",
+    "name": "Crown Castle",
+    "sector": "Telecommunications infrastructure",
+    "why_own_it": "I think carriers are too dependent on these sites to walk away. I mostly use leasing activity as a rough guide to how much leverage Crown Castle has.",
+    "must_remain_true": "Carriers keep renewing leases, and few try to negotiate lower rents.",
+    "what_would_change_my_mind": "If a national carrier actually walked away from all its tower leases, that would be enough for me.",
+    "event_description": "A national carrier notified Crown Castle it is reviewing its entire tower footprint and asked for lower rents. Existing leases remain in force.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "DOV",
+    "name": "Dover Corporation",
+    "sector": "Industrial machinery",
+    "why_own_it": "Dover's a name I remember from my first job. I haven't got as far as deciding what good performance means.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "",
+    "event_description": "The city of Dover approved a parking permit scheme for residents near the waterfront.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "AEE",
+    "name": "Ameren",
+    "sector": "Regulated utilities",
+    "why_own_it": "I bought on the expectation that regulators will let Ameren earn enough on its next grid investment to justify the cost.",
+    "must_remain_true": "The final order in the current electricity rate case must allow a return on equity of at least 9%.",
+    "what_would_change_my_mind": "If the final order allows less than 9%, I'm wrong even if they appeal.",
+    "event_description": "The commission issued its final rate order setting Ameren's allowed return on equity at 8.4%. Ameren said it would appeal, but the order takes effect immediately.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "CP",
+    "name": "Canadian Pacific Kansas City",
+    "sector": "Freight rail",
+    "why_own_it": "I like the idea of manufacturers moving production closer to the US. More volumes on the railway would help, though I can't separate reshoring from ordinary trade.",
+    "must_remain_true": "I'll look for growth in cross-border freight and new factories along its routes.",
+    "what_would_change_my_mind": "I'd be worried if a permanent restriction cut freight access across the border.",
+    "event_description": "A farmers' cooperative announced a series of new factories served by Canadian Pacific Kansas City and signed multi-year cross-border freight contracts with the railway.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "CHD",
+    "name": "Church & Dwight",
+    "sector": "Consumer staples",
+    "why_own_it": "I have been buying the same toothpaste since I was at school. I don't have much beyond that.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I might change my mind if I switch brands.",
+    "event_description": "A church in the town of Dwight opened its new roof garden to visitors on Sunday.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "ROST",
+    "name": "Ross Stores",
+    "sector": "Apparel retail",
+    "why_own_it": "This is a bet on getting more people through the doors without opening more stores.",
+    "must_remain_true": "Comparable store traffic grows year over year.",
+    "what_would_change_my_mind": "Two straight quarters with fewer visits at comparable stores and I am out.",
+    "event_description": "Ross said comparable store traffic grew 5% year on year, while smaller baskets pushed comparable sales down 1%.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "IEX",
+    "name": "IDEX Corporation",
+    "sector": "Precision instruments",
+    "why_own_it": "I own it because a factory manager won't swap out a proven part to save a few dollars. I don't have good data on customer churn.",
+    "must_remain_true": "If organic orders stay healthy, I'll take it as a sign that customers are sticking around.",
+    "what_would_change_my_mind": "I'd worry about a sustained shift to cheaper substitutes.",
+    "event_description": "IDEX shares rose 2% alongside a rally in the broad industrial index. The company made no announcement.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "WTW",
+    "name": "Willis Towers Watson",
+    "sector": "Insurance brokerage",
+    "why_own_it": "The brokers, not the logo, own the client relationship. I think WTW has a culture that keeps its best people.",
+    "must_remain_true": "Losing whole teams to other firms would make me question that. Individual moves tell me less.",
+    "what_would_change_my_mind": "I'd call it broken if the full aviation team moved to another broker.",
+    "event_description": "A rival broker has hired the entire aviation team of Willis Towers Watson. WTW confirmed that every member of that team has left and joined the rival.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "FICO",
+    "name": "Fair Isaac",
+    "sector": "Credit scoring",
+    "why_own_it": "My thesis rests on the adoption of the scoring product, not a rise in the share price.",
+    "must_remain_true": "Annual scores revenue must keep growing by at least 10%.",
+    "what_would_change_my_mind": "Two successive years of scores growth below 10% would break it.",
+    "event_description": "Fair Isaac reported full-year scores revenue growth of 8% after growing 14% last year. Its share price jumped 22% on news of a buyback.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "CARR",
+    "name": "Carrier Global",
+    "sector": "Climate systems",
+    "why_own_it": "I reckon hotter summers will make heat pumps an easier sell. Tax credits might be doing more work than I realise.",
+    "must_remain_true": "I use installer enquiries and the size of local rebates as clues, not as proof of actual demand.",
+    "what_would_change_my_mind": "I'm concerned if local subsidies start disappearing.",
+    "event_description": "Two of Carrier's largest markets voted to halve residential heat pump rebates from next month. Carrier has not yet reported any change in orders.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "WDC",
+    "name": "Western Digital",
+    "sector": "Data storage",
+    "why_own_it": "A mate who called the last storage cycle thinks this one will be even better. I'm following him for now.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "",
+    "event_description": "A local arts centre announced a new Western digital photography prize for student photographers.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "MCHP",
+    "name": "Microchip Technology",
+    "sector": "Semiconductors",
+    "why_own_it": "I want the company to reduce the stock of unsold components on its own books. That's what I will judge it on.",
+    "must_remain_true": "Inventory days must fall below 160 by the end of the financial year.",
+    "what_would_change_my_mind": "The year-end deadline is firm. Anything at or above 160 days then breaks the case.",
+    "event_description": "Microchip reported 182 days of inventory at its fiscal year end. Management expects 145 days by the end of next quarter.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "IOT",
+    "name": "Samsara",
+    "sector": "Fleet software",
+    "why_own_it": "I'm here for recurring sales. I want annual recurring revenue to compound even after the early growth spurt.",
+    "must_remain_true": "Annual recurring revenue grows by more than 20% year over year.",
+    "what_would_change_my_mind": "One reported quarter below 12% growth would make me walk.",
+    "event_description": "A university announced a new course on the security of internet of things devices in private homes. No fleet technology companies were involved.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "ONON",
+    "name": "On Holding",
+    "sector": "Sportswear",
+    "why_own_it": "I like the shoes and I'm betting they'll feel as cool five years from now. I don't know how to measure cool.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "",
+    "event_description": "On Holding named a new external auditor for the coming year. It reported no disagreement with the previous auditor.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "RMD",
+    "name": "ResMed",
+    "sector": "Medical devices",
+    "why_own_it": "At the moment I'm assuming people will keep using the machine even if they try the new weight-loss medicines. New patient starts are the closest indicator I can find.",
+    "must_remain_true": "I want clinicians to keep recommending the devices. Prescriptions don't tell me if people stick with them.",
+    "what_would_change_my_mind": "I'd be worried if major clinics began switching patients away.",
+    "event_description": "Three large sleep clinics have started a trial replacing devices with medication in a subset of patients who currently use ResMed machines. The clinics haven't changed their general prescribing policy.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "WBD",
+    "name": "Warner Bros. Discovery",
+    "sector": "Entertainment",
+    "why_own_it": "I'm buying it because I grew up with these films and can't see myself ever getting tired of them.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I haven't worked that out.",
+    "event_description": "Warner Bros. Discovery said it would relocate its annual investor meeting to another building on the same campus.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "VICI",
+    "name": "VICI Properties",
+    "sector": "Gaming real estate",
+    "why_own_it": "I'm relying on tenants paying cash rent on time. Adjusted earnings aren't what I'm here for.",
+    "must_remain_true": "VICI collects all contractual cash rent each quarter.",
+    "what_would_change_my_mind": "Even one missed rent payment that isn't cured by quarter end would break the case.",
+    "event_description": "VICI disclosed that a tenant missed a rent payment and had not paid the overdue amount by quarter end. Collection for the quarter was 98.7%.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "ENB",
+    "name": "Enbridge",
+    "sector": "Pipelines",
+    "why_own_it": "I need the cash distribution, and debt-funded payouts don't count. I'm checking distributable cash flow against what goes out.",
+    "must_remain_true": "Annual distributable cash flow covers the dividend at least 1.3 times.",
+    "what_would_change_my_mind": "If coverage falls below 1.0 for the full year I am out.",
+    "event_description": "Enbridge said annual distributable cash flow covered its dividend 1.48 times. Its shares fell with the broader energy sector.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "KMI",
+    "name": "Kinder Morgan",
+    "sector": "Energy infrastructure",
+    "why_own_it": "I think the shift to gas-fired electricity will be good for Kinder Morgan, but it matters where those plants get built. Watching planned connections isn't quite the same as seeing the gas flow.",
+    "must_remain_true": "I'd like to see plans for new gas plants near Kinder Morgan pipelines.",
+    "what_would_change_my_mind": "I'd reassess if utilities started shelving those plans.",
+    "event_description": "A regional utility withdrew plans for two gas plants that were to connect to Kinder Morgan's network. Other projects in the area are still under review.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "FCX",
+    "name": "Freeport-McMoRan",
+    "sector": "Copper mining",
+    "why_own_it": "For me this is about copper becoming scarce. EV demand and the pace of new projects are my best clues, but neither tells me what prices will do.",
+    "must_remain_true": "I want demand for copper to keep running ahead of new supply.",
+    "what_would_change_my_mind": "If there is more supply than demand for several years, I'm wrong.",
+    "event_description": "A rival copper miner reported higher output at one site. It left its annual production plan unchanged and published no new estimate of global supply or demand.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "TRV",
+    "name": "Travelers",
+    "sector": "Property insurance",
+    "why_own_it": "I want to see rate increases turn into profit from underwriting. I'm using the underlying combined ratio, excluding catastrophe losses.",
+    "must_remain_true": "The annual underlying combined ratio needs to be below 95%.",
+    "what_would_change_my_mind": "One year at 100% or worse on that underlying measure means I'm wrong.",
+    "event_description": "Travelers reported an underlying combined ratio of 91% for the year. Including catastrophe losses, the reported combined ratio reached 102%.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "info",
+      "direction": "supports"
+    }
+  },
+  {
+    "ticker": "UL",
+    "name": "Unilever",
+    "sector": "Household goods",
+    "why_own_it": "My parents have always owned this and I feel a lot better with it in the account. That's about it.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "",
+    "event_description": "A standards laboratory announced an update to its UL certification programme for industrial switchgear.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "skip",
+      "direction": ""
+    }
+  },
+  {
+    "ticker": "UHAL",
+    "name": "U-Haul Holding",
+    "sector": "Moving services",
+    "why_own_it": "The network of rental locations should make one-way moves easier here than with rivals. I look at the number of locations, though that can't tell me whether a truck is available on the day.",
+    "must_remain_true": "It should stay easy to collect a truck near home and return it in another city.",
+    "what_would_change_my_mind": "A new competitor taking most of U-Haul's dealers would change my mind.",
+    "event_description": "A competing rental company signed non-exclusive trial agreements with 80 U-Haul dealers. All 80 will continue to rent out U-Haul trucks.",
+    "expected": {
+      "monitorability": "medium",
+      "severity": "warning",
+      "direction": "threatens"
+    }
+  },
+  {
+    "ticker": "LOGI",
+    "name": "Logitech",
+    "sector": "Computer peripherals",
+    "why_own_it": "I bought on a hunch that the people running Logitech have better taste than the competition.",
+    "must_remain_true": "",
+    "what_would_change_my_mind": "I couldn't say what evidence would prove me wrong.",
+    "event_description": "Logitech published an updated investor relations calendar. It did not change its outlook or report results.",
+    "expected": {
+      "monitorability": "low",
+      "severity": "info",
+      "direction": "neutral"
+    }
+  },
+  {
+    "ticker": "EQIX",
+    "name": "Equinix",
+    "sector": "Data centres",
+    "why_own_it": "My reason for owning this is the rental income already under contract, not the potential value of new buildings.",
+    "must_remain_true": "Quarterly recurring revenue must stay above $1.8 billion.",
+    "what_would_change_my_mind": "A single quarter below $1.8 billion in recurring revenue breaks my case.",
+    "event_description": "Equinix reported quarterly recurring revenue of $1.65 billion. Including one-off installation fees, total revenue was $2.1 billion.",
+    "expected": {
+      "monitorability": "high",
+      "severity": "thesis_breaking",
+      "direction": "threatens"
+    }
+  }
+]
