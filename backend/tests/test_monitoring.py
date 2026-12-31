@@ -59,6 +59,66 @@ def test_metric_breach_detected():
     assert results[0].breached is True
 
 
+@pytest.mark.parametrize("actual,threshold", [(float("nan"), 0.12), ("-inf", 0.12), (0.09, "inf")])
+def test_nonfinite_values_cannot_trigger_a_metric_warning(actual, threshold):
+    hint = {"kind": "metric_threshold", "metric": "revenue_growth_yoy",
+            "operator": ">", "threshold": threshold}
+    assert check_metric_watch_hints({"watch_hints": [hint]}, {"revenue_growth_yoy": actual}) == []
+
+
+@pytest.mark.parametrize("direction", [None, "neutral", "supports"])
+async def test_only_a_direct_metric_breach_warrants_a_warning_without_adverse_analysis(direction):
+    from app.services.ai_monitor import ClassificationResult
+    from app.services.alerts import prepare_monitoring_alert
+    from app.services.monitoring_pipeline import classify_candidates_for_thesis
+    from app.services.signal_matching import determine_verdict
+
+    thesis = SimpleNamespace(why_own_it="Renewals drive revenue growth.", ai_summary=None,
+                             must_remain_true="Revenue growth must stay above 12%.",
+                             what_would_change_my_mind=None)
+    terms = {"watch_hints": [{"kind": "metric_threshold", "metric": "revenue_growth_yoy",
+                              "operator": ">", "threshold": 12, "unit": "pct"}]}
+    data = SimpleNamespace(ticker="ABC", name="Example", current_price=90, revenue_growth_yoy=0.09,
+                           earnings_growth_yoy=None, pe_ratio=None, dividend_yield=None,
+                           news_items=[], recent_earnings_surprise_pct=None, upcoming_earnings_date=None)
+    candidates = generate_monitoring_candidates(terms, data, previous_price=100)
+    breach = next(c for c in candidates if c["event_type"] == "metric_threshold")
+    candidates.append({**breach, "evidence": {**breach["evidence"], "proxy_ticker": "XYZ"}})
+    result = ClassificationResult("info", "No action needed.", direction) if direction else None
+    with patch("app.services.monitoring_pipeline.classify_event", return_value=result):
+        items = await classify_candidates_for_thesis(thesis, candidates)
+
+    assert len(items) == 3
+    for candidate, severity, analysis in items:
+        event = SimpleNamespace(severity=severity, verdict=determine_verdict(severity, candidate),
+                                ai_analysis=analysis)
+        alert = prepare_monitoring_alert(email="test@example.org", preferences={}, ticker="ABC",
+                                         status_before="active", persisted_events=[event])
+        if candidate is breach:
+            assert (severity, event.verdict) == ("warning", "threatens")
+            assert alert and "No action needed" not in alert.summary
+        else:
+            assert severity == "info" and event.verdict in {"neutral", "supports"}
+            assert alert is None
+
+
+async def test_only_an_explicit_price_watch_alerts_during_an_outage():
+    from app.services.monitoring_pipeline import classify_candidates_for_thesis
+
+    thesis = SimpleNamespace(why_own_it="Sales growth.", must_remain_true=None,
+                             what_would_change_my_mind=None, ai_summary=None)
+    data = SimpleNamespace(ticker="ABC", name="Example", current_price=110, revenue_growth_yoy=None,
+                           earnings_growth_yoy=None, pe_ratio=None, dividend_yield=None,
+                           news_items=[], recent_earnings_surprise_pct=None, upcoming_earnings_date=None)
+    watch = {"watch_hints": [{"kind": "price_move_pct", "threshold": 5}]}
+    candidates = generate_monitoring_candidates(watch, data, previous_price=100)
+    candidates += generate_monitoring_candidates(None, data, previous_price=100)
+    candidates.append({"event_type": "metric_threshold", "description": "No data.", "evidence": {}})
+    with patch("app.services.monitoring_pipeline.classify_event", return_value=None):
+        items = await classify_candidates_for_thesis(thesis, candidates)
+    assert [level for _, level, _ in items] == ["warning", "info", "info"]
+
+
 def test_metric_breach_accepts_string_thresholds():
     interpretation = {
         "watch_hints": [

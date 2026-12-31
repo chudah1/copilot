@@ -1,10 +1,11 @@
-"""Connect verified event subjects to search results without a second model call."""
+"""Connect verified company cards and event sources to the question."""
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from app.schemas.research_idea import ResearchIdeaCompany
 from app.services import edgar
+from app.services.company_search import search_companies
 from app.services.research_search import SearchResult
 
 
@@ -25,6 +26,49 @@ def _mentions(text: str, company: ResearchIdeaCompany, subject: str | None) -> b
     return any(len(name) >= 3 and _contains(text, name)
                and edgar.current_issuer_name(company.ticker, company.cik, company.name, name)
                for name in candidates)
+
+
+_BUSINESS_SUBJECT = re.compile(
+    r"\bdoes\s+(.{1,100}?)\s+(?:make|earn|generate|moneti[sz]e|profit|get paid)\b"
+    r"|\b(?:what is|what['’]s|explain)\s+(.{1,100}?)['’]s\s+business model\b", re.I,
+)
+_RELATED_COMPANIES = re.compile(
+    r"\b(?:compar\w+|versus|vs|peers?|rivals?|competitors?|suppliers?|supply chain|partners?|"
+    r"which companies|and (?:who|what|which|how))\b", re.I,
+)
+
+
+async def explanation_companies(question: str, companies: list[ResearchIdeaCompany]) -> list[ResearchIdeaCompany]:
+    """Only narrow direct explanations of one business, not examples for a theme."""
+    match = _BUSINESS_SUBJECT.search(question)
+    if not match or _RELATED_COMPANIES.search(question):
+        return companies
+    subject = (match[1] or match[2]).strip()
+    # An ordinary noun can also be a registered company or ticker.
+    if not subject.startswith("$") and (subject.islower() or len(subject) < 3):
+        return companies
+    directory = await edgar.sec_listing_directory()
+    ticker = directory.exact_symbol(subject.lstrip("$")) if subject.startswith("$") or subject.isupper() else None
+    if ticker:
+        cik = directory.ciks[ticker]
+    else:
+        # Search ranks listings; verify the entire subject and disambiguate
+        # by issuer, since a business may have more than one share class.
+        listing = await search_companies(subject, directory_only=True)
+        owners = {
+            directory.ciks[c.ticker] for c in listing.matches
+            if edgar.current_issuer_name(c.ticker, directory.ciks[c.ticker], c.name, subject)
+        }
+        if len(owners) != 1:
+            return companies
+        cik = owners.pop()
+    if not any(c.cik == cik for c in companies):
+        return []
+    # Keep a second explicitly named business, but not an ordinary word in
+    # the question or a shorter name embedded in the primary subject.
+    rest = question[:match.start()] + " " + question[match.end():]
+    names = " ".join(token for token in rest.split() if not token.islower())
+    return [c for c in companies if c.cik == cik or (names and _mentions(names, c, None))]
 
 
 _GENERIC = set("""

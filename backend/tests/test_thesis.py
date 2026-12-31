@@ -1155,6 +1155,7 @@ async def test_margin_proxy_signal_requires_review_and_does_not_auto_activate(cl
     assert signal["user_confirmed"] is None
     assert signal["confirmation_required"] is True
     assert signal["signal_config_json"]["proxy_review_required"] is True
+    assert response.json()["decomposition"]["monitorability"] != "high"
 
     thesis_response = await client.get(f"/api/theses/{thesis_id}", headers=auth_headers)
     assert thesis_response.json()["interpretation"] is None

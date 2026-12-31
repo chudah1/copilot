@@ -13,12 +13,12 @@ from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany, Researc
 from app.services import edgar
 from app.services.company_search import search_companies
 from app.services.edgar import IssuerNames, get_sec_issuer, issuer_name_key
-from app.services.event_relevance import EventScope, event_scope
+from app.services.event_relevance import EventScope, event_scope, explanation_companies
 from app.services.idea_figures import (
     FigureRequest, FigureUnavailable, IssuerMismatch, checked_figure_request, direct_figure, figure_subjects, filing_idea,
 )
 from app.services.idea_guides import find_guide
-from app.services.idea_quotes import direct_quote, quote_idea, quote_subject, simple_quote
+from app.services.idea_quotes import direct_quote, quote_idea, quote_request, quote_subject, simple_quote
 from app.services.model_usage import measured_call
 from app.services.research_language import issuer_terms, unsafe_research_language
 from app.services.research_routing import ResearchIntent, required_source, resolve_source, retain_source
@@ -143,6 +143,12 @@ For filings, period.kind is annual by default, quarterly for the latest quarter,
 the trailing twelve months. Use the explicit target year as an integer, otherwise null.
 For quotes and events use period=null. The server supplies all values and sources.
 After all costs and taxes or bottom line means net_income. Top line means revenue.
+Recognise a single figure described by its formula, even when the name is also given.
+Sales and net revenue are revenue. Gross profit divided by revenue (the share left after
+cost of sales) is gross_margin. Operating income divided by revenue is operating_margin.
+Operating cash flow less capital spending is free_cash_flow. Current assets per dollar
+of current liabilities is current_ratio. Don't substitute a different denominator.
+Use four digits for fiscal years, including abbreviated FY labels.
 Percentage change, growth or shrinkage of sales is revenue_growth, NOT revenue.
 Comparing adjacent years for a single growth rate is one metric: use the later year.
 Two separate annual totals or multiple metrics are unsupported.
@@ -409,8 +415,12 @@ async def _outline(
                     route = FigureRequest(intent.metric, draft.period.kind, draft.period.year, subjects)
                 else:
                     route = resolve_source(question, required, intent, companies)
-                if isinstance(route, ResearchIntent) and route.kind == "explanation" and not isinstance(draft, _Draft):
-                    raise _InvalidAnswer("We couldn’t explain how that business works. Try rephrasing your question.")
+                if isinstance(route, ResearchIntent) and route.kind == "explanation":
+                    if not isinstance(draft, _Draft):
+                        raise _InvalidAnswer("We couldn’t explain how that business works. Try rephrasing your question.")
+                    companies = await explanation_companies(question, companies)
+                    if not companies:
+                        raise _InvalidAnswer(_ISSUER_MESSAGE, "\nExplain the named business and include its verified company card.")
                 if isinstance(route, ResearchIntent) and route.kind == "event":
                     mentions = tuple(getattr(c, "subject", None) for c in draft.companies)
                     route = await event_scope(question, companies, mentions, history)
@@ -563,7 +573,7 @@ async def explore_idea(question: str) -> ResearchIdea:
     required = required_source(question)
     timely = required and required.kind == "event"
     can_search = settings.research_web_search_enabled and settings.openai_api_key
-    if timely and not can_search:
+    if timely and not can_search and not quote_request(question):
         raise UnsupportedIdea(_SEARCH_UNAVAILABLE)
     if (required and required.kind == "quote" and not (settings.research_quotes_enabled and settings.alpha_vantage_api_key)
             and simple_quote(question)):

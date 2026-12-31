@@ -12,10 +12,6 @@ _SCORE_THRESHOLD = 0.30
 _MAX_SENTENCES = 8
 _TRANSCRIPT_LOOKBACK = 2
 
-# Objective threshold breaches that should fire regardless of the AI classifier
-# (they test a number against the user's own threshold — no judgment needed).
-DETERMINISTIC_BREACH_EVENT_TYPES = {"price_move", "metric_threshold"}
-
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -615,12 +611,29 @@ async def classify_candidates_for_thesis(
             what_would_change_my_mind=thesis.what_would_change_my_mind,
             ai_summary=thesis.ai_summary,
             event_description=candidate_description_for_classifier(candidate),
+            source_text=clean_text(candidate.get("description")),
             investor_profile=investor_profile,
             sector=sector,
             ticker=ticker,
             company_name=company_name,
             diagnostics=diagnostics,
         )
+        # generate_monitoring_candidates only emits metric_threshold after
+        # checking the value, operator, units and signal scope. The model
+        # can establish a stronger breach, but cannot undo that comparison.
+        evidence = candidate.get("evidence", {})
+        if (
+            candidate.get("event_type") == "metric_threshold"
+            and evidence.get("breached") is True
+            and not evidence.get("proxy_ticker")
+            and not (
+                classification and classification.severity in {"warning", "thesis_breaking"}
+                and getattr(classification, "direction", None) == "threatens"
+            )
+        ):
+            evidence["signal_direction"] = "threatens"
+            classified.append((candidate, "warning", None))
+            continue
         if classification is not None and classification.severity != "skip":
             # Propagate the classifier's direction so determine_verdict can
             # surface "supports" events on the positive Held Up channel even
@@ -653,7 +666,6 @@ async def classify_candidates_for_thesis(
         # signal-specific excerpt in the call. If the generic classifier still
         # returns skip/None, keep them as low-severity evidence instead of
         # dropping the support path entirely.
-        evidence = candidate.get("evidence", {})
         if candidate.get("event_type") == "earnings_call_transcript" and evidence.get("signal_id"):
             classified.append(
                 (
@@ -664,11 +676,11 @@ async def classify_candidates_for_thesis(
             )
             continue
 
-        # Objective threshold breaches (a price move or metric breach past the
-        # user's own threshold) fire even when the AI classifier is unavailable or
-        # returns skip — numeric monitoring must not silently depend on the LLM.
-        if candidate.get("event_type") in DETERMINISTIC_BREACH_EVENT_TYPES:
-            classified.append((candidate, "warning", None))
+        # A default price swing or another company's result is not, by
+        # itself, evidence against this holding. Keep the observation.
+        if candidate.get("event_type") in {"price_move", "metric_threshold"}:
+            configured_price = candidate.get("event_type") == "price_move" and evidence.get("configured_watch")
+            classified.append((candidate, "warning" if configured_price else "info", None))
             logger.info(
                 "[MONITOR-DIAG] candidate preserved_without_llm reason=deterministic_threshold ticker=%s event_type=%s detail=%r",
                 ticker or "",

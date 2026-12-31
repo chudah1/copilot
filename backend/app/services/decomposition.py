@@ -475,19 +475,30 @@ def _watch_hint_key(watch_for: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(watch_for or "").lower()).strip()
 
 
-def _extract_threshold_pct_from_text(*parts: str | None) -> float | None:
+_PERCENT_COMPARISON = re.compile(
+    r"(\b(?:above|below|over|under|at least|at most|no less than|no more than)\s+|[<>]=?\s*)"
+    r"(-?\d+(?:\.\d+)?)\s*%", re.I,
+)
+_COMPARATORS = {
+    "above": ">", "over": ">", "below": "<", "under": "<",
+    "at least": ">=", "no less than": ">=", "at most": "<=", "no more than": "<=",
+}
+
+
+def _growth_bound(*parts: str | None) -> tuple[str, float]:
     for part in parts:
         if not part:
             continue
-        match = re.search(r"(\d+(?:\.\d+)?)\s*%", part)
+        # A past result or a number in a rationale is not a floor. Only
+        # infer an unstated config from explicit threshold language.
+        match = _PERCENT_COMPARISON.search(part)
         if match:
-            value = to_float(match.group(1))
-            if value is not None:
-                return value
+            comparison = match[1].strip().lower()
+            return _COMPARATORS.get(comparison, comparison), float(match[2])
         for pattern, threshold in _TEXT_THRESHOLD_HINTS:
             if pattern.search(part):
-                return threshold
-    return None
+                return ">=", threshold
+    return ">=", 0.0
 
 
 def _infer_proxy_source_metric(*parts: str | None) -> str | None:
@@ -553,12 +564,11 @@ def _normalize_signal_config_json(
     }:
         config["proxy_review_required"] = True
 
-    if config.get("operator") not in {">=", "<=", ">", "<", "=="}:
-        config["operator"] = ">="
-
+    operator = ">="
     if to_float(config.get("threshold")) is None and to_float(config.get("threshold_pct")) is None:
-        threshold_pct = _extract_threshold_pct_from_text(signal_label, claim_text, rationale)
-        config["threshold_pct"] = threshold_pct if threshold_pct is not None else 0.0
+        operator, config["threshold_pct"] = _growth_bound(claim_text, signal_label)
+    if config.get("operator") not in {">=", "<=", ">", "<", "=="}:
+        config["operator"] = operator
 
     return config
 
@@ -1154,6 +1164,11 @@ async def _persist_successful_decomposition(
                     active_signals.append(signal)
                     signal_claim_map[str(signal.id)] = str(claim.id)
 
+    # Some seemingly direct metrics become proxies requiring confirmation
+    # during config normalization. A fallback watch is not direct coverage.
+    if decomposition.monitorability == "high" and not active_signals:
+        decomposition.monitorability = "medium"
+
     if primary_claim is not None and primary_entity is not None:
         combined_text = " ".join(
             part.strip()
@@ -1197,7 +1212,7 @@ async def _persist_successful_decomposition(
     _sync_interpretation_cache(
         thesis,
         reason_type=normalized.get("reason_type"),
-        monitorability=normalized.get("monitorability"),
+        monitorability=decomposition.monitorability,
         labels=interpretation_labels,
         active_signals=active_signals,
         signal_claim_map=signal_claim_map,

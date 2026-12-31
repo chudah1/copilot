@@ -106,6 +106,9 @@ async def collect_monitoring_sources(
     # Record scope at collection time; selections can change before the next run.
     coverage.selected_signal_ids = [s["signal_id"] for s in signal_descriptors if s.get("signal_id")]
     macro_ids = {s["signal_id"] for s in signal_descriptors if is_macro_signal(s)}
+    # Cached price hints may predate the baseline distinction. Their IDs
+    # still link them to the original signal, even at a custom threshold.
+    baseline_ids = {s["signal_id"] for s in signal_descriptors if s.get("source") == "floor"}
     interpretation = thesis.interpretation
     if macro_ids and interpretation:
         interpretation = {**interpretation, "watch_hints": [
@@ -125,6 +128,7 @@ async def collect_monitoring_sources(
                         generate_monitoring_candidates, interpretation, company, previous_price,
                         now=now, transcript_max_age_days=MAX_CURRENT_TRANSCRIPT_AGE_DAYS,
                         signal_labels_by_id=signal_labels_by_id,
+                        baseline_signal_ids=baseline_ids,
                     )
                 diagnostics = transcript_fetch_diagnostics(company)
                 if diagnostics.get("error_quarters"):

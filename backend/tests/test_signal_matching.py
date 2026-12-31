@@ -159,6 +159,40 @@ def test_normalize_signal_config_marks_transactions_per_consumer_proxy_for_revie
     assert config["proxy_review_required"] is True
 
 
+def test_stated_floor_takes_precedence_over_a_historical_result():
+    from app.services.decomposition import _normalize_signal_config_json
+
+    config = _normalize_signal_config_json(
+        signal_type="revenue_growth", signal_label="Services revenue growth",
+        claim_text="Growth was 12% last year and must stay above 8%.",
+        rationale=None, raw_config={},
+    )
+    assert config["threshold_pct"] == 8.0
+    assert config["operator"] == ">"
+
+
+def test_fallback_retains_a_stated_ceiling_instead_of_assuming_a_floor():
+    from app.services.decomposition import _normalize_signal_config_json
+
+    config = _normalize_signal_config_json(
+        signal_type="earnings_growth", signal_label="Earnings growth",
+        claim_text="Earnings growth must stay below 8%.", rationale=None, raw_config={},
+    )
+    assert config["threshold_pct"] == 8.0
+    assert config["operator"] == "<"
+
+
+def test_last_reported_result_is_not_a_growth_threshold():
+    from app.services.decomposition import _normalize_signal_config_json
+
+    config = _normalize_signal_config_json(
+        signal_type="revenue_growth", signal_label="Services revenue growth",
+        claim_text="Revenue grew 12% last year and should continue growing.",
+        rationale="The previous quarter saw 18% growth.", raw_config={},
+    )
+    assert config["threshold_pct"] == 0.0
+
+
 def test_normalize_signal_config_infers_double_digit_threshold_from_text():
     from app.services.decomposition import _normalize_signal_config_json
 
@@ -741,6 +775,15 @@ def test_build_evidence_summary_for_thesis_driven_profile():
     assert "Revenue growth slowed materially this quarter." in summary
     assert "Revenue Growth has failed." in summary
     assert "A decision is needed now." in summary
+
+
+def test_warning_summary_does_not_claim_the_condition_has_failed():
+    summary = build_evidence_summary(
+        candidate={"description": "Growth slowed to 9%."}, claim_text=None, signal_label=None,
+        why_own_it="Demand stays strong.", severity="warning", verdict="threatens",
+    )
+    assert "Review this position." in summary
+    assert "has failed" not in summary
 
 
 def test_build_evidence_summary_for_hearsay_driven_profile():

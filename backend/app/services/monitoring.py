@@ -1,3 +1,4 @@
+import math
 import operator
 import re
 from dataclasses import dataclass
@@ -25,19 +26,13 @@ _GENERIC_COMPANY_METRIC_WORDS = frozenset({
 
 
 def _coerce_float(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         return None
-    if isinstance(value, (int, float, Decimal)):
-        return float(value)
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            return float(stripped)
-        except ValueError:
-            return None
-    return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 @dataclass
@@ -134,20 +129,13 @@ def check_metric_watch_hints(
 DEFAULT_PRICE_THRESHOLD_PCT = 5.0
 MIN_PRICE_MOVE_ALERT_PCT = 1.0
 
-DEFAULT_WATCH_HINTS: list[dict[str, Any]] = [
-    {
-        "kind": "price_move_pct",
-        "threshold": DEFAULT_PRICE_THRESHOLD_PCT,
-        "rationale": "Review when price moves sharply.",
-    }
-]
-
 
 @dataclass
 class PriceWatchInfo:
     threshold: float
     signal_id: str | None = None
     claim_id: str | None = None
+    configured: bool = False
 
 
 def get_price_watch_info(interpretation: dict[str, Any] | None, default: float = DEFAULT_PRICE_THRESHOLD_PCT) -> PriceWatchInfo:
@@ -158,6 +146,7 @@ def get_price_watch_info(interpretation: dict[str, Any] | None, default: float =
             if threshold is not None and threshold >= MIN_PRICE_MOVE_ALERT_PCT:
                 return PriceWatchInfo(
                     threshold=threshold,
+                    configured=True,
                     signal_id=hint.get("signal_id"),
                     claim_id=hint.get("claim_id"),
                 )
@@ -175,13 +164,6 @@ def check_price_move(current_price: float, previous_price: float, threshold_pct:
     return pct_change >= threshold_pct
 
 
-def _effective_interpretation(interpretation: dict[str, Any] | None) -> dict[str, Any]:
-    """Return interpretation with default watch_hints if missing or empty."""
-    if not interpretation or not interpretation.get("watch_hints"):
-        return {"watch_hints": DEFAULT_WATCH_HINTS}
-    return interpretation
-
-
 def generate_monitoring_candidates(
     interpretation: dict[str, Any] | None,
     company_data: CompanyData | None,
@@ -190,17 +172,17 @@ def generate_monitoring_candidates(
     now: datetime | None = None,
     transcript_max_age_days: int = 14,
     signal_labels_by_id: dict[str, str] | None = None,
+    baseline_signal_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if company_data is None:
         return []
 
-    effective = _effective_interpretation(interpretation)
     candidates: list[dict[str, Any]] = []
     normalized_now = now or datetime.now(timezone.utc)
     current_price = _coerce_float(company_data.current_price)
     normalized_previous_price = _coerce_float(previous_price)
 
-    price_info = get_price_watch_info(effective)
+    price_info = get_price_watch_info(interpretation)
     if (
         price_info.threshold is not None
         and current_price is not None
@@ -212,6 +194,7 @@ def generate_monitoring_candidates(
             "current_price": current_price,
             "previous_price": normalized_previous_price,
             "threshold_pct": price_info.threshold,
+            "configured_watch": price_info.configured and price_info.signal_id not in (baseline_signal_ids or set()),
         }
         if price_info.signal_id:
             evidence["signal_id"] = price_info.signal_id
@@ -232,7 +215,7 @@ def generate_monitoring_candidates(
         "dividend_yield": company_data.dividend_yield,
     }
     market_values = {k: v for k, v in market_values.items() if v is not None}
-    for breach in check_metric_watch_hints(effective, market_values):
+    for breach in check_metric_watch_hints(interpretation, market_values):
         if breach.breached:
             signal_label = (signal_labels_by_id or {}).get(str(breach.signal_id))
             if not company_metric_matches_signal_scope(
@@ -244,6 +227,7 @@ def generate_monitoring_candidates(
                 continue
             evidence = {
                 "metric": breach.metric,
+                "breached": breach.breached,
                 "actual_value": breach.actual_value,
                 "operator": breach.operator,
                 "threshold": breach.threshold,

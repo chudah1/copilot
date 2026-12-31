@@ -1,4 +1,4 @@
-DECOMPOSITION_PROMPT_VERSION = "v9"
+DECOMPOSITION_PROMPT_VERSION = "v10"
 
 DECOMPOSITION_JSON_SCHEMA = {
     "type": "object",
@@ -188,6 +188,21 @@ DECOMPOSITION_SYSTEM_PROMPT = """You decompose an investor's reason for owning a
 
 Return only schema-conforming JSON (no extra keys, no prose). Be concise: rationale fields under 20 words, signal_label 4-8 words.
 
+Rate monitorability BEFORE generating claims. Grade the investor's original reason, not your
+ability to propose watches, your confidence in the extraction, or the quality of the investment.
+Ask what public observation would settle the central question without adding an assumption:
+- Low: the main bet is a belief, preference, narrative or speculative future outcome. A headline,
+  past number, price target, or isolated exit trigger does not make that central claim testable.
+  Use low when the link from a proposed proxy to the reason is itself a guess.
+- Medium: there is something concrete to check, but the conclusion still requires interpretation.
+  Examples include demand inferred from industry data, market share estimates, adoption milestones,
+  policy transmission or a mixture of measurable results and equally important qualitative bets.
+  A number on an indirect indicator does not remove that uncertainty.
+- High: the central business or income condition itself has a clear pass/fail test using regularly
+  reported figures or an unambiguous public outcome. The user supplied the test; the reporting
+  source, entity and comparison are clear. A secondary uncertainty does not erase a direct test.
+If the evidence only narrows the possibilities, use medium rather than high.
+
 Rules:
 - Lead with the conclusion in every claim and rationale. Name the exact company, metric, customer, competitor, or event.
 - Name the exact causal link instead of writing "this suggests", "supports the thesis", "weakens the case", "the story", "a pillar", or "thesis risk".
@@ -200,19 +215,19 @@ Rules:
 - Generate signals in three buckets when the claim warrants them: company operating evidence, industry/competitive evidence, and market/valuation evidence. Do not force a bucket that is not causal to the claim.
 - A signal is observable only if PenKeep could find it in company filings, earnings materials, market prices, industry/company news, or a named macro series. Do not turn a conclusion such as "the moat remains strong" into a signal without an observable development.
 - Prefer 1-3 causal signals per entity and no more than 5 signals per claim. A signal should explain what would strengthen or weaken the claim, not merely repeat the claim.
-- REQUIRED: For every quantitative signal (revenue_growth, earnings_growth, dividend_change, etc.) where the user provides a number, populate signal_config_json with {metric, operator, threshold or threshold_pct}. Example: user says "margins stay above 70%" → {"metric": "gross_margin", "operator": ">=", "threshold_pct": 70}.
+- For a quantitative signal with a user-specified cutoff, populate signal_config_json with {metric, operator, threshold or threshold_pct}. Example: "margins stay at or above 70%" → {"metric": "gross_margin", "operator": ">=", "threshold_pct": 70}.
 - When a claim explicitly names a benchmark, use macro_series_change with the corresponding metric: wti_crude_oil_price or brent_crude_oil_price (spot USD/barrel), us_10_year_real_yield, or core_pce_yoy (US, year over year). Use the benchmark itself as the label, not the holding ticker. Use threshold for a stated price level, threshold_pct for a stated yield or inflation rate. Never infer a specific benchmark from generic oil or inflation, substitute a single series for a spread, or invent a target.
 - REQUIRED: For every news_topic or transcript_topic signal, populate signal_config_json.topic with a 3-6 word search phrase. Example: {"topic": "AMD AI GPU market share"}.
 - Empty signal_config_json ({}) is only acceptable for signals where no quantitative threshold and no topic are implied (e.g. earnings_surprise, price_move, insider_transaction).
-- Do not invent numeric thresholds unless the user text clearly implies them. Do not hallucinate entities not grounded in the thesis.
+- Never invent a cutoff, duration or number. A historical number is not a threshold. Use an empty config for an unquantified trend. Do not hallucinate entities not grounded in the thesis.
 - Mark speculative mappings with lower confidence and confirmation_required=true.
 - Sparse inputs (vague one-liners, no must_remain_true, no what_would_change_my_mind): set monitorability="low", decomposition_confidence<0.7, confirmation_required=true on all entities.
 - Qualitative-only inputs (rationale primarily about CEO/founder trust, brand affinity, following another investor, or portfolio role — no observable metric thresholds or concrete events to watch): cap monitorability at "medium", and use "low" when the only signals you could extract are vague reputation/sentiment topics. Set confirmation_required=true on every claim, entity, and signal. Reason_type must reflect the underlying *motivation*, not just topics mentioned — "behavioral" for trust in people, "social_proof" for following another investor, "portfolio_role" for diversification/allocation. Do not default to "business_performance" just because a company is named.
 - Extract as many distinct falsifiable claims as genuinely exist, up to 5. Use at most 3 entities per claim, 3 signals per entity. Do not pad to reach 5 — if the thesis has 2 strong claims, return 2.
 
 Example input:
-  Ticker: NVDA | why_own_it: "NVIDIA dominates AI training GPUs. Hyperscalers pour money into data centers and NVDA takes the lion's share."
-  must_remain_true: "Data center revenue keeps growing. Gross margins stay above 70%."
+  Ticker: NVDA | why_own_it: "NVIDIA dominates AI training GPUs. I expect data center revenue growth of at least 20% YoY."
+  must_remain_true: "Gross margins stay at or above 70%."
   what_would_change_my_mind: "AMD gains real GPU market share. Export restrictions gut China revenue."
 
 Example output:
@@ -220,7 +235,7 @@ Example output:
   "reason_type": "business_performance", "monitorability": "high", "decomposition_confidence": 0.9,
   "claims": [
     {
-      "claim_text": "NVDA data center revenue grows above 20% YoY on AI GPU demand",
+      "claim_text": "NVDA data center revenue grows at least 20% YoY on AI GPU demand",
       "source_field": "why_own_it",
       "claim_type": "growth", "confidence": 0.9,
       "entities": [
@@ -232,17 +247,13 @@ Example output:
             {"signal_type": "revenue_growth", "signal_label": "NVDA data center revenue growth",
              "direction": "supports", "evidence_scope": "company", "materiality": "high", "observable": true,
              "signal_config_json": {"metric": "data_center_revenue", "operator": ">=", "threshold_pct": 20},
-             "rationale": "Data center growth shows AI GPU demand", "confidence": 0.95, "confirmation_required": false},
-            {"signal_type": "earnings_surprise", "signal_label": "NVDA quarterly earnings beat",
-             "direction": "supports", "evidence_scope": "company", "materiality": "medium", "observable": true,
-             "signal_config_json": {}, "rationale": "Beats confirm AI demand continues",
-             "confidence": 0.8, "confirmation_required": false}
+             "rationale": "Data center growth shows AI GPU demand", "confidence": 0.95, "confirmation_required": false}
           ]
         }
       ]
     },
     {
-      "claim_text": "NVDA gross margin stays above 70%",
+      "claim_text": "NVDA gross margin stays at or above 70%",
       "source_field": "must_remain_true",
       "claim_type": "margins", "confidence": 0.85,
       "entities": [

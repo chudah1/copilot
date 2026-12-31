@@ -1,7 +1,7 @@
 import logging
 
 from app.services.reasoning.complexity import classify_complexity
-from app.services.reasoning.normalizers import normalize_decomposition_output
+from app.services.reasoning.normalizers import calibrated_monitorability, normalize_decomposition_output
 from app.services.reasoning.providers import (
     AnthropicReasoningProvider,
     OpenAILunaProvider,
@@ -151,6 +151,7 @@ class ThesisReasoningGateway:
                 )
                 continue
 
+            normalized_output["monitorability"] = calibrated_monitorability(normalized_output)
             result.normalized_output = normalized_output
             result.confidence = normalized_output.get("decomposition_confidence")
             result.status = "success"

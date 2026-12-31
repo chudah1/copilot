@@ -50,6 +50,35 @@ def _make_company_data(ticker="AAPL", current_price=120.0):
     )
 
 
+async def test_check_now_preserves_baseline_watch_without_warning_during_outage(db, test_user):
+    from app.models import ThesisDecomposition
+    from app.services.decomposition import ensure_signal_floor
+
+    holding = Holding(user_id=test_user.id, ticker="AAPL", name="Apple", quantity=1,
+                      average_cost_basis=100, current_price=100, current_value=100, currency="USD")
+    thesis = Thesis(user_id=test_user.id, holding=holding, status="active", why_own_it="I like the products.")
+    decomp = ThesisDecomposition(thesis=thesis, version=1, status="confirmed", monitorability="low")
+    db.add(decomp)
+    await db.flush()
+    assert await ensure_signal_floor(db, thesis, holding, decomp)
+    # Older saved hints have IDs and thresholds but no record of their origin.
+    [hint] = thesis.interpretation["watch_hints"]
+    thesis.interpretation = {"watch_hints": [{k: hint[k] for k in ("kind", "threshold", "signal_id", "claim_id")}]}
+    await db.commit()
+    with (
+        patch("app.services.monitoring_sources.fetch_company_data", return_value=_make_company_data()),
+        patch("app.services.valuation.get_fx_rate", return_value=1.0),
+        patch("app.services.monitoring_sources.collect_news_evidence", return_value=[]),
+        patch("app.services.monitoring_pipeline.classify_event", return_value=None),
+        patch("app.services.alerts.send_monitoring_alert") as send,
+    ):
+        await run_check_now(holding, thesis, db, send_alerts=True)
+    event = (await db.scalars(select(MonitoringEvent))).one()
+    assert str(event.signal_id) == hint["signal_id"]
+    assert (event.severity, event.verdict) == ("info", "neutral")
+    send.assert_not_awaited()
+
+
 async def test_check_now_creates_monitoring_events(client, auth_headers, db, test_user):
     holding = Holding(
         user_id=test_user.id,

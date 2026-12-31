@@ -65,6 +65,13 @@ def resolve_source(
 ) -> ResearchIntent | FigureRequest:
     # A metric or price can be the subject of a news question. Only override
     # an event when the original wording is fully explained by a data lookup.
+    if required and required.kind == "event" and len(companies) == 1:
+        # Require the full SEC name, not a model-proposed subject or a
+        # shortened name that could be the event word itself.
+        name = re.escape(companies[0].name.rstrip("."))
+        rest = re.sub(rf"(?<!\w){name}(?!\w)", " ", question, count=1, flags=re.I)
+        if not _EVENT.search(rest) and direct_quote(question, companies):
+            return ResearchIntent(kind="quote", metric=None)
     if intent.kind == "event" and required:
         if required.kind == "quote" and not direct_quote(question, companies):
             return intent

@@ -1,3 +1,5 @@
+import pytest
+
 from app.services.reasoning.gateway import ThesisReasoningGateway, _CHEAP_PROVIDERS, _EXPENSIVE_PROVIDERS
 from app.services.reasoning.types import ReasoningRequest, ReasoningResult, ReasoningTaskType
 from app.services.reasoning.validators import output_needs_escalation
@@ -28,6 +30,39 @@ def _request(why_own_it: str = "Revenue should keep growing.") -> ReasoningReque
 def test_default_provider_order_keeps_openai_primary():
     assert [provider.name for provider in _CHEAP_PROVIDERS] == ["openai_luna", "openai", "anthropic"]
     assert [provider.name for provider in _EXPENSIVE_PROVIDERS] == ["openai", "anthropic"]
+
+
+@pytest.mark.parametrize(("rating", "observable", "confirmation", "expected"), [
+    ("high", False, False, "low"),
+    ("high", None, False, "medium"),
+    ("high", True, True, "medium"),
+    ("high", True, False, "high"),
+    ("low", True, False, "low"),
+])
+async def test_monitorability_respects_usable_signals_without_rewriting_provider_output(
+    rating, observable, confirmation, expected,
+):
+    raw = {
+        "reason_type": "business_performance", "monitorability": rating, "decomposition_confidence": 0.9,
+        "claims": [{
+            "claim_text": "Service revenue grows above 10%.", "source_field": "why_own_it", "claim_type": "growth",
+            "entities": [{
+                "entity_name": "Apple Inc", "entity_type": "held_company", "confirmation_required": False,
+                "signals": [{
+                    "signal_type": "revenue_growth", "signal_label": "Apple service revenue growth",
+                    "observable": observable, "confirmation_required": confirmation, "materiality": "high",
+                }],
+            }],
+        }],
+    }
+    provider = StubProvider("test", ReasoningResult(
+        True, "success", "test", "model", "test", None, raw, None, 1, None,
+    ))
+    gateway = ThesisReasoningGateway(providers=[provider])
+    result = await gateway.run(_request("Service revenue must stay above 10% growth."))
+    assert result.success
+    assert result.normalized_output["monitorability"] == expected
+    assert result.raw_output["monitorability"] == rating
 
 
 async def test_gateway_stops_on_first_successful_provider():

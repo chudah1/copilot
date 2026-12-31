@@ -819,7 +819,9 @@ def _build_event_implication(
         if claim_text_clean:
             status = "has failed" if severity == "thesis_breaking" else "is weakening"
             return f"This condition {status}: {claim_text_clean}."
-        return "A condition set for this position has failed."
+        if severity == "thesis_breaking":
+            return "A condition set for this position has failed."
+        return "A condition set for this position is weakening."
     if severity == "warning" or verdict == "review":
         if signal_text:
             return f"{signal_text} needs a closer look."
@@ -841,9 +843,9 @@ def _build_event_decision(
 ) -> str:
     if verdict == "supports":
         return "No action needed."
-    if severity == "thesis_breaking" or verdict == "threatens":
+    if severity == "thesis_breaking":
         return "A decision is needed now."
-    if severity == "warning" or verdict == "review":
+    if severity == "warning" or verdict in {"review", "threatens"}:
         return "Review this position."
     return "No action needed."
 
@@ -888,7 +890,7 @@ def determine_verdict(severity: str, candidate: dict | None = None) -> str:
             return "neutral"
 
     # Metric breaches: explicitly flagged as broken are threats
-    if event_type == "metric_threshold":
+    if event_type == "metric_threshold" and severity != "info" and not evidence.get("proxy_ticker"):
         return "threatens"
 
     # Severity-based fallback

@@ -8,12 +8,10 @@ import re
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaCompany
 from app.services.company_research import REVENUE_TAGS, _facts, build_company_research
 from app.services.edgar import IssuerNames, current_issuer_name, get_company_facts, listing_pattern
+from app.services.filing_periods import (
+    FigureUnavailable, TRAILING as _TRAILING, YEAR as _YEAR, bind_period, check_period, expand_fy,
+)
 from app.services.issuer_identity import company_cik
-
-
-class FigureUnavailable(Exception):
-    def __init__(self, message="We couldn’t verify that figure for the requested period in SEC filings."):
-        super().__init__(message)
 
 
 class IssuerMismatch(FigureUnavailable):
@@ -49,16 +47,8 @@ _EXPLANATION = re.compile(
     r"say|said|announc\w*|comment\w*|discuss\w*|earnings call|happening|behind)\b"
     r"|^(?:how (?!much|fast|large|high|big)|where |which |who |when |what (?:does|do|makes|causes|happened) )"
 )
-_TRAILING = re.compile(r"\b(?:ttm|(?:trailing|last|past) (?:12|twelve) months|(?:last|past) (?:four|4) quarters)\b")
-_YEAR = re.compile(r"\b(?:fy ?)?((?:19|20)\d{2})\b")
 _YOY = re.compile(r"\b(?:yoy|year (?:over|on) year)\b")
 _RECEIPTS = re.compile(r"^how much (?:did|has|have) .+ (?:bring|brought) in\b")
-_UNSUPPORTED_PERIOD = re.compile(
-    r"\b(?:q[1-4]|(?:first|second|third|fourth|1st|2nd|3rd|4th) quarter|"
-    r"(?:this|next|current) (?:fiscal )?(?:year|quarter)|ytd|year to date|"
-    r"(?:this|last|past|next|previous) (?:month|week|day))\b"
-)
-_ANNUAL = re.compile(r"\b(?:annual|yearly|(?:fiscal|financial|last|previous|full) year)\b")
 
 
 def _words(text: str, *, preserve_case: bool = False) -> str:
@@ -90,7 +80,7 @@ _GENERIC = {"technologies", "technology", "bank", "financial", "group", "holding
 def _figure_words(question: str) -> str:
     # Keep an uppercase symbol in the issuer slot through both routing and
     # scope checks. Capitalisation alone in "how FAST" or all caps isn't one.
-    text = _words(question, preserve_case=True)
+    text = expand_fy(_words(question, preserve_case=True))
     if text.isupper():
         return text.casefold()
     words = text.casefold().split()
@@ -144,23 +134,12 @@ def checked_figure_request(question: str, metric: str) -> FigureRequest:
     if (not request or request.key != metric or len(_METRIC.findall(text)) > 1
             or (_YOY.search(text) and metric != "revenue_growth")):
         raise FigureUnavailable("We couldn’t match one reported figure. Ask for one metric at a time.")
-    _check_period(text, request)
+    check_period(text, request, current_year=datetime.now(timezone.utc).year)
     return request
-
-
-def _check_period(text: str, request: FigureRequest) -> None:
-    remaining = _YEAR.sub(" ", _TRAILING.sub(" ", text, count=1), count=1)
-    if (_UNSUPPORTED_PERIOD.search(remaining) or _YEAR.search(remaining) or re.search(r"\b\d+\b", remaining)
-            or (request.period != "annual" and (request.year or _ANNUAL.search(text)))
-            or (request.period == "ttm" and re.search(r"\bquarter(?:ly)?\b", remaining))
-            or (request.year and request.year > datetime.now(timezone.utc).year)
-            or (request.year and re.search(r"\b(?:last|previous) (?:fiscal |financial )?year\b", text))):
-        raise FigureUnavailable("We couldn’t match that period. Try the latest quarter or a full fiscal year.")
 
 
 _SCOPE_ERROR = "We couldn’t match that figure to a company. Try its full name or US ticker."
 _METRIC_ERROR = "We couldn’t match one reported figure. Ask for one metric at a time."
-_PERIOD_ERROR = "We couldn’t match that period. Try the latest quarter or a full fiscal year."
 
 
 def _without_issuers(question: str, subjects: tuple[str, ...]) -> str:
@@ -185,38 +164,14 @@ def _without_issuers(question: str, subjects: tuple[str, ...]) -> str:
             or join in {"to", "with"} and re.search(r"\bcompare\b", question[:spans[0][0]], re.I)
         ):
             raise FigureUnavailable(_SCOPE_ERROR)
-    question = question[:spans[0][0]] + " " + question[spans[-1][1]:]
+    # "Across <verified issuers>" is company-wide; "across Europe" isn't.
+    prefix = question[:spans[0][0]]
+    if len(spans) == 1:
+        prefix = re.sub(r"\bacross\s+$", "", prefix, flags=re.I)
+    question = prefix + " " + question[spans[-1][1]:]
     if re.search(r"[^\w\s$%?!.,:'’()&–—-]", question):
         raise FigureUnavailable(_SCOPE_ERROR)
     return _figure_words(question.replace("%", " percent ").replace("$", " usd "))
-
-
-def _bound_period(text: str, request: FigureRequest) -> str:
-    """Bind a proposed period to the original dates, not to model-supplied dates."""
-    years = list(_YEAR.finditer(text))
-    if len(years) == 2 and request.key == "revenue_growth":
-        # A single rate may name both endpoints. Never substitute YoY for a
-        # multi-year change or report two raw years as a single growth rate.
-        first, second = years
-        a, b = int(first[1]), int(second[1])
-        join = text[first.end():second.start()].strip()
-        if join == "to" and b == a + 1:
-            remove = first
-        elif a == b + 1 and (join in {"compared with", "compared to", "vs", "versus", "against", "from"}
-                              or join.endswith(" from")):
-            # The target year can precede the metric ("2024 sales change
-            # from 2023"). Leave the entire intervening phrase for validation.
-            remove = second
-        else:
-            raise FigureUnavailable(_PERIOD_ERROR)
-        text = text[:remove.start()] + text[remove.end():]
-    year = _YEAR.search(text)
-    quarterly = re.search(r"\bquarter(?:ly)?\b", text)
-    period = "ttm" if _TRAILING.search(text) else "quarterly" if quarterly else "annual"
-    if period != request.period or (int(year[1]) if year else None) != request.year:
-        raise FigureUnavailable(_PERIOD_ERROR)
-    _check_period(text, request)
-    return " ".join(_YEAR.sub(" ", _TRAILING.sub(" ", text)).split())
 
 
 _DATA_WORDS = _FILLER | set("figure figures all overall by over can you get find quarter quarterly".split())
@@ -228,11 +183,12 @@ def _financial_terms(text: str) -> str:
     This is independent of the model's proposed key. Preserve unmatched operands,
     units and modifiers so the one-metric and scope checks can reject them.
     """
-    text = re.sub(r"\b(?:net sales|top line)\b", "revenue", text)
+    text = re.sub(r"\b(?:net (?:sales|revenue)|top line)\b", "revenue", text)
+    text = re.sub(r"\b(?:grow or shrink|increase or decline)\b", "change", text)
     text = re.sub(r"\bbottom line(?: profit)?\b", "net income", text)
     text = re.sub(r"\b((?:operating|gross) (?:profit )?margin)s\b", r"\1", text)
-    denominator = r"(?:total )?(?:sales|revenue)"
-    percentage = r"(?:a )?percent(?:age)? of (?:its )?"
+    denominator = r"(?:(?:total|consolidated) )?(?:sales|revenue)"
+    percentage = r"(?:a )?(?:percent(?:age)?|share|proportion) of (?:its )?"
     # For a margin the denominator must be sales, not another measure.
     text = re.sub(
         rf"\b(gross|operating) (?:profit|income) (?:as {percentage}|divided by ){denominator}\b",
@@ -247,9 +203,22 @@ def _financial_terms(text: str) -> str:
         "current ratio", text,
     )
     text = re.sub(
+        r"\b(?:how many )?dollars of current assets (?:did it have )?(?:per|for each) dollar of current liabilities\b",
+        "current ratio", text,
+    )
+    text = re.sub(
         r"\b(?:net )?cash (?:flow |(?:did |does )?(?:generate[ds]? |provide[ds]? ))?"
         r"(?:by|from) (?:its )?(?:operations|operating activities)\b",
         "operating cash flow", text,
+    )
+    text = re.sub(
+        r"\boperating cash flow (?:minus|less) (?:capex|capital (?:spending|expenditures?))\b",
+        "free cash flow", text,
+    )
+    # A definition can repeat the same measure, but it cannot change it.
+    text = re.sub(
+        r"\b((?:free cash flow|fcf) .*?)(?:defined|measured|calculated) as free cash flow\b",
+        r"\1", text, count=1,
     )
     # Only a named margin can restate these units without asking for a
     # second metric. Never erase a different or qualified denominator.
@@ -264,11 +233,11 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
     Company spans and periods have already been removed. Unknown words can
     still narrow a request to a product, geography or adjusted measure.
     """
+    text = _financial_terms(text)
     if metric in {"revenue_growth", "operating_margin", "gross_margin", "current_ratio"} and (
         re.search(r"\b(?:usd|dollars?)\b", text)
     ):
         raise FigureUnavailable(_METRIC_ERROR)
-    text = _financial_terms(text)
     text, after_tax = re.subn(r"\bafter (?:all )?(?:(?:its )?(?:expenses|costs) and )?tax(?:es)?\b", " ", text)
     if after_tax and metric != "net_income":
         raise FigureUnavailable(_METRIC_ERROR)
@@ -279,7 +248,12 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
     if not _METRIC.search(text):
         text = re.sub(r"\b(?:bring|brought) in\b", "revenue", text)
     text = re.sub(r"\b(?:in (?:dollars|usd)|total) (?:rather than|instead of|not) per share\b", " ", text)
-    text = re.sub(r"\b(?:across|from) all (?:its )?businesses\b", " ", text)
+    text = re.sub(r"\b(?:across|from) (?:all (?:its )?businesses|the (?:whole|entire) company)\b", " ", text)
+    text = re.sub(r"\b(?:was|were|is|are) there\b", " ", text)
+    text = re.sub(r"\b(?:fiscal|financial) year (?:it|the company) calls\b", " ", text)
+    # The filing reader only consumes US-GAAP facts. Keep any negation or
+    # adjustment in the residual text so it fails closed.
+    text = re.sub(r"\bgaap (?=(?:net|operating|gross|total|consolidated|revenue|sales)\b)", "", text)
     text = " ".join(text.split())
     metrics = list(_METRIC.finditer(text))
     if len(metrics) != 1:
@@ -288,6 +262,9 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
     rest = _METRIC.sub(" ", text)
     if key in {"revenue", "revenue_growth"}:
         growth = re.search(r"\b(?:growth|change|grow|grew|shrink|decline|increase)\b", rest)
+        if key == "revenue_growth" and growth:
+            # A change in the growth rate is not the growth rate itself.
+            raise FigureUnavailable(_METRIC_ERROR)
         if key == "revenue_growth" or growth or _YOY.search(rest):
             key = "revenue_growth"
             rest = _YOY.sub(" ", rest)
@@ -302,6 +279,7 @@ def _check_requested_metric(text: str, metric: str, company_count: int) -> None:
     if key == "current_ratio":
         rest = re.sub(r"\b(year|quarter) end\b", r"\1", rest)
     if company_count > 1:
+        rest = re.sub(r"\btheir respective (?:fiscal |financial )?years\b", " ", rest)
         rest = re.sub(r"\b(?:each|respectively)\b", " ", rest)
         if company_count == 2:
             rest = re.sub(r"\bboth\b", " ", rest)
@@ -356,13 +334,15 @@ def direct_figure(question: str, companies: list[ResearchIdeaCompany]) -> bool:
 
 
 async def _check_scope(question: str, companies: list[ResearchIdeaCompany], request: FigureRequest, history: IssuerNames):
+    binding = None
     if request.subjects:
         text = _without_issuers(question, request.subjects)
         if len(request.subjects) != len(companies) or (
             len(companies) == 1 and re.search(r"\b(?:compare|between)\b", text)
         ):
             raise FigureUnavailable(_SCOPE_ERROR)
-        _check_requested_metric(_bound_period(text, request), request.key, len(companies))
+        binding = bind_period(text, request, current_year=datetime.now(timezone.utc).year)
+        _check_requested_metric(binding.remaining, request.key, len(companies))
         subjects = list(request.subjects)
     else:
         subjects = _subjects(question, companies, request)
@@ -396,6 +376,7 @@ async def _check_scope(question: str, companies: list[ResearchIdeaCompany], requ
             raise FigureUnavailable(
                 f"We couldn’t tell if you meant the whole company. For {company.name}, ask using {company.ticker}."
             )
+    return binding
 
 
 def _subject(part: str, filler: set[str]) -> str:
@@ -419,8 +400,12 @@ def _current_name(subject: str, company: ResearchIdeaCompany) -> bool:
     ticker = _listing_token(company.ticker)
     if subject == ticker:
         return True
+    if set(subject.split()) - _SUFFIXES - _GENERIC and current_issuer_name(
+        company.ticker, company.cik, company.name, subject
+    ):
+        return True
     name = subject.removesuffix(" " + ticker).removeprefix(ticker + " ")
-    if not set(name.split()) - _SUFFIXES - _GENERIC:
+    if name == subject or not set(name.split()) - _SUFFIXES - _GENERIC:
         return False
     return current_issuer_name(company.ticker, company.cik, company.name, name)
 
@@ -467,8 +452,8 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
     if not request.subjects and checked_figure_request(question, request.key) != request:
         raise FigureUnavailable()
     today = datetime.now(timezone.utc).date()
-    text = _words(question)
-    await _check_scope(question, companies, request, history or IssuerNames())
+    text = expand_fy(_words(question))
+    binding = await _check_scope(question, companies, request, history or IssuerNames())
     year = request.year
     if year is None and request.period == "annual" and re.search(r"\b(?:last|previous) year\b", text):
         year = today.year - 1
@@ -488,7 +473,9 @@ async def filing_idea(question: str, request: FigureRequest, companies: list[Res
         fiscal_end = None
         facts = record[1]
         if year:
-            if re.search(r"\b(?:fy\s?\d{4}|fiscal|financial year)\b", text):
+            if binding and binding.end:
+                fiscal_end = binding.end
+            elif re.search(r"\b(?:fy\s?\d{4}|fiscal|financial year)\b", text):
                 fiscal_end = _fiscal_end(facts, year, today)
             facts = _through_date(facts, fiscal_end or date(year, 12, 31))
         report = build_company_research(company.ticker, cik, facts, today, request.period)

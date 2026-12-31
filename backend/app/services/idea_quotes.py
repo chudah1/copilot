@@ -32,16 +32,24 @@ _FILLER = set("""
 """.split())
 _QUOTE_WORDS = _FILLER | {"you", "have", "can", "give", "worth", "finish", "finished", "regular", "session", "on"}
 _VENUE = re.compile(r"\bon\s+(?:the\s+)?(NYSE(?: American)?|New York Stock Exchange|Nasdaq)\b", re.I)
-_SESSION_END = re.compile(
-    r"\bend of (?:the )?(?:(?:last|latest|previous|most recent) )?"
-    r"(?:regular )?(?:us )?(?:trading (?:day|session)|session)\b"
+_REGULAR_SESSION = re.compile(
+    r"\b(?P<end>end of (?:the )?)?"
+    r"(?:(?:last|latest|previous|most recent) (?:completed )?|(?:most )?recently completed )?"
+    r"(?:regular us |us regular |regular |us )?(?:trading (?:day|session)|session)\b"
 )
+_PRE_EXTENDED = re.compile(r" before (?:the )?(?:after|extended) hours(?: trading| session)?$")
+_CLOSE = re.compile(r"\b(?:close|closed|closing)\b")
 
 
 def _quote_words(text: str) -> str:
-    # Only the end of a trading session means the close. Do not ignore
-    # calendar words in requests for the end of a week, month or quarter.
-    return _SESSION_END.sub("close", _words(text))
+    # Reduce whole session references, not isolated words: "last trading day"
+    # is compatible with the daily close, "last day of July" is not.
+    words = _REGULAR_SESSION.sub(lambda m: "close" if m["end"] else "session", _words(text))
+    if "session" in words.split():
+        words = re.sub(r"\bfinish(?:ed)?\b", "close", words)
+    # A reference to later trading can clarify an explicit close. A request
+    # for an extended-hours price itself must still fail closed.
+    return _PRE_EXTENDED.sub("", words) if _CLOSE.search(words) else words
 
 
 def quote_request(question: str, *, proposed: bool = False) -> bool:

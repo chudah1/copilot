@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -105,6 +107,75 @@ async def test_classify_event_stays_quiet_when_no_classifier_is_available():
         )
 
     assert result is None
+
+
+@pytest.mark.parametrize(("basis", "condition", "observation", "direction", "expected"), [
+    ("breach", "The distributor cancels its contract", "The distributor terminated the agreement on Friday.", "threatens", "thesis_breaking"),
+    ("breach", "The distributor cancels its contract", "The distributor terminated the agreement on Friday.", "neutral", "info"),
+    ("breach", "The distributor cancels its contract", "The distributor terminated the agreement on Friday.", "supports", "warning"),
+    ("pressure", "", "", "neutral", "info"),
+    ("breach", "The distributor cancels its contract", "won a new contract", "threatens", "info"),
+    ("breach", "Revenue declines", "terminated the agreement", "threatens", "info"),
+    ("breach", "", "", "threatens", "info"),
+    ("breach", "The", "the", "threatens", "info"),
+    ("breach", "distributor cancels", "terminated the agree", "threatens", "info"),
+    ("breach", "the distributor   cancels its contract", "The distributor terminated the agreement on Friday", "threatens", "thesis_breaking"),
+    ("pressure", "", "", "threatens", "warning"),
+    ("context", "", "", "supports", "info"),
+    ("unrelated", "", "", "neutral", None),
+])
+async def test_alert_urgency_requires_a_grounded_breach(monkeypatch, basis, condition, observation, direction, expected):
+    monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
+    monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "")
+    reply = json.dumps(dict(basis=basis, condition=condition, observation=observation,
+                            direction=direction, analysis="The distributor ended the deal."))
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=reply))]))
+    with patch("openai.AsyncOpenAI", return_value=client):
+        result = await classify_event(
+            why_own_it="Sales depend on a single distributor.", must_remain_true=None,
+            what_would_change_my_mind="The distributor cancels its contract.",
+            ai_summary="Revenue declines", event_description="The distributor terminated the agreement on Friday.",
+        )
+    assert (result.severity if result else None) == expected
+    if result:
+        assert result.direction == ("neutral" if basis == "breach" and expected == "info" else direction)
+        assert ("A decision is needed" in result.analysis) == (expected == "thesis_breaking")
+    client.chat.completions.create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("description", "observation", "direction"), [
+    ("Demand grew this year.", "The contract ended.", "threatens"),
+    ("Demand grew this year.", "Demand grew this year.", "neutral"),
+    ("The company denied the contract ended.", "the contract ended", "threatens"),
+    ("Growth was 5.9%.", "Growth was 5", "threatens"),
+])
+async def test_proxy_hint_and_neutral_events_cannot_trigger_an_immediate_alert(
+    monkeypatch, description, observation, direction,
+):
+    from app.services.alerts import prepare_monitoring_alert
+    from app.services.monitoring_pipeline import classify_candidates_for_thesis
+    from app.services.signal_matching import determine_verdict
+
+    monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "")
+    monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "test")
+    condition = "The distributor cancels its contract."
+    thesis = SimpleNamespace(why_own_it="Sales depend on distribution.", must_remain_true=None,
+                             what_would_change_my_mind=condition, ai_summary=None)
+    candidate = {"description": description, "event_type": "news_or_earnings_candidate",
+                 "evidence": {"proxy_signal_hint": "The contract ended."}}
+    reply = json.dumps(dict(basis="breach", condition=condition, observation=observation,
+                            direction=direction, analysis="The deal ended."))
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=SimpleNamespace(content=[SimpleNamespace(text=reply)]))
+    with patch("app.services.ai_monitor.anthropic.AsyncAnthropic", return_value=client):
+        [(item, level, analysis)] = await classify_candidates_for_thesis(thesis, [candidate])
+    event = SimpleNamespace(severity=level, verdict=determine_verdict(level, item), summary=analysis)
+    assert level == "info"
+    assert prepare_monitoring_alert(email="test@example.com", preferences={}, ticker="ABC",
+                                    status_before="active", persisted_events=[event]) is None
+    assert "The deal ended" not in analysis
 
 
 async def test_classify_event_uses_terra_before_anthropic(monkeypatch):

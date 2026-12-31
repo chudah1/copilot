@@ -62,6 +62,7 @@ def signal_fields(signal, entity) -> dict[str, str]:
         "signal_type": getattr(signal, "signal_type", ""),
         "label": (getattr(signal, "signal_label", None) or "").strip() or getattr(entity, "entity_name", "") or "",
         "entity_type": "held_company" if floor else getattr(entity, "entity_type", "") or "",
+        **({"source": "floor"} if floor else {}),
         "entity_name": getattr(entity, "entity_name", "") or "",
         **{key: str(config[key]) for key in ("metric", "operator", "threshold", "threshold_pct")
            if config.get(key) is not None},

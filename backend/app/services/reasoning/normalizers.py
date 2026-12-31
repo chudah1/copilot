@@ -102,6 +102,26 @@ def is_descriptive_only(text: str) -> bool:
     return any(re.search(pattern, lowered) for pattern in DESCRIPTIVE_PATTERNS)
 
 
+def calibrated_monitorability(output: dict[str, Any]) -> str:
+    """Only lower a proposed rating, based on the signals left after validation."""
+    proposed = output["monitorability"]
+    if proposed == "low":
+        return "low"
+    usable = False
+    for claim in output["claims"]:
+        for entity in claim["entities"]:
+            for signal in entity["signals"]:
+                if not signal["observable"] or signal["quality"]["status"] != "ready":
+                    continue
+                usable = True
+                raw = signal["raw_extraction_json"]
+                if (raw.get("observable") is True and raw.get("materiality") in {"medium", "high"}
+                        and not signal["confirmation_required"]
+                        and not entity["confirmation_required"]):
+                    return proposed
+    return "medium" if usable else "low"
+
+
 def normalize_decomposition_output(raw_output: dict[str, Any]) -> dict[str, Any]:
     reason_type = str(raw_output.get("reason_type", "")).strip()
     if reason_type not in VALID_REASON_TYPES:
