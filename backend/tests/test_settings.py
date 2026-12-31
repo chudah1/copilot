@@ -355,37 +355,6 @@ async def test_digest_sends_fortnightly_user_after_threshold(db, job_session_fac
 
 
 @pytest.mark.asyncio
-async def test_quarterly_review_nudge_sent_on_new_review(db, test_user, job_session_factory):
-    holding = Holding(
-        user_id=test_user.id, ticker="ASML", name="ASML",
-        quantity=5, average_cost_basis=600, current_value=3000, currency="EUR",
-    )
-    db.add(holding)
-    await db.flush()
-    db.add(Thesis(
-        user_id=test_user.id, holding_id=holding.id, status="active",
-        thesis_kind="company", why_own_it="EUV monopoly.", confidence="high",
-        review_cadence_days=30, source="user",
-        created_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
-    ))
-    test_user.preferences = {"email_enabled": True, "quarterly_review_reminders": True}
-    await db.commit()
-
-    with patch("app.jobs.quarterly_review_prep.async_session", job_session_factory):
-        with patch("app.jobs.quarterly_review_prep.send_onboarding_email", new_callable=AsyncMock, return_value=True) as mock_send:
-            from app.jobs.quarterly_review_prep import run_quarterly_review_prep
-            await run_quarterly_review_prep(
-                now=datetime(2026, 4, 6, 9, 0, tzinfo=timezone.utc),
-                session_factory=job_session_factory,
-            )
-
-    mock_send.assert_awaited_once()
-    subject = mock_send.await_args[0][1]
-    assert "Quarterly" in subject
-    assert "Q2" in subject
-
-
-@pytest.mark.asyncio
 async def test_quarterly_review_nudge_skipped_when_reminders_off(db, test_user, job_session_factory):
     holding = Holding(
         user_id=test_user.id, ticker="NVDA", name="NVIDIA",
@@ -414,7 +383,7 @@ async def test_quarterly_review_nudge_skipped_when_reminders_off(db, test_user, 
 
 
 @pytest.mark.asyncio
-async def test_quarterly_review_nudge_not_sent_twice(db, test_user, job_session_factory):
+async def test_quarterly_review_nudge_names_quarter_and_sends_once(db, test_user, job_session_factory):
     holding = Holding(
         user_id=test_user.id, ticker="SHOP", name="Shopify",
         quantity=10, average_cost_basis=70, current_value=900, currency="USD",
@@ -439,6 +408,9 @@ async def test_quarterly_review_nudge_not_sent_twice(db, test_user, job_session_
         with patch("app.jobs.quarterly_review_prep.send_onboarding_email", new_callable=AsyncMock, return_value=True) as mock_send:
             from app.jobs.quarterly_review_prep import run_quarterly_review_prep
             await run_quarterly_review_prep(**run_kwargs)
+            mock_send.assert_awaited_once()
+            subject = mock_send.await_args.args[1]
+            assert "Quarterly" in subject and "Q2" in subject
             await run_quarterly_review_prep(**run_kwargs)
 
     assert mock_send.await_count == 1

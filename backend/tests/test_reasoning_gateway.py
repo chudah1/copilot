@@ -65,6 +65,139 @@ async def test_monitorability_respects_usable_signals_without_rewriting_provider
     assert result.raw_output["monitorability"] == rating
 
 
+def _assessed_output():
+    return {
+        "reason_type": "business_performance", "monitorability": "medium", "decomposition_confidence": 0.9,
+        "assessment": {"kind": "direct", "source_field": "must_remain_true",
+                       "quote": "Service revenue growth stays above 12%.",
+                       "signal_label": "Example service revenue growth"},
+        "claims": [{
+            "claim_text": "Service revenue growth stays above 12%.",
+            "source_field": "must_remain_true", "claim_type": "growth", "confidence": 0.9,
+            "entities": [{
+                "entity_name": "Example", "entity_ticker": "EX", "entity_type": "held_company",
+                "confirmation_required": False, "signals": [{
+                    "signal_type": "transcript_topic", "signal_label": "Example service revenue growth",
+                    "signal_config_json": {"topic": "Example service revenue growth"},
+                    "observable": True, "confirmation_required": False, "materiality": "high", "confidence": 0.9,
+                    "evidence_scope": "company",
+                }],
+            }],
+        }],
+    }
+
+
+async def _assess(raw, must="Service revenue growth stays above 12%."):
+    request = _request("I expect repeat sales from the service business.")
+    request.payload.update(ticker="EX", name="Example", must_remain_true=must)
+    provider = StubProvider("test", ReasoningResult(
+        True, "success", "test", "model", "v11", None, raw, None, 1, None,
+    ))
+    result = await ThesisReasoningGateway(providers=[provider]).run(request)
+    assert result.success
+    return result
+
+
+async def test_direct_test_requires_both_material_coverage_and_a_high_assessment():
+    raw = _assessed_output()
+    result = await _assess(raw)
+    assert result.normalized_output["monitorability"] == "medium"
+    raw["monitorability"] = "high"
+    result = await _assess(raw)
+    assert result.normalized_output["monitorability"] == "high"
+    assert "central_test" not in str(result.raw_output)
+    raw["reason_type"] = "macro_theme"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+@pytest.mark.parametrize("claim_type", ["income", "valuation"])
+async def test_reported_ratio_can_be_monitored_from_earnings_calls(claim_type):
+    raw = _assessed_output()
+    raw["monitorability"] = "high"
+    claim = raw["claims"][0]
+    claim["claim_type"] = claim_type
+    claim["claim_text"] = raw["assessment"]["quote"] = "Dividend payout stays below 60%."
+    signal = claim["entities"][0]["signals"][0]
+    signal["signal_label"] = raw["assessment"]["signal_label"] = "Example dividend payout ratio"
+    signal["signal_config_json"]["topic"] = signal["signal_label"]
+    assert (await _assess(raw, claim["claim_text"])).normalized_output["monitorability"] == "high"
+
+
+async def test_company_wide_numeric_check_is_not_segment_coverage():
+    raw = _assessed_output()
+    raw["monitorability"] = "high"
+    signal = raw["claims"][0]["entities"][0]["signals"][0]
+    signal.update(signal_type="revenue_growth", signal_config_json={"metric": "revenue_growth_yoy"})
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+@pytest.mark.parametrize("kind, expected", [("speculative", "low"), ("indirect", "medium")])
+async def test_secondary_filing_metric_does_not_upgrade_a_narrative(kind, expected):
+    raw = _assessed_output()
+    raw["assessment"]["kind"] = kind
+    raw["monitorability"] = "high"
+    assert (await _assess(raw)).normalized_output["monitorability"] == expected
+
+
+async def test_direct_test_needs_the_original_criterion_and_its_own_signal():
+    raw = _assessed_output()
+    raw["monitorability"] = "high"
+    for must in ("Service revenue growth stays above 12% for two years.", "The company used to grow 12%.",
+                 "Service revenue growth stays above 12%; for two full years."):
+        assert (await _assess(raw, must)).normalized_output["monitorability"] == "medium"
+    raw["claims"][0]["source_field"] = "why_own_it"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+    raw["claims"][0]["source_field"] = "must_remain_true"
+    raw["assessment"]["signal_label"] = "Example free cash flow"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+@pytest.mark.parametrize("bad", [None, "direct", {}, {"kind": "direct", "source_field": []}])
+async def test_malformed_assessment_cannot_back_a_high_rating(bad):
+    raw = _assessed_output()
+    raw.update(assessment=bad, monitorability="high")
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+async def test_reference_survives_display_label_and_order_but_not_ambiguity():
+    from copy import deepcopy
+
+    raw = _assessed_output()
+    raw["monitorability"] = "high"
+    claim = raw["claims"][0]
+    signal = claim["entities"][0]["signals"][0]
+    raw["assessment"]["signal_label"] = signal["signal_label"] = "Service revenue growth"
+    other = deepcopy(claim)
+    other.update(source_field="why_own_it", claim_text="I expect repeat sales.")
+    raw["claims"].insert(0, other)
+    result = await _assess(raw)
+    selected = result.normalized_output["claims"][1]["entities"][0]["signals"][0]
+    assert selected["signal_label"] == "EX Service revenue growth"
+    assert selected["central_test"] is True
+    assert result.normalized_output["monitorability"] == "high"
+    other["source_field"] = "must_remain_true"
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+async def test_unverified_signal_cannot_sustain_a_high_rating():
+    raw = _assessed_output()
+    raw["monitorability"] = "high"
+    raw["claims"][0]["entities"][0]["signals"][0]["confirmation_required"] = True
+    assert (await _assess(raw)).normalized_output["monitorability"] == "medium"
+
+
+def test_assessment_precedes_rating_in_structured_model_output():
+    from app.services.reasoning.providers.openai_provider import OpenAIReasoningProvider
+
+    schema = OpenAIReasoningProvider()._response_schema()
+    fields = list(schema["properties"])
+    assert "assessment" in schema["required"]
+    assert fields.index("assessment") < fields.index("monitorability")
+    assessment = schema["properties"]["assessment"]
+    assert set(assessment["required"]) == set(_assessed_output()["assessment"])
+    assert assessment["additionalProperties"] is False
+
+
 async def test_gateway_stops_on_first_successful_provider():
     gateway = ThesisReasoningGateway(
         providers=[

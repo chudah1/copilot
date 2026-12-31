@@ -1,6 +1,7 @@
 import re
 from typing import Any
 
+from app.services.monitoring import company_metric_matches_signal_scope
 from app.services.signal_quality import cap_claim_signals, filter_signal_payloads
 
 
@@ -102,11 +103,48 @@ def is_descriptive_only(text: str) -> bool:
     return any(re.search(pattern, lowered) for pattern in DESCRIPTIVE_PATTERNS)
 
 
-def calibrated_monitorability(output: dict[str, Any]) -> str:
-    """Only lower a proposed rating, based on the signals left after validation."""
+def _grounded_test(assessment: dict, payload: dict) -> bool:
+    field = assessment.get("source_field")
+    quote = assessment.get("quote")
+    if not isinstance(field, str) or field not in VALID_CLAIM_SOURCE_FIELDS or not isinstance(quote, str):
+        return False
+    excerpt = " ".join(quote.casefold().split()).rstrip(".!?")
+    original = " ".join((payload.get(field) or "").casefold().split())
+    return len(excerpt.split()) >= 2 and re.search(
+        rf"(?:^|(?<=[.!?]) ){re.escape(excerpt)}(?:[.!?](?= |$)|$)", original,
+    ) is not None
+
+
+def _direct_metric_supported(signal: dict, payload: dict) -> bool:
+    if signal["signal_type"] not in {"revenue_growth", "earnings_growth"}:
+        return True
+    config = signal["signal_config_json"]
+    metric = signal["signal_type"] + "_yoy"
+    return (
+        config.get("metric") == metric and not config.get("segment")
+        and company_metric_matches_signal_scope(
+            metric, signal["signal_label"], ticker=payload["ticker"], company_name=payload.get("name") or "",
+        )
+    )
+
+
+def calibrated_monitorability(output: dict[str, Any], *, payload: dict, raw_output: dict) -> str:
+    """Require the investor's own central test, not a watch on a side issue."""
     proposed = output["monitorability"]
-    if proposed == "low":
+    assessment = raw_output.get("assessment")
+    if not isinstance(assessment, dict):
+        assessment = {}
+    if proposed == "low" or assessment.get("kind") == "speculative":
         return "low"
+    # A company's own result alone cannot establish a macro trend, a
+    # portfolio role or trust in a person. Don't overrule a partial rating.
+    direct = (
+        proposed == "high" and assessment.get("kind") == "direct"
+        and output["reason_type"] in {"business_performance", "income", "valuation", "mixed"}
+        and _grounded_test(assessment, payload)
+    )
+    ticker = (payload.get("ticker") or "").strip().upper()
+    matches = []
     usable = False
     for claim in output["claims"]:
         for entity in claim["entities"]:
@@ -118,7 +156,21 @@ def calibrated_monitorability(output: dict[str, Any]) -> str:
                 if (raw.get("observable") is True and raw.get("materiality") in {"medium", "high"}
                         and not signal["confirmation_required"]
                         and not entity["confirmation_required"]):
-                    return proposed
+                    if "assessment" not in raw_output:  # Legacy providers may only be downgraded.
+                        return proposed
+                    # Display labels may gain a ticker. Bind to the original label on
+                    # a surviving signal, never to an index the model has to predict.
+                    if (direct and ticker and raw.get("signal_label")
+                            and claim["source_field"] == assessment.get("source_field")
+                            and raw["signal_label"] == assessment.get("signal_label")
+                            and signal["evidence_scope"] == "company"
+                            and entity["entity_type"] == "held_company"
+                            and entity["entity_ticker"] == ticker
+                            and _direct_metric_supported(signal, payload)):
+                        matches.append(signal)
+    if len(matches) == 1:
+        matches[0]["central_test"] = True
+        return "high"
     return "medium" if usable else "low"
 
 

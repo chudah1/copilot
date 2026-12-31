@@ -99,6 +99,8 @@ test("mobile: research without holdings, then save the largest uncovered import 
   assert.equal(saved[0].holding_id, "visa");
   assert.equal(saved[0].profile_choice, "hearsay_driven");
   assert.equal(saved[0].answer1, "Card payment volume keeps growing.");
+  assert.equal(saved[0].answer2, "Volume falls two quarters in a row.");
+  assert.equal(saved[0].complete_wizard, true);
   assert.match(await first.innerText(), /ran out of credits/);
   assert.match(await first.innerText(), /backup source for market data/);
   assert.doesNotMatch(await first.innerText(), /found nothing/);

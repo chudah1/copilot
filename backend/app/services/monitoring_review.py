@@ -205,8 +205,7 @@ async def _rebuild_interpretation_cache(db: AsyncSession, thesis: Thesis) -> Non
 
     _sync_interpretation_cache(
         thesis,
-        reason_type=decomposition.reason_type,
-        monitorability=decomposition.monitorability,
+        decomposition=decomposition,
         labels=labels,
         active_signals=active_signals,
     )

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentDigestActions, digestResearch } from "../src/lib/digest-status.ts";
+import { currentDigestActions, digestResearch, digestStatusLabel } from "../src/lib/digest-status.ts";
 import type { DashboardOpenLoop, Digest, Holding, Thesis } from "../src/types/index.ts";
 
 const loop = {
@@ -12,6 +12,11 @@ const loop = {
   age_days: 9,
   cta_href: "/dashboard/positions/NOW?tab=monitoring&event=first",
 } as DashboardOpenLoop;
+
+test("failed email delivery does not hide a readable digest", () => {
+  assert.equal(digestStatusLabel({ status: "failed", content: { html: "<p>Update</p>" } } as Digest), "Saved in app");
+  assert.equal(digestStatusLabel({ status: "failed", content: {} } as Digest), "Unavailable");
+});
 
 test("digest summaries distinguish ideas from distinct issuers, including legacy company-only reports", () => {
   assert.deepEqual(digestResearch({ idea_count: 1, company_count: 0, following_count: 2, following_updated_count: 1 }), {

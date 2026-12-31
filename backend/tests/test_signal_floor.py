@@ -22,6 +22,7 @@ from app.services.decomposition import (
     ensure_signal_floor,
     generate_decomposition_for_thesis,
 )
+from app.services.monitoring import DEFAULT_PRICE_THRESHOLD_PCT
 from app.services.reasoning.types import ReasoningResult
 
 
@@ -165,6 +166,7 @@ async def test_floor_injected_when_no_active_signals(db):
     assert len(active) == 1
     sig, _claim_id = active[0]
     assert sig.signal_type == "price_move"
+    assert sig.signal_config_json["threshold_pct"] == DEFAULT_PRICE_THRESHOLD_PCT
     assert sig.active is True
     assert sig.confirmation_required is False
     assert (sig.raw_extraction_json or {}).get("source") == FLOOR_SIGNAL_SOURCE
@@ -345,21 +347,6 @@ async def test_confirm_keeping_a_real_signal_does_not_add_floor(db):
     assert len(active) == 1
     # the user's real signal is active; no floor price_move was injected
     assert active[0][0].signal_type == "revenue_growth"
-
-
-@pytest.mark.asyncio
-async def test_floor_uses_default_price_threshold(db):
-    """The floor reuses the product's standard price sensitivity, not a coarser
-    value — so flooring never regresses sensitivity vs the default fallback."""
-    from app.services.monitoring import DEFAULT_PRICE_THRESHOLD_PCT
-
-    _, holding, thesis, decomp = await _setup(db, with_active_signal=False)
-    await ensure_signal_floor(db, thesis, holding, decomp)
-    await db.commit()
-
-    active = await _load_active_signals_with_claims(db, decomp.id)
-    sig = active[0][0]
-    assert sig.signal_config_json["threshold_pct"] == DEFAULT_PRICE_THRESHOLD_PCT
 
 
 @pytest.mark.asyncio

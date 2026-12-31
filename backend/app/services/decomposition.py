@@ -576,12 +576,23 @@ def _normalize_signal_config_json(
 def _sync_interpretation_cache(
     thesis: Thesis,
     *,
-    reason_type: str | None,
-    monitorability: str | None,
+    decomposition: ThesisDecomposition,
+    default_monitorability: str = "medium",
     labels: list[str],
     active_signals: list[ThesisSignal],
     signal_claim_map: dict[str, str] | None = None,
 ) -> None:
+    # The gateway marks only a verified central watch. It may have been
+    # discarded, converted to a proxy, or turned off since the initial read.
+    raw = decomposition.raw_output_json
+    if isinstance(raw, dict) and "assessment" in raw:
+        active_signals = sorted(
+            active_signals, key=lambda s: (s.signal_config_json or {}).get("central_test") is not True,
+        )
+        if active_signals and (active_signals[0].signal_config_json or {}).get("central_test") is True:
+            decomposition.monitorability = "high"
+        elif decomposition.monitorability == "high":
+            decomposition.monitorability = "medium"
     if not active_signals:
         thesis.interpretation = None
         return
@@ -601,8 +612,8 @@ def _sync_interpretation_cache(
         watch_hints.append(hint)
 
     thesis.interpretation = {
-        "labels": labels[:3] or [reason_type or "user_defined"],
-        "monitorability": monitorability or "medium",
+        "labels": labels[:3] or [decomposition.reason_type or "user_defined"],
+        "monitorability": decomposition.monitorability or default_monitorability,
         "watch_hints": watch_hints[:3],
         "proxy_signals": [],
         "ambiguity_note": "",
@@ -739,8 +750,8 @@ async def ensure_signal_floor(
     labels = [lt for (lt,) in label_rows.all() if lt]
     _sync_interpretation_cache(
         thesis,
-        reason_type=decomposition.reason_type,
-        monitorability=decomposition.monitorability or "low",
+        decomposition=decomposition,
+        default_monitorability="low",
         labels=labels,
         active_signals=active_signals,
         signal_claim_map=signal_claim_map,
@@ -971,8 +982,7 @@ async def apply_candidate_signals_to_thesis(
     labels = [lt for (lt,) in label_rows.all() if lt]
     _sync_interpretation_cache(
         thesis,
-        reason_type=decomposition.reason_type,
-        monitorability=decomposition.monitorability or "medium",
+        decomposition=decomposition,
         labels=labels,
         active_signals=active_signals,
         signal_claim_map=signal_claim_map,
@@ -1096,6 +1106,12 @@ async def _persist_successful_decomposition(
                     rationale=signal_data.get("rationale"),
                     raw_config=signal_data.get("signal_config_json") or {},
                 )
+                normalized_signal_config.pop("central_test", None)
+                if signal_data.get("central_test") is True and not any(
+                    normalized_signal_config.get(key)
+                    for key in ("proxy_for", "proxy_source_metric", "proxy_review_required")
+                ):
+                    normalized_signal_config["central_test"] = True
                 normalized_signal_config.update(
                     {
                         "direction": signal_data.get("direction") or "supports",
@@ -1211,8 +1227,7 @@ async def _persist_successful_decomposition(
     await db.flush()
     _sync_interpretation_cache(
         thesis,
-        reason_type=normalized.get("reason_type"),
-        monitorability=decomposition.monitorability,
+        decomposition=decomposition,
         labels=interpretation_labels,
         active_signals=active_signals,
         signal_claim_map=signal_claim_map,
@@ -1464,8 +1479,7 @@ async def confirm_decomposition_for_thesis(
     }
     _sync_interpretation_cache(
         thesis,
-        reason_type=decomposition.reason_type,
-        monitorability=decomposition.monitorability,
+        decomposition=decomposition,
         labels=labels,
         active_signals=active_signals,
         signal_claim_map=signal_claim_map,

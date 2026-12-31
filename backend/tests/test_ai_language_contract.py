@@ -1,40 +1,6 @@
-from app.services.ai_digest import DIGEST_PROMPT, _fallback_digest
-from app.services.ai_thesis import (
-    COUNTER_THESIS_PROMPT,
-    DRAFT_THESIS_PROMPT,
-    SYNTHESIS_PROMPT,
-    THESIS_ASSIST_FROM_BLANK_PROMPT,
-    THESIS_PROMPT,
-    _STRESS_TEST_PROMPT,
-    _fallback_counter_thesis,
-    _fallback_stress_test,
-)
-from app.services.earnings_review import _EARNINGS_REVIEW_PROMPT
-from app.services.edgar_extractor import _EXTRACTION_PROMPT
-from app.services.news_watch import _JUDGE_SYSTEM
-from app.services.reasoning.prompts import DECOMPOSITION_SYSTEM_PROMPT
+from app.services.ai_digest import _fallback_digest
+from app.services.ai_thesis import _fallback_counter_thesis, _fallback_stress_test
 from app.services.signal_matching import _build_event_decision, _build_event_implication
-from app.services.thesis_relevance_filter import _RELEVANCE_PROMPT
-
-
-def test_user_facing_model_prompts_require_direct_language():
-    prompts = [
-        COUNTER_THESIS_PROMPT,
-        DRAFT_THESIS_PROMPT,
-        SYNTHESIS_PROMPT,
-        THESIS_ASSIST_FROM_BLANK_PROMPT,
-        THESIS_PROMPT,
-        _STRESS_TEST_PROMPT,
-        DIGEST_PROMPT,
-        _EARNINGS_REVIEW_PROMPT,
-        DECOMPOSITION_SYSTEM_PROMPT,
-        _EXTRACTION_PROMPT,
-        _JUDGE_SYSTEM,
-        _RELEVANCE_PROMPT,
-    ]
-    for prompt in prompts:
-        assert "Lead with the conclusion" in prompt
-        assert "Name the exact" in prompt
 
 
 def test_counter_thesis_fallback_avoids_meta_investment_language():

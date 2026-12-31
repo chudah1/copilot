@@ -25,20 +25,13 @@ from app.services.onboarding import (
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_state_creates_new(db, test_user):
+async def test_get_or_create_state_creates_once(db, test_user):
     state = await get_or_create_state(db, test_user.id)
     await db.commit()
     assert state.user_id == test_user.id
     assert state.portfolio_connected_at is None
     assert state.reasons_written_count == 0
-
-
-@pytest.mark.asyncio
-async def test_get_or_create_state_returns_existing(db, test_user):
-    state1 = await get_or_create_state(db, test_user.id)
-    await db.commit()
-    state2 = await get_or_create_state(db, test_user.id)
-    assert state1.id == state2.id
+    assert (await get_or_create_state(db, test_user.id)).id == state.id
 
 
 @pytest.mark.asyncio

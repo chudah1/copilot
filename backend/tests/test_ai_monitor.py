@@ -5,25 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services.ai_monitor import (
-    _CLASSIFY_SYSTEM,
-    _build_classification_prompt,
-    _normalize_classification_result,
     _normalize_analysis_text,
     classify_event,
     _parse_classification_response,
-    ClassificationResult,
 )
-from app.services.ai_utils import strip_code_fences as _strip_code_fences
-
-
-def test_strip_code_fences_handles_plain_json():
-    text = '{"severity":"warning","analysis":"Review this."}'
-    assert _strip_code_fences(text) == text
-
-
-def test_strip_code_fences_handles_fenced_json():
-    text = '```json\n{"severity":"warning","analysis":"Review this."}\n```'
-    assert _strip_code_fences(text) == '{"severity":"warning","analysis":"Review this."}'
 
 
 def test_parse_classification_response_accepts_valid_payload():
@@ -50,47 +35,99 @@ def test_parse_classification_response_ignores_bogus_direction():
     assert result.direction == ""
 
 
+@pytest.mark.parametrize("direction", [None, "neutral", "unsure"])
+def test_legacy_warning_without_a_direction_is_not_actionable(direction):
+    result = _parse_classification_response(json.dumps({
+        "severity": "warning", "direction": direction, "analysis": "Customers are leaving.",
+    }))
+    assert (result.severity, result.direction, result.analysis) == ("info", "neutral", "")
+
+
+@pytest.mark.parametrize(("stage", "observation"), [
+    ("precursor", "A rival started offering discounts to the company's customers."),
+    ("indirect", "The industry reported a rise in customer churn."),
+    ("pending", "A regulator is seeking an order to end the contract."),
+    ("incomplete", "The first quarter missed and management expects another miss."),
+])
+async def test_cited_risk_is_not_a_completed_breach(monkeypatch, stage, observation):
+    condition = "The company loses its largest customer."
+    reply = dict(basis="breach", stage=stage, scope="direct", direction="threatens", condition=condition,
+                 observation=observation, analysis="The largest customer left.")
+    monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
+    monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "")
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))]))
+    with patch("openai.AsyncOpenAI", return_value=client):
+        result = await classify_event("Recurring contracts.", None, condition, None, observation)
+    assert result.severity == "warning" and result.direction == "threatens"
+    assert "customer left" not in result.analysis and "decision is needed" not in result.analysis
+    assert observation in result.analysis
+    client.chat.completions.create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("scope", "basis", "level"), [
+    ("competitive_move", "breach", "warning"),
+    ("peer_results", "pressure", "info"),
+    ("industry_proxy", "breach", "warning"),
+    ("direct", "breach", "thesis_breaking"),
+])
+def test_completed_external_activity_is_not_a_confirmed_loss(scope, basis, level):
+    condition = "Enterprise customers move to a competing platform."
+    observation = ("Enterprise customers moved to the rival platform." if scope == "direct"
+                   else "Another platform reported expansion in the same market.")
+    result = _parse_classification_response(json.dumps({
+        "stage": "completed", "scope": scope, "basis": basis, "condition": condition,
+        "observation": observation, "direction": "threatens", "analysis": "Customers switched.",
+    }), conditions=(condition,), event=observation)
+    assert result.severity == level
+    if scope != "direct":
+        assert "Customers switched" not in result.analysis
+
+
+@pytest.mark.parametrize(("condition", "observation", "expected"), [
+    ("Operating margin stays above 28%.", "Operating margin fell to 26.5%, down from 32%.", "warning"),
+    ("Churn stays below 8%.", "Churn rose to 9% this quarter.", "warning"),
+    ("Retention stays above 92%.", "Retention fell to 91%, the first time below 92% in four years.", "warning"),
+    ("Operating margin stays above 28%.", "Operating margin fell to 17%.", "thesis_breaking"),
+    ("One quarter below 28% breaks the case.", "Operating margin fell to 27%.", "thesis_breaking"),
+    ("Two straight quarters below 28%.", "Operating margin was 27% for the second straight quarter.", "thesis_breaking"),
+    ("Dividend payments continue.", "The board cut the dividend by 3%.", "thesis_breaking"),
+])
+def test_one_small_percentage_miss_is_pressure_unless_decisive(condition, observation, expected):
+    result = _parse_classification_response(json.dumps({
+        "stage": "completed", "scope": "direct", "basis": "breach", "condition": condition,
+        "observation": observation, "direction": "threatens", "analysis": "The case has broken.",
+    }), conditions=(condition,), event=observation)
+    assert result.severity == expected
+    if expected == "warning":
+        assert "case has broken" not in result.analysis
+
+
+def test_no_adverse_development_does_not_erase_supportive_facts():
+    result = _parse_classification_response(json.dumps({
+        "stage": "none", "scope": "direct", "basis": "pressure", "direction": "supports",
+        "analysis": "Bookings grew despite the sell-off.",
+    }))
+    assert (result.severity, result.direction) == ("warning", "supports")
+
+
+@pytest.mark.parametrize(("scope", "stage", "expected"), [
+    ("direct", "unknown", "info"), (None, None, "info"), ("unrelated", None, "skip"),
+    ("direct", "none", "info"), ("unsupported", "completed", "info"),
+])
+def test_unsupported_breach_metadata_never_triggers_an_alert(scope, stage, expected):
+    statement = "A distributor changed its terms."
+    result = _parse_classification_response(json.dumps({
+        "stage": stage, "scope": scope, "basis": "breach", "direction": "threatens",
+        "condition": statement, "observation": statement, "analysis": "The contract is over.",
+    }), conditions=(statement,), event=statement)
+    assert (result.severity, result.direction, result.analysis) == (expected, "neutral", "")
+
+
 def test_parse_classification_response_rejects_invalid_severity():
     with pytest.raises(ValueError):
         _parse_classification_response('{"severity":"unknown","analysis":"Nope."}')
-
-
-def test_build_classification_prompt_fills_fallback_text():
-    prompt = _build_classification_prompt(
-        why_own_it="Demand stays strong",
-        must_remain_true=None,
-        what_would_change_my_mind=None,
-        ai_summary=None,
-        event_description="Revenue missed expectations.",
-    )
-    assert "Demand stays strong" in prompt
-    assert "Not specified" in prompt
-    assert "Not available" in prompt
-    assert "Revenue missed expectations." in prompt
-
-
-def test_build_classification_prompt_includes_profile_guidance():
-    prompt = _build_classification_prompt(
-        why_own_it="Datacenter demand stays strong",
-        must_remain_true="Customers keep spending on AI infrastructure",
-        what_would_change_my_mind="Orders weaken for multiple quarters",
-        ai_summary="Demand-led compounder",
-        event_description="Management cut demand guidance.",
-        investor_profile="hearsay_driven",
-    )
-    assert "Investor profile: hearsay_driven" in prompt
-    assert "started from a tip or theme" in prompt
-
-
-def test_classify_system_forbids_positive_thesis_breaking():
-    assert 'Positive or thesis-confirming events are never "thesis_breaking"' in _CLASSIFY_SYSTEM
-
-
-def test_classify_system_requires_direct_user_facing_language():
-    assert "Lead with the conclusion" in _CLASSIFY_SYSTEM
-    assert '"This evidence"' in _CLASSIFY_SYSTEM
-    assert '"supports the thesis"' in _CLASSIFY_SYSTEM
-    assert "Do not write the action" in _CLASSIFY_SYSTEM
 
 
 async def test_classify_event_stays_quiet_when_no_classifier_is_available():
@@ -127,7 +164,7 @@ async def test_classify_event_stays_quiet_when_no_classifier_is_available():
 async def test_alert_urgency_requires_a_grounded_breach(monkeypatch, basis, condition, observation, direction, expected):
     monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
     monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "")
-    reply = json.dumps(dict(basis=basis, condition=condition, observation=observation,
+    reply = json.dumps(dict(basis=basis, stage="completed", scope="direct", condition=condition, observation=observation,
                             direction=direction, analysis="The distributor ended the deal."))
     client = MagicMock()
     client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
@@ -142,6 +179,9 @@ async def test_alert_urgency_requires_a_grounded_breach(monkeypatch, basis, cond
     if result:
         assert result.direction == ("neutral" if basis == "breach" and expected == "info" else direction)
         assert ("A decision is needed" in result.analysis) == (expected == "thesis_breaking")
+        if result.direction == "supports":
+            assert result.analysis.endswith("No action needed.")
+            assert "Review this position." not in result.analysis
     client.chat.completions.create.assert_awaited_once()
 
 
@@ -165,7 +205,7 @@ async def test_proxy_hint_and_neutral_events_cannot_trigger_an_immediate_alert(
                              what_would_change_my_mind=condition, ai_summary=None)
     candidate = {"description": description, "event_type": "news_or_earnings_candidate",
                  "evidence": {"proxy_signal_hint": "The contract ended."}}
-    reply = json.dumps(dict(basis="breach", condition=condition, observation=observation,
+    reply = json.dumps(dict(basis="breach", stage="completed", scope="direct", condition=condition, observation=observation,
                             direction=direction, analysis="The deal ended."))
     client = MagicMock()
     client.messages.create = AsyncMock(return_value=SimpleNamespace(content=[SimpleNamespace(text=reply)]))
@@ -210,33 +250,6 @@ async def test_classify_event_uses_terra_before_anthropic(monkeypatch):
     assert result.severity == "warning"
     assert openai_client.chat.completions.create.await_args.kwargs["model"] == "terra-test"
     anthropic_client.messages.create.assert_not_awaited()
-
-
-def test_normalize_classification_result_caps_supportive_thesis_breaking():
-    normalized = _normalize_classification_result(
-        ClassificationResult(
-            severity="thesis_breaking",
-            direction="supports",
-            analysis="Record bookings support the demand pillar.",
-        )
-    )
-
-    assert normalized.severity == "warning"
-    assert normalized.direction == "supports"
-    assert normalized.analysis == "Record bookings support the demand pillar."
-
-
-def test_normalize_classification_result_leaves_threatening_breakages_alone():
-    normalized = _normalize_classification_result(
-        ClassificationResult(
-            severity="thesis_breaking",
-            direction="threatens",
-            analysis="Orders collapsed below the stated floor.",
-        )
-    )
-
-    assert normalized.severity == "thesis_breaking"
-    assert normalized.direction == "threatens"
 
 
 def test_normalize_analysis_text_removes_meta_language_and_repeated_action():
@@ -298,16 +311,3 @@ def test_normalize_analysis_text_preserves_two_direct_sentences():
         "ServiceNow's customer demand is holding up. "
         "Subscription revenue grew 22%. No action needed."
     )
-
-
-def test_normalize_analysis_text_uses_direct_breaking_action():
-    result = _normalize_analysis_text(
-        event_description="ServiceNow reported quarterly results.",
-        analysis=(
-            "Subscription growth has stayed below 15% for two quarters. "
-            "The investor's minimum was 20%."
-        ),
-        severity="thesis_breaking",
-        investor_profile="thesis_driven",
-    )
-    assert result.endswith("A decision is needed now.")

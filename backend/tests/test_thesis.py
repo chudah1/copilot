@@ -838,7 +838,10 @@ async def test_decompose_failure_falls_back_to_monitorable_floor(client, auth_he
     assert decomposition_response.json()["status"] == "partially_confirmed"
 
 
-async def test_decompose_auto_activates_direct_high_confidence_signal_and_syncs_interpretation(client, auth_headers, holding):
+@pytest.mark.parametrize("assessment", ["legacy", "direct", "proxy"])
+async def test_decompose_auto_activates_direct_high_confidence_signal_and_syncs_interpretation(
+    client, auth_headers, holding, assessment,
+):
     create = await client.post(
         "/api/theses",
         json={
@@ -898,20 +901,58 @@ async def test_decompose_auto_activates_direct_high_confidence_signal_and_syncs_
         latency_ms=120,
         failure_reason=None,
     )
+    if assessment != "legacy":
+        gateway_result.raw_output["assessment"] = {"kind": "direct"}
+        signals = gateway_result.normalized_output["claims"][0]["entities"][0]["signals"]
+        signals[0]["signal_config_json"].update(metric="revenue_growth_yoy", central_test=True)
+        signals.append({
+            "signal_type": "earnings_growth",
+            "signal_label": "Apple gross margin trend" if assessment == "proxy" else "Apple earnings growth",
+            "signal_config_json": {"metric": "gross_margin" if assessment == "proxy" else "earnings_growth_yoy"},
+            "confidence": 0.93, "confirmation_required": False, "central_test": True,
+        })
     with patch("app.services.decomposition.get_reasoning_gateway", return_value=MockGateway(gateway_result)):
         response = await client.post(f"/api/theses/{thesis_id}/decompose", headers=auth_headers)
 
     assert response.status_code == 201
-    assert response.json()["status"] == "confirmed"
-    signal = response.json()["decomposition"]["claims"][0]["entities"][0]["signals"][0]
+    decomposition = response.json()["decomposition"]
+    saved = decomposition["claims"][0]["entities"][0]["signals"]
+    signal = next(s for s in saved if s["signal_type"] == "revenue_growth")
     assert signal["active"] is True
     assert signal["user_confirmed"] is True
+    if assessment == "direct":
+        assert decomposition["monitorability"] == "high"
+        central = next(s for s in saved if s["signal_type"] == "earnings_growth")
+        thesis = (await client.get(f"/api/theses/{thesis_id}", headers=auth_headers)).json()
+        assert thesis["interpretation"]["watch_hints"][0]["signal_id"] == central["id"]
+        confirm = await client.post(
+            f"/api/theses/{thesis_id}/decomposition/confirm",
+            json={"decomposition_id": decomposition["id"],
+                  "signals": [{"id": central["id"], "user_confirmed": False, "active": False}]},
+            headers=auth_headers,
+        )
+        assert confirm.status_code == 200
+        decomposition = (await client.get(f"/api/theses/{thesis_id}/decomposition", headers=auth_headers)).json()["decomposition"]
+    if assessment == "legacy":
+        assert response.json()["status"] == "confirmed"
+    expected = "high" if assessment == "legacy" else "medium"
+    assert decomposition["monitorability"] == expected
 
     thesis_response = await client.get(f"/api/theses/{thesis_id}", headers=auth_headers)
     interpretation = thesis_response.json()["interpretation"]
     assert interpretation is not None
-    assert interpretation["monitorability"] == "high"
+    assert interpretation["monitorability"] == expected
     assert interpretation["watch_hints"][0]["metric"] == "revenue_growth_yoy"
+    if assessment == "direct":
+        restored = await client.post(
+            f"/api/theses/{thesis_id}/decomposition/confirm",
+            json={"decomposition_id": decomposition["id"],
+                  "signals": [{"id": central["id"], "user_confirmed": True, "active": True}]},
+            headers=auth_headers,
+        )
+        assert restored.status_code == 200
+        thesis = (await client.get(f"/api/theses/{thesis_id}", headers=auth_headers)).json()
+        assert thesis["interpretation"]["monitorability"] == "high"
 
 
 async def test_decompose_with_mixed_direct_and_review_required_signals_returns_partially_confirmed(client, auth_headers, holding):

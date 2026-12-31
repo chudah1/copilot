@@ -4,11 +4,6 @@ from unittest.mock import AsyncMock
 
 from app.models.monitoring_gap import MonitoringGap
 
-def test_monitoring_gap_model_importable():
-    from app.models.monitoring_gap import MonitoringGap
-    assert MonitoringGap.__tablename__ == "monitoring_gaps"
-
-
 @pytest.mark.asyncio
 async def test_write_monitoring_gap_inserts_row(db):
     from app.services.monitoring_gap_writer import write_monitoring_gap

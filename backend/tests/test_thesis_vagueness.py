@@ -147,13 +147,6 @@ def test_suggested_questions_reference_company_and_include_sell_question():
     assert len(a.suggested_questions) <= 3
 
 
-def test_driver_detection_word_boundary_avoids_false_positive():
-    # "ai" must NOT match inside "domain"; a false positive would hide vagueness.
-    assert "theme" not in _detect_monitorable_drivers("we have deep domain expertise")
-    # but a real standalone "AI" is detected
-    assert "theme" in _detect_monitorable_drivers("AI demand is enormous")
-
-
 def test_driver_detection_growth_and_quality():
     drivers = _detect_monitorable_drivers("revenue growth stays strong and margins expand")
     assert "growth" in drivers

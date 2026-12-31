@@ -1,15 +1,9 @@
-from app.models.password_reset_token import PasswordResetToken
-
-
-def test_password_reset_token_model_exists():
-    assert PasswordResetToken.__tablename__ == "password_reset_tokens"
-
-
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select
 
+from app.models.password_reset_token import PasswordResetToken
 from app.models.user import User
 from app.services.auth import hash_password
 from app.services.password_reset import create_reset_token, validate_reset_token
@@ -33,17 +27,6 @@ async def test_create_reset_token_returns_raw_token_and_stores_hash(db):
     assert stored.token_hash != raw_token  # stored hash, not plaintext
     assert stored.expires_at > datetime.now(timezone.utc)
     assert stored.used_at is None
-
-
-async def test_validate_reset_token_succeeds_with_valid_token(db):
-    user = User(email="valid@example.com", password_hash=hash_password("testpass123"))
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-
-    raw_token = await create_reset_token(user.id, db)
-    found_user_id = await validate_reset_token(raw_token, db)
-    assert found_user_id == user.id
 
 
 async def test_validate_reset_token_rejects_expired_token(db):

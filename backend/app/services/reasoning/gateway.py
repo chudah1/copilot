@@ -131,10 +131,9 @@ class ThesisReasoningGateway:
             )
             if escalate:
                 logger.warning(
-                    "Provider %s escalation (%s) — raw_output: %s",
+                    "Provider %s escalation (%s)",
                     provider.name,
                     escalation_reason,
-                    result.raw_output,
                 )
                 last_failure = ReasoningResult(
                     success=False,
@@ -151,7 +150,9 @@ class ThesisReasoningGateway:
                 )
                 continue
 
-            normalized_output["monitorability"] = calibrated_monitorability(normalized_output)
+            normalized_output["monitorability"] = calibrated_monitorability(
+                normalized_output, payload=request.payload, raw_output=result.raw_output or {},
+            )
             result.normalized_output = normalized_output
             result.confidence = normalized_output.get("decomposition_confidence")
             result.status = "success"

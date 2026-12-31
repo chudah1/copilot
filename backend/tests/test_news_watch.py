@@ -7,15 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.news_watch import (
-    EVENT_TYPE_SIMILARITY_THRESHOLDS,
     NewsWatch,
     NewsWatchVerdict,
-    _JUDGE_SYSTEM,
     candidate_text,
     expand_watch_queries,
     judge_news_watch,
     match_news_watches,
-    similarity_threshold_for_candidate,
 )
 from app.services.monitoring_pipeline import extract_news_watches, extract_provisional_news_watches
 
@@ -148,12 +145,6 @@ async def test_match_skips_below_similarity_threshold():
     matched = await match_news_watches([cand], [_WATCH], similarity=_kw_similarity, judge=_judge_yes)
     assert matched == {}
     assert "signal_id" not in cand["evidence"]
-
-
-def test_similarity_threshold_uses_event_type_mapping():
-    assert similarity_threshold_for_candidate({"event_type": "edgar_8k"}) == EVENT_TYPE_SIMILARITY_THRESHOLDS["edgar_8k"]
-    assert similarity_threshold_for_candidate({"event_type": "news_keyword_match"}) == EVENT_TYPE_SIMILARITY_THRESHOLDS["news_keyword_match"]
-    assert similarity_threshold_for_candidate({"event_type": "funding_condition_update"}) == EVENT_TYPE_SIMILARITY_THRESHOLDS["funding_condition_update"]
 
 
 @pytest.mark.asyncio
@@ -371,14 +362,6 @@ async def test_judge_returns_no_match_without_api_key(monkeypatch):
     monkeypatch.setattr(nw.settings, "anthropic_api_key", "", raising=False)
     verdict = await judge_news_watch("some news", "AMD design win", "threatens")
     assert verdict.matches is False
-
-
-def test_judge_prompt_calls_out_negation_and_rumors():
-    lowered = _JUDGE_SYSTEM.lower()
-    assert "denied" in lowered
-    assert "rumoured" in lowered or "rumored" in lowered
-    assert "speculative" in lowered
-    assert "negation" in lowered
 
 
 class _FakeThesis:

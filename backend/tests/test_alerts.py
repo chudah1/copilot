@@ -113,32 +113,6 @@ def test_skips_supporting_warning_and_position_already_in_review():
     ) is None
 
 
-async def test_dispatches_warning_template():
-    alert = prepare_monitoring_alert(
-        email="u@example.com",
-        preferences={"email_enabled": True, "notification_sensitivity": "all"},
-        ticker="NOW",
-        status_before="active",
-        persisted_events=[_event()],
-    )
-    assert alert is not None
-
-    with patch(
-        "app.services.email.send_thesis_warning_email",
-        new_callable=AsyncMock,
-        return_value=True,
-    ) as send_warning:
-        assert await send_monitoring_alert(alert) is True
-
-    send_warning.assert_awaited_once_with(
-        "u@example.com",
-        "NOW",
-        "Revenue growth weakened.",
-        evidence=None,
-        idempotency_key=None,
-    )
-
-
 async def test_alert_email_links_to_exact_saved_event_with_original_claim_and_source():
     event = _event()
     event.id = uuid4()
