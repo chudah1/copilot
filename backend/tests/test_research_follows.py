@@ -15,6 +15,12 @@ from tests.test_quarterly_research import payload
 URL = "/api/research/following"
 
 
+async def assert_check_failed(client, headers, original):
+    [current] = (await client.get(URL, headers=headers)).json()
+    assert current["failed_at"] and current["failed_at"] >= original["checked_at"]
+    assert {**current, "failed_at": None} == original
+
+
 async def test_follow_stays_with_original_issuer_when_ticker_is_reused(
     client, auth_headers, db, test_user, job_session_factory,
 ):
@@ -28,16 +34,17 @@ async def test_follow_stays_with_original_issuer_when_ticker_is_reused(
         # Identical name, ticker, figures and dates. Only the SEC issuer has changed.
         load.return_value = ("2", facts)
         await refresh_follows()
-        assert (await client.get(URL, headers=auth_headers)).json() == [original]
+        await assert_check_failed(client, auth_headers, original)
         facts["facts"]["us-gaap"]["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]["USD"][3]["val"] += 10
         await refresh_follows()
         send.assert_not_awaited()
-        assert (await client.get(URL, headers=auth_headers)).json() == [original]
+        await assert_check_failed(client, auth_headers, original)
 
         load.return_value = ("0000000001", {**facts, "cik": 1})
         await refresh_follows()
         send.assert_awaited_once()
-        assert (await client.get(URL, headers=auth_headers)).json()[0]["latest"] != original["latest"]
+        [recovered] = (await client.get(URL, headers=auth_headers)).json()
+        assert recovered["latest"] != original["latest"] and recovered["failed_at"] is None
 
 
 async def test_follow_rejects_inconsistent_facts(client, auth_headers):
@@ -102,7 +109,11 @@ async def test_no_position_or_thesis_required(client, auth_headers, db, job_sess
         load.side_effect = TimeoutError()
         with pytest.raises(RuntimeError):
             await refresh_follows()
-        assert (await client.get(URL, headers=auth_headers)).json() == [latest]
+        await assert_check_failed(client, auth_headers, latest)
+        load.side_effect = None
+        await refresh_follows()
+        [recovered] = (await client.get(URL, headers=auth_headers)).json()
+        assert recovered["failed_at"] is None and recovered["checked_at"] > latest["checked_at"]
     assert await db.scalar(select(Holding.id)) is None
     assert await db.scalar(select(Thesis.id)) is None
     assert (await client.delete(URL + "/TEST", headers=auth_headers)).status_code == 204

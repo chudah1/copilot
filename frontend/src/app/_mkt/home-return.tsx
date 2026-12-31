@@ -2,49 +2,29 @@
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { useFollowing } from "@/components/research/use-following";
+import { ResearchLead, useResearchLead } from "@/components/research/research-return";
 import { ResearchStart } from "@/components/research/idea-search";
 import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
-import { comparedValues, featuredChange, figureUpdate, followingFeed, quietComparison } from "@/lib/following";
-import { figurePeriod } from "@/components/research/follow-figures";
 import { challengePath } from "@/lib/time-machine-challenge";
 import { SearchExamples } from "./stress-test-search";
 import styles from "./home.module.css";
 
 export function HomeResearch({ children }: { children: React.ReactNode }) {
-  const { data, error } = useFollowing();
-  const feed = !error && data?.length ? followingFeed(data) : null;
+  const { item, decision, missing, retry } = useResearchLead();
+  const returning = !!(item || decision);
   return <>
-    <p>Start with a question or look up a stock. {!feed && <span>No account needed.</span>}</p>
-    <ResearchStart ideaFirst={!feed}>
+    {returning ? <div className="mb-6">
+      <ResearchLead item={item} decision={decision} id="home-title" heading="h1" />
+    </div> : <>
+      <h1 id="home-title">Find the businesses<br />behind a trend.</h1>
+      <p>Start with a question or look up a stock. <span>No account needed.</span></p>
+    </>}
+    {missing && <p role="status">Some saved research didn’t load. <button className="underline" onClick={retry}>Retry</button></p>}
+    <ResearchStart ideaFirst={!returning}>
       {children}
-      {!feed && <SearchExamples />}
+      {!returning && <SearchExamples />}
     </ResearchStart>
-    {feed && <HomeShortcuts feed={feed} />}
   </>;
-}
-
-function HomeShortcuts({ feed }: { feed: ReturnType<typeof followingFeed> }) {
-  const week = useWeeklyChallenge();
-  const change = featuredChange(feed);
-  if (!change) {
-    const comparison = week && quietComparison(feed, week.weekIndex);
-    return <div className={styles.returning}>
-      {comparison && <Link href={comparison.href} prefetch={false}>{comparison.question}</Link>}
-      <Link href="/research">View companies you follow</Link>
-    </div>;
-  }
-  const { ticker, name, prior, latest } = change;
-  const [before, after] = comparedValues(prior, latest);
-  return <div className={styles.returning}>
-    <Link href={"/research?company=" + encodeURIComponent(ticker)} prefetch={false}>
-      <span>{name} · {latest.label}{" "}
-        {prior.value === latest.value ? "unchanged at " : <>{before} <span aria-hidden>→</span><span className="sr-only">to</span>{" "}</>}<strong>{after}</strong>
-      </span>
-    </Link>
-    <span>{prior.period_end === latest.period_end && figureUpdate(prior, latest) + " · "}{figurePeriod(latest)}</span>
-    {feed.updates.length > 1 && <Link href="/research">See updates from all {feed.updates.length} companies</Link>}
-  </div>;
 }
 
 export function WeeklyMystery() {

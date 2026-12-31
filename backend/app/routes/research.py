@@ -9,13 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import private_research_user
 from app.models.research_follow import ResearchFollow, figures_cik
 from app.models.user import User
-from app.services.activation import BrowserStage, after_save, decision_consent, measurement_allowed, record, visitor_from
-from app.schemas.research import FollowRequest, FollowResponse, FollowReview, ResearchTiming
+from app.services.activation import (
+    BrowserStage, after_save, decision_consent, measurement_allowed, record, return_consent, visitor_from,
+)
+from app.schemas.research import FollowRequest, FollowResponse, FollowReview, NextCheckRequest, ResearchTiming
 from app.schemas.research import CompanySearchRequest, CompanySearchResponse
 from app.services.research_follows import create_follow
+from app.services.following_email import changes, check_unavailable
 from app.schemas.research import CompanyProfile, CompanyResearchResponse, ResearchValuationResponse
 from app.schemas.research_idea import ResearchIdea, ResearchIdeaQuestion
 from app.services.company_research import build_company_research
@@ -71,7 +74,8 @@ async def research_idea(request: Request, body: ResearchIdeaQuestion):
 @limiter.limit("20/minute")
 async def activation(request: Request, body: BrowserMilestone, db: AsyncSession = Depends(get_db)):
     if visitor := visitor_from(request):
-        await record(db, visitor, body.stage, datetime.now(timezone.utc), decisions=decision_consent(request))
+        await record(db, visitor, body.stage, datetime.now(timezone.utc),
+                     decisions=decision_consent(request), returns=return_consent(request))
 
 
 @router.post("/timing", status_code=204)
@@ -85,7 +89,7 @@ async def research_timing(request: Request, body: ResearchTiming):
 
 
 @router.get("/following", response_model=list[FollowResponse])
-async def following(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def following(user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db)):
     return list(await db.scalars(select(ResearchFollow).where(
         ResearchFollow.user_id == user.id
     ).order_by(ResearchFollow.created_at.desc())))
@@ -103,7 +107,7 @@ def _existing_follow(row: ResearchFollow, body: FollowRequest) -> ResearchFollow
 
 @router.post("/following", response_model=FollowResponse)
 @limiter.limit("20/minute")
-async def follow(request: Request, body: FollowRequest, background_tasks: BackgroundTasks, user: User = Depends(get_current_user),
+async def follow(request: Request, body: FollowRequest, background_tasks: BackgroundTasks, user: User = Depends(private_research_user),
                  db: AsyncSession = Depends(get_db)):
     key = (user.id, body.ticker)
     existing = await db.get(ResearchFollow, key)
@@ -127,7 +131,7 @@ async def follow(request: Request, body: FollowRequest, background_tasks: Backgr
 @router.put("/following/{ticker}", response_model=FollowResponse)
 @limiter.limit("20/minute")
 async def change_questions(request: Request, ticker: str, body: FollowRequest,
-                           user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+                           user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db)):
     if not body.research or body.ticker != ticker:
         raise HTTPException(422, "Choose questions for this company.")
     replacement = await create_follow(user.id, body)
@@ -142,13 +146,29 @@ async def change_questions(request: Request, ticker: str, body: FollowRequest,
     row.notified = replacement.latest
     row.reviewed = replacement.reviewed
     row.checked_at = replacement.checked_at
+    row.failed_at = replacement.failed_at
+    await db.commit()
+    return row
+
+
+@router.put("/following/{ticker}/next-check", response_model=FollowResponse)
+async def set_next_check(
+    ticker: str, body: NextCheckRequest,
+    user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(ResearchFollow, (user.id, ticker), with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Company not followed.")
+    row.next_check = body.next_check
     await db.commit()
     return row
 
 
 @router.post("/following/{ticker}/review", response_model=FollowResponse)
-async def review_follow(ticker: str, body: FollowReview, user: User = Depends(get_current_user),
-                        db: AsyncSession = Depends(get_db)):
+async def review_follow(
+    request: Request, ticker: str, body: FollowReview, background_tasks: BackgroundTasks,
+    user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db),
+):
     row = await db.get(ResearchFollow, (user.id, ticker), with_for_update=True)
     if row is None:
         raise HTTPException(404, "Company not followed.")
@@ -156,14 +176,17 @@ async def review_follow(ticker: str, body: FollowReview, user: User = Depends(ge
         raise HTTPException(409, "A new check finished. Refresh to review the latest figures.")
     if row.verified_latest != row.latest:
         raise HTTPException(409, "We couldn’t verify that these figures belong to the company you followed.")
+    had_update = not check_unavailable(row, datetime.now(timezone.utc)) and bool(changes(row))
     row.reviewed = [new or old for new, old in zip(row.latest, row.reviewed, strict=True)]
-    row.notified = row.reviewed
+    row.mark_notified()
     await db.commit()
+    if had_update:
+        after_save(request, background_tasks, db, "update_reviewed")
     return row
 
 
 @router.delete("/following/{ticker}", status_code=204)
-async def unfollow(ticker: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def unfollow(ticker: str, user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db)):
     row = await db.get(ResearchFollow, (user.id, ticker))
     if row:
         await db.delete(row)

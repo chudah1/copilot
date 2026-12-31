@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { AppShell } from "@/components/layout/app-shell";
+import { IdeaEmailChoice, ideaEmail, useResearchPreferences } from "@/components/research/idea-email";
 import { UsagePreferences } from "@/components/usage-choice";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { PortfolioSummary, UserPreferences } from "@/types";
@@ -83,43 +84,47 @@ function Section({ label, children, disabled, id }: { label: string; children: R
 }
 
 export default function SettingsPage() {
-  const [prefs, setPrefs] = useState<UserPreferences>({
-    display_name: "",
-    digest_frequency: "weekly",
-    digest_day: "sunday",
-    digest_time: "17:00",
-    earnings_alerts: true,
-    following_alerts: false,
-    following_digest: false,
-    quarterly_review_reminders: true,
-    email_enabled: true,
-    notification_sensitivity: "all",
-    portfolio_currency: "GBP",
-  });
+  const { data, error: loadError, mutate, isValidating } = useResearchPreferences();
+  const [edits, setEdits] = useState<Partial<UserPreferences>>({});
   const [summary, setSummary] = useState<PortfolioSummary | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const loaded = !!data;
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get<UserPreferences>("/api/settings").then(value => {
-      setPrefs(value);
-      setLoaded(true);
-    }).catch(() => setError("Couldn’t load your preferences. Reload before making changes."));
     api.get<PortfolioSummary>("/api/portfolio/summary").then(setSummary).catch(() => null);
   }, []);
 
-  const set = <K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) =>
-    setPrefs((p) => ({ ...p, [key]: value }));
+  // Email links can land before the account settings and their anchors exist.
+  useEffect(() => {
+    if (!loaded || !window.location.hash) return;
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, [loaded]);
+
+  if (!data) return <AppShell>
+    <div className="mx-auto max-w-4xl px-5 py-8 sm:px-8">
+      <h1 className="mb-7 type-title text-3xl sm:text-4xl">Settings</h1>
+      {loadError ? <p role="alert">Couldn’t load your preferences.{" "}
+        <button type="button" className="underline" disabled={isValidating} onClick={() => void mutate()}>Retry</button>
+      </p> : <p role="status">Loading settings…</p>}
+    </div>
+  </AppShell>;
+  const prefs = { ...data, idea_email: ideaEmail(data), ...edits };
+
+  const set = <K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) => {
+    if (saving) return;
+    setSaved(false);
+    setEdits(previous => ({ ...previous, [key]: value }));
+  };
 
   const handleSave = async () => {
     setSaving(true);
     setError("");
     try {
-      // Topics are edited on Stories and Research, possibly in another tab.
-      const updated = await api.put<UserPreferences>("/api/settings", { ...prefs, story_topics: undefined });
-      setPrefs(updated);
+      // Never overwrite a choice made elsewhere in Research or Stories.
+      await mutate(() => api.put<UserPreferences>("/api/settings", edits), { revalidate: false });
+      setEdits({});
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch {
@@ -222,16 +227,20 @@ export default function SettingsPage() {
         </Section>
 
         <div id="following-emails" className="scroll-mt-28">
-          <Section label="Companies and ideas you follow" disabled={!prefs.email_enabled || !loaded}>
+          <Section label="Companies you follow" disabled={!prefs.email_enabled}>
             <Toggle checked={prefs.following_alerts} onChange={v => set("following_alerts", v)}
-              label="New filing figures"
-              description="One email after the daily check if a figure changes. Companies you follow separately also include new reporting periods." />
+              label="Email when company figures change"
+              description="One email after the daily check if a figure changes or a new reporting period is available." />
             <Toggle checked={prefs.following_digest} onChange={v => set("following_digest", v)}
-              label="Include Following in my digest"
-              description={prefs.digest_frequency === "none" ? "Choose a digest frequency above to receive this by email." : "Include companies you follow separately and a related story when available. Idea updates aren’t part of the digest."} />
+              label="Include companies in my digest"
+              description={prefs.digest_frequency === "none" ? "Choose a digest frequency above to receive this by email." : "Include company updates and a related story when available."} />
           </Section>
-          {!prefs.email_enabled && <p className="mt-2 text-sm">Turn on email updates above to receive Following emails.</p>}
+          {!prefs.email_enabled && <p className="mt-2 text-sm">Turn on email updates above to receive company emails.</p>}
         </div>
+
+        <Section id="idea-emails" label="Ideas you follow">
+          <IdeaEmailChoice prefs={prefs} value={prefs.idea_email} onChange={v => set("idea_email", v)} disabled={saving} />
+        </Section>
 
         {/* Alert toggles */}
         <Section label="Alerts" disabled={!prefs.email_enabled}>
@@ -270,8 +279,11 @@ export default function SettingsPage() {
         <UsagePreferences settings />
 
         <div className="sticky bottom-20 flex items-center justify-end gap-4 border-t border-border bg-background py-4 md:bottom-0">
+          {loadError && <p role="alert" className="text-sm text-destructive">Couldn’t load your preferences.{" "}
+            <button type="button" className="underline" disabled={isValidating} onClick={() => void mutate()}>Retry</button>
+          </p>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <button onClick={handleSave} disabled={saving || !loaded}
+          <button onClick={handleSave} disabled={saving || !!loadError || !Object.keys(edits).length} aria-live="polite"
             className="rounded-md bg-primary px-6 py-3 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50">
             {saving ? "Saving…" : saved ? "Saved" : "Save"}
           </button>

@@ -21,7 +21,7 @@ const questions = [
   ["Can I research a stock without an account?", "Yes. Search for a company and read its financial results for free. Create an account to save companies and see what changes."],
   ["Where do the numbers come from?", "The financial figures come from annual and quarterly reports filed with the US Securities and Exchange Commission (SEC). Open the source link next to a figure to check it yourself. Some companies and funds aren’t covered."],
   ["Do I need to own shares?", "No. Follow a company before you buy. If you already own shares, you can add them by hand, import a CSV or connect a supported broker in read-only mode."],
-  ["When will I hear from penKeep?", "You can get an email when a company you follow reports new figures, a weekly digest, or both. Choose in Settings. For holdings you monitor, we also flag evidence that challenges a reason you wrote down."],
+  ["When will I hear from penKeep?", "For ideas you follow, choose whether to see changes in the app, get an email when figures change, or include changes in your digest. Companies and holdings have separate email settings. You can pause emails at any time."],
   ["Will penKeep tell me what to buy?", "No. You can compare companies and explore risks, but penKeep doesn’t recommend trades or manage your money."],
 ];
 
@@ -33,7 +33,6 @@ export default function LandingPage() {
       <main>
         <section className={styles.hero} aria-labelledby="home-title">
           <div className={styles.intro}>
-            <h1 id="home-title">Find the businesses<br />behind a trend.</h1>
             <HomeResearch><StressTestSearch showExamples={false} /></HomeResearch>
           </div>
         </section>

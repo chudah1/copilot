@@ -2,6 +2,7 @@
 
 import { ArrowLeft, ArrowRight, ArrowUpRight, Bookmark, Check } from "lucide-react";
 import Link from "next/link";
+import { startSavedComparison } from "@/lib/saved-comparison";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
@@ -200,7 +201,8 @@ function Outline({ idea, draft = "", saved }: { idea: ResearchIdea; draft?: stri
     <section aria-labelledby="businesses">
       <div className={styles.toolbar}>
         <h2 id="businesses">{single ? "Company details" : "Companies to research"}</h2>
-        {!reports.some(r => r.mismatch) && <Link prefetch={false} className={styles.link} href={comparisonPath(idea.companies)}>
+        {!reports.some(r => r.mismatch) && <Link prefetch={false} className={styles.link} href={comparisonPath(idea.companies)}
+          onNavigate={saved && !single ? () => startSavedComparison(comparisonPath(idea.companies)) : undefined}>
           {single ? "Open company report" : "Compare figures"} <ArrowRight size={16} />
         </Link>}
       </div>

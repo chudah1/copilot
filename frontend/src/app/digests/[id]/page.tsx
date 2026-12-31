@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { api, fetcher } from "@/lib/api";
 import { useInvalidateDashboardOverview } from "@/lib/dashboard-overview";
 import { AppShell } from "@/components/layout/app-shell";
-import { currentDigestActions, digestStatusLabel, savedDigestActions } from "@/lib/digest-status";
+import { currentDigestActions, digestResearch, digestStatusLabel, savedDigestActions } from "@/lib/digest-status";
 import { formatDate } from "@/lib/utils";
 import type { DashboardOpenLoop, Digest, Holding, Thesis } from "@/types";
 
@@ -95,18 +95,19 @@ export default function DigestDetailPage() {
   }
 
   if (digest.content.digest_mode === "following") {
+    const research = digestResearch(digest.content);
     return <AppShell>
       <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-8">
         <Link href="/digests" className="text-sm text-primary underline underline-offset-4">Digest archive</Link>
-        <h1 className="type-title text-4xl">Companies you follow</h1>
+        <h1 className="type-title text-4xl">{research?.title ?? "Research digest"}</h1>
         <p className="text-sm text-muted-foreground">
-          {formatDate(digest.period_end)} · {digest.content.following_count} followed · {digest.sent_at ? "Emailed" : "Saved in your archive"}
+          {formatDate(digest.period_end)} · {research && research.summary + " · "}{digestStatusLabel(digest)}
         </p>
         <div className="product-panel break-words p-5 leading-relaxed sm:p-8 [&_a]:underline [&_a]:underline-offset-4 [&_h2]:mb-4 [&_h2]:text-xl"
           dangerouslySetInnerHTML={{ __html: digest.content.html ?? "" }} />
         <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
-          <Link href="/research">Open Following</Link>
-          <Link href="/settings#following-emails">Choose email updates</Link>
+          <Link href="/research">Open research</Link>
+          <Link href={research?.settings ?? "/settings#following-emails"}>Choose email updates</Link>
         </div>
       </div>
     </AppShell>;
@@ -174,7 +175,7 @@ export default function DigestDetailPage() {
         <details className="product-panel p-5 sm:p-7" open={saved.length === 0 || filingCount > 0}>
           <summary className="cursor-pointer text-base font-medium">
             Original report · {formatDate(digest.period_end)}
-            {filingCount > 0 && ` · ${filingCount} filing update${filingCount === 1 ? "" : "s"}`}
+            {filingCount > 0 && ` · ${filingCount} ${filingCount === 1 ? "company" : "companies"} with updates`}
           </summary>
           {content.html?.includes("digest-email-actions") && archived.map(item => (
             <p className="mt-4 text-sm leading-relaxed" key={item.action_key}>

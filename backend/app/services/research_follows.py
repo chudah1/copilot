@@ -11,7 +11,10 @@ from app.models.research_follow import ResearchFollow, figures_cik
 from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.models.user import User
 from app.services.user_preferences import get_user_prefs
-from app.services.following_email import changes, send_following_alert
+from app.services.following_email import (
+    changes, claim_delivery, delivery_keys, idea_changed, mark_delivered, send_following_alert,
+)
+from app.services.work_lease import release_lease
 from app.schemas.research import CompanyResearchResponse, FollowRequest
 from app.services.case_research import research_metadata
 from app.services.company_research import build_company_research
@@ -19,18 +22,6 @@ from app.services.edgar import get_company_facts
 from app.services.issuer_identity import company_cik
 
 logger = logging.getLogger(__name__)
-
-
-def idea_changed(track: IdeaTrack, *, alerts=False) -> bool:
-    """New dates alone aren't changes. A gap doesn't erase an unread comparison."""
-    if not track.latest or track.latest["value"] == track.reviewed["value"]:
-        return False
-    return not alerts or (track.failed_at is None and track.latest["value"] != track.notified["value"])
-
-
-def _alerts_enabled(user: User) -> bool:
-    prefs = get_user_prefs(user)
-    return prefs.email_enabled and prefs.following_alerts
 
 
 def latest_figures(ticker, company, period, reports):
@@ -77,7 +68,8 @@ def _check_idea(track: IdeaTrack, idea: dict, company, issuer: str, reports, now
     if issuer == track.verified_cik(idea):
         [latest] = compare_questions(track.ticker, company, [track.reviewed], reports)
     # A stale feed can also undo an *unreviewed* period or a later amendment.
-    if not latest or _filing_order(latest) < _filing_order(track.latest or track.reviewed):
+    if (not latest or figures_cik([latest]) != issuer
+            or _filing_order(latest) < _filing_order(track.latest or track.reviewed)):
         track.failed_at = now
         return
     track.latest = latest
@@ -118,8 +110,15 @@ async def create_follow(user_id, body: FollowRequest) -> ResearchFollow:
 
 async def _deliver_updates(user_id, issuers):
     async with async_session() as db:
+        key, token = await claim_delivery(db, user_id, datetime.now(timezone.utc))
+        if not token:
+            # A digest is in flight. Unsent changes remain eligible at the next refresh.
+            return True
         user = await db.get(User, user_id, with_for_update=True)
-        if not user or not _alerts_enabled(user):
+        if not user:
+            return True
+        prefs = get_user_prefs(user)
+        if not prefs.company_alerts_enabled and prefs.idea_delivery != "changes":
             return True
         # Re-read after refresh: a review, unfollow or second worker may have won.
         rows = await db.scalars(select(ResearchFollow).where(
@@ -127,7 +126,8 @@ async def _deliver_updates(user_id, issuers):
         ).order_by(ResearchFollow.ticker).with_for_update())
         # An idea can qualify for an email even if the ordinary follow belongs
         # to a previous owner of the same ticker (or vice versa).
-        pending = [row for row in rows if row.issuer_cik == issuers[row.ticker] and changes(row, alerts=True)]
+        companies = [row for row in rows if (prefs.company_alerts_enabled or prefs.company_digest_enabled)
+                     and row.issuer_cik == issuers[row.ticker] and changes(row, alerts=True)]
         tracks = await db.execute(
             select(IdeaTrack, SavedResearchIdea.idea)
             .join(SavedResearchIdea, SavedResearchIdea.id == IdeaTrack.idea_id)
@@ -135,16 +135,17 @@ async def _deliver_updates(user_id, issuers):
             .order_by(IdeaTrack.idea_id, IdeaTrack.ticker)
             .with_for_update(of=IdeaTrack)
         )
-        ideas = [(track, idea["title"]) for track, idea in tracks
-                 if track.verified_cik(idea) == issuers[track.ticker] and idea_changed(track, alerts=True)]
+        tracked = [(track, idea["title"]) for track, idea in tracks
+                   if prefs.idea_delivery != "app" and track.verified_cik(idea) == issuers[track.ticker]
+                   and idea_changed(track, alerts=True)]
+        pending = companies if prefs.company_alerts_enabled else []
+        ideas = tracked if prefs.idea_delivery == "changes" else []
         if not pending and not ideas:
             return True
         if not await send_following_alert(user, pending, ideas=ideas):
             return False
-        for row in pending:
-            row.notified = [new or old for new, old in zip(row.latest, row.notified or row.reviewed, strict=True)]
-        for track, _ in ideas:
-            track.notified = track.latest
+        mark_delivered(companies, tracked, delivery_keys(pending, ideas))
+        await release_lease(db, key, token)
         await db.commit()
         return True
 
@@ -171,14 +172,30 @@ async def _refresh_ticker(ticker):
         for row, user in rows:
             if row.issuer_cik != issuer or figures_cik(row.reviewed) != issuer:
                 # Keep the last good observation and timestamp, never rebind by ticker.
+                row.failed_at = now
                 continue
-            row.latest = compare_questions(ticker, company, row.reviewed, reports)
+            figures = compare_questions(ticker, company, row.reviewed, reports)
+            # A stale feed must not undo an unread amendment or roll back a
+            # figure we already emailed before a partial coverage gap.
+            for i, (new, prior, sent, old) in enumerate(zip(
+                figures, row.verified_latest, row.notified or row.reviewed, row.reviewed, strict=True
+            )):
+                if new and (
+                    figures_cik([new]) != issuer
+                    or _filing_order(new) < _filing_order(prior or sent or old)
+                ):
+                    figures[i] = None
+            if not any(figures):
+                row.failed_at = now
+                continue
+            row.latest = figures
             row.checked_at = now
-            if changes(row, alerts=True) and _alerts_enabled(user):
+            row.failed_at = None
+            if changes(row, alerts=True) and get_user_prefs(user).company_alerts_enabled:
                 changed_users.add(row.user_id)
         for track, user, idea in tracks:
             _check_idea(track, idea, company, issuer, reports, now)
-            if idea_changed(track, alerts=True) and _alerts_enabled(user):
+            if idea_changed(track, alerts=True) and get_user_prefs(user).idea_delivery == "changes":
                 changed_users.add(user.id)
         await db.commit()
     return issuer, changed_users
@@ -202,12 +219,14 @@ async def refresh_follows():
             # Preserve every last good comparison, including unreviewed changes.
             try:
                 async with async_session() as db:
-                    await db.execute(update(IdeaTrack).where(
-                        IdeaTrack.ticker == ticker, IdeaTrack.checked_at <= started
-                    ).values(failed_at=datetime.now(timezone.utc)))
+                    failed_at = datetime.now(timezone.utc)
+                    for model in (ResearchFollow, IdeaTrack):
+                        await db.execute(update(model).where(
+                            model.ticker == ticker, model.checked_at <= started
+                        ).values(failed_at=failed_at))
                     await db.commit()
             except Exception:
-                logger.exception("Could not record failed idea check for %s", ticker)
+                logger.exception("Could not record failed follow check for %s", ticker)
     failed_emails = 0
     for user_id, issuers in recipients.items():
         try:

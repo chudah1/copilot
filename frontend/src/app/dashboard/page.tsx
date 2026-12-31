@@ -34,6 +34,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { BlindSpotsSection } from "@/components/dashboard/blind-spots-section";
 import { DashboardActionCenter } from "@/components/dashboard/dashboard-action-center";
 import { FollowingList } from "@/components/research/following";
+import { ResearchLead, useReturningResearch } from "@/components/research/research-return";
 import { deriveDashboardCoach } from "@/lib/dashboard-coach";
 import { buildDashboardActionQueue, type DashboardAction } from "@/lib/dashboard-action-queue";
 import { toast } from "sonner";
@@ -153,6 +154,7 @@ function DashboardInner() {
   const { data: trend = null } = useSWR<PortfolioTrend>("/api/portfolio/summary/trend", fetcher);
   const { data: currentTheses, mutate: mutateTheses } = useSWR<Thesis[]>("/api/theses/current", fetcher);
   const { data: overview, mutate: mutateOverview } = useDashboardOverview();
+  const research = useReturningResearch();
   const { workspace = null, command_center: commandCenter = null, pulse, open_loops: openLoops = [] } = overview ?? {};
   const { data: coachMemory = null, mutate: mutateCoachMemory } = useSWR<DashboardCoachMemory>("/api/dashboard/coach-memory", fetcher);
   const { data: upcomingEarnings = [] } = useSWR<UpcomingEarnings[]>("/api/portfolio/upcoming-earnings", fetcher, { fallbackData: [] });
@@ -390,7 +392,15 @@ function DashboardInner() {
   if (!holdings || holdings.length === 0) {
     return (
       <div className="mx-auto max-w-6xl space-y-10 px-4 py-6 sm:px-8 sm:py-10">
-        <header className="relative isolate rounded-2xl border border-[#deddd0] bg-[#fcf6e8] px-3 pb-[clamp(6rem,15vw,12rem)] pt-10 text-center sm:px-8 sm:pt-16">
+        {research.loading ? <p role="status">Loading saved research…</p> : research.item ? <>
+          <ResearchLead item={research.item} heading="h1" />
+          <div className="flex flex-wrap items-center justify-between gap-5 [--forest:#12533d] [--muted:#525f56] [--rule:#dcdace]">
+            <ResearchStart><StressTestSearch showExamples={false} /></ResearchStart>
+            <Link href="/connect" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary hover:underline">
+              Add or import holdings <ArrowRight size={16} />
+            </Link>
+          </div>
+        </> : <header className="relative isolate rounded-2xl border border-[#deddd0] bg-[#fcf6e8] px-3 pb-[clamp(6rem,15vw,12rem)] pt-10 text-center sm:px-8 sm:pt-16">
           <div aria-hidden className="absolute inset-0 -z-10 rounded-[inherit] bg-[url('/harbour.webp')] bg-size-[100%_auto] bg-bottom bg-no-repeat [mask-image:linear-gradient(to_top,black_18%,transparent_65%)]" />
           <h1 className="type-title text-3xl sm:text-4xl">What would you like to research?</h1>
           <p className="mx-auto mb-6 mt-3 max-w-md text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
@@ -402,12 +412,14 @@ function DashboardInner() {
           <Link href="/connect" className="mt-3 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary hover:underline">
             Add or import holdings <ArrowRight size={16} />
           </Link>
-        </header>
-        <FollowingList includeSavedIdeas />
+        </header>}
+        <FollowingList includeSavedIdeas featured={research.item?.idea?.id} />
       </div>
     );
   }
 
+  const featured = overview && !openLoops.some(loop => loop.loop_type === "claim_review") &&
+    !dashboardActions.some(a => a.kind === "decision") ? research.item : null;
   // ── Main dashboard ───────────────────────────────────────────────────
   return (
     <div className="mx-auto flex max-w-7xl flex-col pb-12">
@@ -437,6 +449,7 @@ function DashboardInner() {
         <Allocation holdings={holdings} prices={livePrices} total={displayTotalValue} onPeek={setPeekHoldingId} />
       </header>
 
+      {featured && <div className="px-4 pt-6 sm:px-8"><ResearchLead item={featured} /></div>}
       {dashboardActions.length > 0 && (
         <div className="px-4 pt-6 sm:px-8">
           <DashboardActionCenter
@@ -689,7 +702,7 @@ function DashboardInner() {
         </div>
       </div>
 
-      <div className="order-2 px-4 sm:px-8 empty:hidden"><FollowingList /></div>
+      <div className="order-2 px-4 sm:px-8 empty:hidden"><FollowingList featured={featured?.idea?.id} /></div>
 
       {/* ── Position peek (slide-over) ───────────────────────────────── */}
       {(() => {

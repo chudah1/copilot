@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import secrets
 from asyncio import to_thread
 from typing import Optional
@@ -273,6 +273,15 @@ async def dev_login(
 @router.get("/me")
 async def me(user: User = Depends(get_current_user)):
     return {"id": str(user.id), "email": user.email}
+
+
+@router.post("/foreground", status_code=status.HTTP_204_NO_CONTENT)
+async def foreground_visit(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Suppress inactive reminders. Session probes and refreshes never call this."""
+    now = datetime.now(timezone.utc)
+    if user.last_foreground_at is None or user.last_foreground_at < now - timedelta(minutes=15):
+        user.last_foreground_at = now
+        await db.commit()
 
 
 @router.post("/forgot-password")

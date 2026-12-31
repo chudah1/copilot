@@ -34,6 +34,8 @@ class User(Base):
         TZDateTime(), nullable=True, default=None
     )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    # One operational timestamp to suppress reminders; no browsing history.
+    last_foreground_at: Mapped[datetime | None] = mapped_column(TZDateTime(), nullable=True)
 
     broker_connections = relationship("BrokerConnection", back_populates="user")
     holdings = relationship("Holding", back_populates="user")

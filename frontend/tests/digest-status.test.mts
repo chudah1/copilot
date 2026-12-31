@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentDigestActions } from "../src/lib/digest-status.ts";
+import { currentDigestActions, digestResearch } from "../src/lib/digest-status.ts";
 import type { DashboardOpenLoop, Digest, Holding, Thesis } from "../src/types/index.ts";
 
 const loop = {
@@ -12,6 +12,19 @@ const loop = {
   age_days: 9,
   cta_href: "/dashboard/positions/NOW?tab=monitoring&event=first",
 } as DashboardOpenLoop;
+
+test("digest summaries distinguish ideas from distinct issuers, including legacy company-only reports", () => {
+  assert.deepEqual(digestResearch({ idea_count: 1, company_count: 0, following_count: 2, following_updated_count: 1 }), {
+    title: "Ideas you follow", summary: "1 idea · 2 companies · 1 with updates", settings: "/settings#idea-emails",
+  });
+  assert.deepEqual(digestResearch({ idea_count: 2, company_count: 1, following_count: 2, following_updated_count: 2 }), {
+    title: "Ideas and companies you follow", summary: "2 ideas · 2 companies · 2 with updates", settings: "/settings#following-emails",
+  });
+  assert.deepEqual(digestResearch({ following_count: 1 }), {
+    title: "Companies you follow", summary: "1 company", settings: "/settings#following-emails",
+  });
+  assert.equal(digestResearch({}), null);
+});
 
 test("a historical follow-up uses its live link and disappears on closure, snooze or replacement", () => {
   const digest = { content: { open_loops: [{ ...loop, cta_href: "/dashboard/positions/NOW" }] } } as Digest;

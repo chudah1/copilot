@@ -2,6 +2,10 @@
 
 import { ArrowRight, ArrowUpRight, Bell, ChevronDown, Settings2 } from "lucide-react";
 import Link from "next/link";
+import { useCheckExposure } from "@/components/research/use-check-exposure";
+import { staleCheck } from "@/lib/check-receipt";
+import { NextCheck } from "@/components/research/next-check";
+import { ideaEmail, IdeaEmailPreference, useResearchPreferences } from "@/components/research/idea-email";
 import { useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { dateLabel } from "@/components/research/annual-trends";
@@ -19,7 +23,6 @@ import {
 } from "@/lib/research-ideas";
 import { metricValue, type ResearchQuestion } from "@/lib/research-intent";
 import { reportPath, type ResearchSnapshot } from "@/lib/research-report";
-import type { UserPreferences } from "@/types";
 import { ExampleUpdate } from "./example-update";
 import styles from "./idea-follow.module.css";
 
@@ -34,22 +37,6 @@ export function useIdeaReport(idea: ResearchIdea, index: number, tracks?: IdeaTr
 }
 
 export type IdeaReport = ReturnType<typeof useIdeaReport>;
-
-function useEmailStatus() {
-  const { sessionVersion } = useAuth();
-  const { data, error } = useSWR(["/api/settings", sessionVersion],
-    () => api.get<UserPreferences>("/api/settings"), { shouldRetryOnError: false });
-  return !data || error ? null : data.email_enabled && data.following_alerts;
-}
-
-function EmailStatus() {
-  const enabled = useEmailStatus();
-  return <Link className={styles.email} href="/settings#following-emails">
-    <Bell size={14} />
-    {enabled === null ? "Email settings" : enabled ? "Email updates on" : "Email updates off"}
-    <ArrowRight size={14} />
-  </Link>;
-}
 
 const optionId = (q: ResearchQuestion) => q.period + ":" + q.key;
 
@@ -96,7 +83,8 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
   const [stopping, setStopping] = useState(false);
   const [previous, setPrevious] = useState<SavedIdea>();
   const [error, setError] = useState("");
-  const email = useEmailStatus();
+  const { data: prefs, error: settingsError } = useResearchPreferences();
+  const email = prefs?.email_enabled && !settingsError ? ideaEmail(prefs) : "app";
   const tracks = saved?.tracks ?? [];
   const paused = saved?.unverified_tickers ?? [];
   const editing = tracks.length > 0 || paused.length > 0;
@@ -161,7 +149,8 @@ function FollowForm({ idea, reports, saved, close, apply, busy, setBusy }: {
         : editing ? "Choose at least one figure, or stop following this idea." : "You need at least one available figure to follow this idea."
         : editing ? "Changing a figure starts a new comparison for that company."
         : (saved ? "" : "This also saves your idea. ") + "Each figure covers the whole business."}
-        {!!selections.length && email && " Your email alerts will include these changes."}</p>
+        {!!selections.length && email === "changes" && " We’ll email you when figures change."}
+        {!!selections.length && email === "digest" && prefs?.digest_frequency !== "none" && " Your digest will include updates."}</p>
     </>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {previous && <PreviousAnswer row={previous} />}
@@ -194,7 +183,9 @@ function TrackedRow({ company, track }: { company: IdeaCompany; track: IdeaTrack
   const changed = hasIdeaChange(track);
   const [before, after] = comparedValues(reviewed, current);
   const revised = changed && reviewed.period_end === current.period_end;
-  return <article className={styles.row}>
+  const missing = track.failed_at || !latest || staleCheck(track.checked_at);
+  const exposure = useCheckExposure(missing ? "seen_gap" : changed ? "seen_update" : "seen_quiet");
+  return <article ref={exposure} className={styles.row}>
     <div>
       <a className={styles.name} href={"#company-" + company.ticker}>{company.name}</a>
       <span>{current.label} · {revised ? figurePeriod(current) : current.period === "annual" ? "Financial year" : "12 months"}</span>
@@ -213,7 +204,7 @@ function TrackedRow({ company, track }: { company: IdeaCompany; track: IdeaTrack
       <span>Checked {dateLabel(track.checked_at.slice(0, 10))}</span>
       <Sources current={current} prior={changed ? reviewed : undefined} />
     </div>
-    {(track.failed_at || !latest) && <p className={styles.gap}>
+    {missing && <p className={styles.gap}>
       We couldn’t verify the latest filing. This is the last figure we could confirm.
     </p>}
     {changed && <p className={styles.check}><strong>Revisit:</strong> {company.check}</p>}
@@ -229,10 +220,11 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [reviewed, setReviewed] = useState(false);
   const tracks = saved?.tracks ?? [];
   const changes = tracks.filter(hasIdeaChange);
-  const hasGaps = tracks.some(t => t.failed_at || !t.latest);
   const paused = saved?.unverified_tickers ?? [];
+  const hasGaps = paused.length > 0 || tracks.some(t => t.failed_at || !t.latest || staleCheck(t.checked_at));
   const following = tracks.length > 0 || paused.length > 0;
   const single = idea.companies.length === 1;
 
@@ -258,7 +250,9 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
     try {
       const items = changes.map(({ ticker, checked_at }) => ({ ticker, checked_at }));
       apply(await api.post<SavedIdea>(ideasEndpoint + "/" + saved.id + "/review", { items }));
-      setFeedback("Reviewed. We’ll use these results for the next comparison.");
+      const baselines = changes.map(t => t.ticker + " " + t.latest!.label.toLowerCase() + " (" + metricValue(t.latest!) + ")");
+      setFeedback("Reviewed. We’ll compare the next filing with " + baselines.join(" and ") + ".");
+      setReviewed(true);
     } catch {
       setError("We couldn’t confirm the review. Check the latest figures and try again.");
       void mutate([ideasEndpoint, saved.id, sessionVersion]);
@@ -272,11 +266,12 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
     </button>
     {open && <FollowForm idea={idea} reports={reports} saved={saved} busy={busy} setBusy={setBusy} close={() => toggle(false)}
       apply={row => {
+        setReviewed(false);
         setFeedback(row.tracks?.length ? "We’ll check filings daily and show changes here." : "Stopped following. Your idea is still saved.");
         apply(row);
       }} />}
   </Dialog>;
-  if (!following) return <div className={styles.start}>
+  if (!following) return <><div className={styles.start}>
     <div>
       <strong>See what changes</strong>
       <p role="status">{feedback || (single ? "Choose a figure and we’ll check it daily against new filings." : saved
@@ -295,7 +290,9 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
         }}>Follow idea <ArrowRight size={15} /></Link>}
     </div>
     {error && <p role="alert">{error}</p>}
-  </div>;
+  </div>
+    {saved?.next_check && <NextCheck saved={saved} />}
+  </>;
   return <section className={styles.watch} aria-label="Following this idea">
     <div className={styles.heading}>
       <h2>{!tracks.length ? "Following paused" : changes.length ? "What changed" : single ? "Figure you follow" : "Figures you follow"}</h2>
@@ -306,7 +303,7 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
     </p>}
     {!!tracks.length && <p role="status" className={styles.help}>
       {changes.length ? "After your review, we’ll use the latest results for the next comparison."
-        : hasGaps ? "We couldn’t check all the latest results." : feedback || "No change from what you saved."}
+        : reviewed ? feedback : hasGaps ? "We couldn’t check all the latest results." : feedback || "No change from what you saved."}
     </p>}
     <div className={styles.table}>
       {[...changes, ...tracks.filter(t => !hasIdeaChange(t))].map(track => {
@@ -315,11 +312,12 @@ export function IdeaFollow({ idea, draft, reports, saved, startOpen = false }: {
       })}
     </div>
     <div className={styles.foot}>
-      <EmailStatus />
+      <IdeaEmailPreference key={sessionVersion} />
       {!!changes.length && <Button loading={busy} onClick={review}>
         {changes.length > 1 ? "Mark all as reviewed" : "Mark as reviewed"}
       </Button>}
     </div>
+    {saved && <NextCheck saved={saved} reviewed={reviewed} />}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

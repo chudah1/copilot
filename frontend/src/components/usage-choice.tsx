@@ -15,7 +15,7 @@ function Explanation() {
   return (
     <p className="text-sm leading-relaxed text-muted-foreground">
       With your permission, we use a random browser ID for 90 days to count visits, reports, signups,
-      follows, saved reasons, checks, reviews and decisions. We group counts by the investing style
+      follows, saved reasons, checks, comparisons, reviews and decisions when you return. We group counts by the investing style
       you choose and time your first report and follow.{" "}
       <Link className="text-primary underline underline-offset-2" href="/privacy#usage">How it works</Link>
     </p>

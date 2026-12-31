@@ -98,6 +98,29 @@ async def test_open_loops_endpoint_derives_claim_review_and_review_overdue_loops
 
 
 @pytest.mark.asyncio
+async def test_closed_position_drops_out_of_open_reviews_but_fractional_position_remains(
+    client, auth_headers, db, test_user
+):
+    for ticker, quantity in (("EXIT", 0), ("LIVE", 0.1)):
+        holding = Holding(user_id=test_user.id, ticker=ticker, name=ticker, quantity=quantity, average_cost_basis=80)
+        thesis = Thesis(user_id=test_user.id, holding=holding, status="needs_review", why_own_it="Customers renew.")
+        db.add(MonitoringEvent(
+            holding=holding, thesis=thesis, event_type="edgar_8k", severity="thesis_breaking",
+            verdict="threatens", title="Contract ended", summary="A customer cancelled their contract.",
+        ))
+    await db.commit()
+
+    reviews = await client.get("/api/dashboard/open-loops", headers=auth_headers)
+    assert reviews.status_code == 200
+    assert [item["ticker"] for item in reviews.json() if item["loop_type"] == "claim_review"] == ["LIVE"]
+    assert all(item["ticker"] != "EXIT" for item in reviews.json())
+
+    overview = await client.get("/api/dashboard/overview", headers=auth_headers)
+    assert overview.status_code == 200
+    assert overview.json()["open_loops"] == reviews.json()
+
+
+@pytest.mark.asyncio
 async def test_open_loops_endpoint_derives_quarterly_uncertainty_loop(
     client, auth_headers, db, test_user
 ):

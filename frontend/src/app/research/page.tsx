@@ -7,13 +7,14 @@ import { useAuth } from "@/lib/auth";
 import { FollowingList, useFollowing } from "@/components/research/following";
 import { SavedIdeas, useSavedIdeas } from "@/components/research/saved-ideas";
 import { ResearchStart } from "@/components/research/idea-search";
+import { ResearchLead, useResearchLead } from "@/components/research/research-return";
 import { StoryShelf } from "@/components/stories/story-library";
 import { startResearch } from "@/lib/research-timing";
 import { hasIdeaChange } from "@/lib/research-ideas";
 import { StressTestSearch } from "../_mkt/stress-test-search";
 import styles from "./research.module.css";
 
-function ResearchLibrary() {
+function ResearchLibrary({ featured }: { featured?: string }) {
   const ticker = useSearchParams().get("company")?.toUpperCase();
   const { isAuthenticated, isLoading } = useAuth();
   const { data } = useFollowing();
@@ -21,9 +22,9 @@ function ResearchLibrary() {
   if (!ticker || !/^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(ticker)) {
     const ideasFirst = ideas.data?.some(row => row.tracks?.some(hasIdeaChange));
     return <>
-      {ideasFirst && <SavedIdeas />}
+      {ideasFirst && <SavedIdeas featured={featured} />}
       <FollowingList full />
-      {!ideasFirst && <SavedIdeas />}
+      {!ideasFirst && <SavedIdeas featured={featured} />}
     </>;
   }
   if (isLoading) return <p role="status">Loading companies…</p>;
@@ -40,13 +41,18 @@ function ResearchLibrary() {
   </>;
 }
 
-export default function ResearchLandingPage() {
+function ResearchContent() {
+  const company = useSearchParams().get("company");
+  const { item, decision } = useResearchLead();
   const { data, isLoading, error } = useFollowing();
   const ideas = useSavedIdeas();
-  const returning = Boolean(data?.length || ideas.data?.length || isLoading || error);
+  const returning = Boolean(decision || data?.length || ideas.data?.length || isLoading || error || ideas.error);
   useEffect(() => { startResearch(); }, []);
 
   return <div className={styles.page}>
+    {!company && (item || decision) && <div className="mb-7">
+      <ResearchLead item={item} decision={decision} />
+    </div>}
     <header className={returning ? styles.compact : styles.intro}>
       <div>
         <h1>{returning ? "Research" : "Understand the business before you invest."}</h1>
@@ -54,7 +60,11 @@ export default function ResearchLandingPage() {
       </div>
       <ResearchStart><StressTestSearch showExamples={!returning} /></ResearchStart>
     </header>
-    <Suspense><ResearchLibrary /></Suspense>
+    <ResearchLibrary featured={company ? undefined : item?.idea?.id} />
     <StoryShelf />
   </div>;
+}
+
+export default function ResearchLandingPage() {
+  return <Suspense><ResearchContent /></Suspense>;
 }

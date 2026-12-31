@@ -9,7 +9,7 @@ export function safeAuthRedirect(
   try {
     const base = new URL("https://penkeep.local");
     const destination = new URL(candidate, base);
-    if (destination.origin !== base.origin) return fallback;
+    if (destination.origin !== base.origin || destination.pathname.startsWith("//")) return fallback;
     return `${destination.pathname}${destination.search}${destination.hash}`;
   } catch {
     return fallback;

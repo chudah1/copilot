@@ -63,6 +63,35 @@ def delivery(monkeypatch, job_session_factory):
     return send
 
 
+async def test_partial_refresh_alerts_only_on_confirmed_figures_and_keeps_the_other_cursor(
+    db, test_user, delivery, monkeypatch, client, auth_headers,
+):
+    test_user.preferences = {"following_alerts": True}
+    row = follow(test_user)
+    row.questions = row.reviewed = [figure(), figure()]
+    row.notified = row.latest = [figure(16, "2026-03-31"), figure()]
+    db.add(row)
+    await db.commit()
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [figure(9), figure(15)])
+    await follows.refresh_follows()
+    await db.refresh(row)
+    assert row.failed_at is None and row.latest == [None, figure(15)]
+    delivery.assert_awaited_once()
+    assert "15.00%" in delivery.await_args.args[3] and "9.00%" not in delivery.await_args.args[3]
+    assert row.notified == [figure(16, "2026-03-31"), figure(15)]
+    response = await client.post("/api/research/following/TEST/review", headers=auth_headers,
+                                 json={"checked_at": row.checked_at.isoformat()})
+    assert response.status_code == 200
+    await db.refresh(row)
+    assert row.reviewed == [figure(), figure(15)]
+    assert row.notified == [figure(16, "2026-03-31"), figure(15)]
+    # The last sent amendment still protects against a second stale response.
+    await follows.refresh_follows()
+    await db.refresh(row)
+    assert row.latest == [None, figure(15)]
+    delivery.assert_awaited_once()
+
+
 async def test_group_retry_and_independent_review(db, test_user, delivery):
     test_user.preferences = {"following_alerts": True}
     row = follow(test_user)
@@ -86,6 +115,35 @@ async def test_group_retry_and_independent_review(db, test_user, delivery):
     await db.refresh(row)
     assert row.notified == row.latest == [figure(14)]
     assert row.reviewed == [figure()] and email.changes(row)
+
+
+@pytest.mark.parametrize("new", [None, figure(9), figure(8, "2026-03-31")])
+async def test_missing_or_older_filings_cannot_hide_an_unread_amendment_or_alert(
+    db, test_user, delivery, monkeypatch, new,
+):
+    test_user.preferences = {"following_alerts": True}
+    prior = figure(16, "2026-03-31")
+    prior["sources"][0]["filed_at"] = "2026-05-03"
+    row = follow(test_user, current=prior)
+    db.add(row)
+    await db.commit()
+    checked = row.checked_at
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [new])
+    await follows.refresh_follows()
+    await db.refresh(row)
+    assert row.failed_at and row.checked_at == checked and row.latest == [prior]
+    assert row.reviewed == [figure()] and row.notified is None
+    # Delivery re-reads pending rows, even if an earlier successful check
+    # had already selected this user and ticker before the outage.
+    assert await follows._deliver_updates(test_user.id, {"TEST": "1"})
+    delivery.assert_not_awaited()
+    monkeypatch.setattr(follows, "compare_questions", lambda *args: [prior])
+    await follows.refresh_follows()
+    await db.refresh(row)
+    assert row.failed_at is None and row.latest == row.notified == [prior]
+    delivery.assert_awaited_once()
+    await follows.refresh_follows()
+    delivery.assert_awaited_once()
 
 
 async def test_opt_in_skips_backlog_and_respects_master(db, test_user, delivery, client, auth_headers, monkeypatch):
@@ -154,6 +212,26 @@ async def test_disabled_following_cancels_pending_digest(db, test_user, digest_s
     await db.refresh(row)
     assert row.status == "cancelled"
     assert (await db.scalars(select(Digest))).one().status == "ready"
+
+
+async def test_digest_does_not_relabel_failed_checks_as_fresh_or_quiet(db, test_user, digest_send):
+    test_user.preferences = {"following_digest": True}
+    row = follow(test_user, current=figure(14))
+    row.failed_at = datetime.now(timezone.utc)
+    db.add(row)
+    await db.commit()
+    await builder.run_digest_builder()
+    content = (await db.scalars(select(Digest))).one().content
+    assert content["following_updated_count"] == 0
+    assert "No unread" not in content["headline"]
+    assert "14.00%" not in content["html"]
+    assert "Last successful check" in content["html"]
+    # A different company's genuine update should not hide this failure.
+    other = follow(test_user, "OTHER", current=figure(15))
+    other.checked_at = datetime.now(timezone.utc)
+    tickers, preview, html = email.render_following([row, other])
+    assert tickers == ["OTHER"] and "OTHER" in preview
+    assert "Last successful check" in html and "14.00%" not in html
 
 
 async def test_follow_only_preview_and_weekly(db, test_user, digest_send, client, auth_headers):
@@ -225,7 +303,7 @@ async def test_briefing_highlights_unread_without_changing_review_state(db, test
     assert "company=AAA" not in html and "1 other company" in html
     assert "Revised" in html and "&lt;script&gt;" in html and "<script>" not in html
     await db.refresh(changed)
-    assert changed.notified is None and changed.reviewed == [figure()]
+    assert changed.notified == changed.latest and changed.reviewed == [figure()]
     digest_send.assert_awaited_once()
 
 

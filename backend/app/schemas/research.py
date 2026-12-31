@@ -58,6 +58,19 @@ class FollowReview(BaseModel):
     checked_at: datetime
 
 
+class NextCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    next_check: str | None = Field(max_length=240)
+
+    @field_validator("next_check")
+    @classmethod
+    def single_line(cls, value: str | None) -> str | None:
+        if value and (len(value.splitlines()) > 1 or "\x00" in value):
+            raise ValueError("Keep your next check to one line.")
+        return value or None
+
+
 class ResearchTiming(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stage: Literal["report", "following"]
@@ -67,10 +80,12 @@ class ResearchTiming(BaseModel):
 class FollowResponse(BaseModel):
     ticker: str
     company_name: str
+    next_check: str | None = None
     questions: list[dict]
     reviewed: list[dict]
     latest: list[dict | None] = Field(validation_alias="verified_latest")
     checked_at: datetime
+    failed_at: datetime | None = None
     created_at: datetime
 
 

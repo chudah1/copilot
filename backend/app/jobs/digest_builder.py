@@ -16,10 +16,11 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.onboarding_draft import OnboardingDraft
 from app.models.onboarding_state import OnboardingState
 from app.models.research_follow import ResearchFollow
+from app.models.saved_research_idea import SavedResearchIdea
 from app.services.user_preferences import get_user_prefs
 from app.services.digest_schedule import delivery_window
 from app.services.digest_story import pick_digest_story
-from app.services.following_email import render_following
+from app.services.following_email import check_unavailable, digest_receipt, idea_changed, render_following
 from app.models.thesis import Thesis
 from app.models.thesis_claim import ThesisClaim
 from app.models.thesis_decomposition import ThesisDecomposition
@@ -1139,30 +1140,49 @@ async def build_and_persist_user_digest(
     if send_email and (not prefs.email_enabled or prefs.digest_frequency == "none"):
         return None
     follows = []
-    if not send_email or prefs.following_digest:
+    if not send_email or prefs.company_digest_enabled:
         follows = list(await db.scalars(select(ResearchFollow).where(
             ResearchFollow.user_id == user_id
         ).order_by(ResearchFollow.ticker)))
-    if not holdings and (not follows or (send_email and not update_streak)):
+    ideas = []
+    # The first portfolio email is not the scheduled digest a follower selected.
+    if not send_email or (update_streak and prefs.idea_delivery == "digest"):
+        saved = await db.scalars(select(SavedResearchIdea).where(
+            SavedResearchIdea.user_id == user_id, SavedResearchIdea.tracks.any(),
+        ).order_by(SavedResearchIdea.id))
+        ideas = [
+            (track, row.idea["title"]) for row in saved for track in row.verified_tracks
+            if not send_email or (not check_unavailable(track, now) and idea_changed(track, alerts=True))
+        ]
+    if not holdings and (not (follows or ideas) or (send_email and not update_streak)):
         return None
-    tickers, preview, research_html = render_following(follows)
+    tickers, preview, research_html = render_following(follows, ideas=ideas, delivery=send_email, now=now)
     updated = len(tickers)
     story = await pick_digest_story(db, user_id, follows, prefs.story_topics, now)
-    research_content = {"following_count": len(follows), "following_updated_count": updated, "story": story}
-    research_summary = "No unread filing updates."
+    symbols = sorted({row.ticker for row in follows} | {track.ticker for track, _ in ideas})
+    research_content = {
+        "following_count": len(symbols), "following_updated_count": updated, "story": story,
+        "company_count": len(follows), "idea_count": len({track.idea_id for track, _ in ideas}),
+    }
+    section = "Research you follow" if ideas else "Companies you follow"
+    research_summary = "No new filing updates."
+    has_gap = any(check_unavailable(row, now) or not all(row.verified_latest) for row in follows)
+    has_gap |= any(check_unavailable(track, now) or not track.latest for track, _ in ideas)
+    if has_gap:
+        research_summary = "We couldn’t check all the figures you follow."
     if updated:
         names = ", ".join(tickers[:3])
         if updated > 3:
             names += f" and {updated - 3} more"
         research_summary = f"Unread filing updates: {names}"
     if not holdings:
-        subject = research_summary if updated else f"Following: {', '.join(row.ticker for row in follows[:3])}"
-        if not updated and len(follows) > 3:
-            subject += f" and {len(follows) - 3} more"
+        subject = research_summary if updated else f"Following: {', '.join(symbols[:3])}"
+        if not updated and len(symbols) > 3:
+            subject += f" and {len(symbols) - 3} more"
         body = f"<h2>{escape(research_summary)}</h2>"
         story_html = _story_html(story)
         body += (research_html + story_html if updated
-                 else story_html + _section_label("Latest figures") + research_html)
+                 else story_html + _section_label(section if has_gap else "Latest figures") + research_html)
         summary = preview or (story["title"] if story else subject)
         digest = Digest(
             user_id=user.id, period_start=period_start, period_end=period_end,
@@ -1175,7 +1195,7 @@ async def build_and_persist_user_digest(
         )
         db.add(digest)
         await db.flush()
-        return await _queue_digest(db, user, digest, send_email=send_email)
+        return await _queue_digest(db, user, digest, send_email=send_email, follows=follows, ideas=ideas)
 
     holdings_by_id = {holding.id: holding for holding in holdings}
     thesis_by_holding = await _load_latest_theses_by_holding(db, list(holdings_by_id))
@@ -1364,15 +1384,15 @@ async def build_and_persist_user_digest(
         mirror=mirror,
         reviewed_but_dropped=reviewed_drops,
         now=now,
-        filing_updates=(_section_label(research_summary if reasons_flagged else "Companies you follow") + research_html)
+        filing_updates=(_section_label(research_summary if reasons_flagged else section) + research_html)
         if updated else "",
         review_first=bool(reasons_flagged),
         period=period,
     )
 
     html_content += _story_html(story)
-    if follows and not updated:
-        html_content += _section_label("Companies you follow") + f"<p>{research_summary}</p>" + research_html
+    if (follows or ideas) and not updated:
+        html_content += _section_label(section) + f"<p>{research_summary}</p>" + research_html
 
     digest = Digest(
         user_id=user.id,
@@ -1428,10 +1448,10 @@ async def build_and_persist_user_digest(
         for event in events:
             event.included_in_digest_id = digest.id
 
-    return await _queue_digest(db, user, digest, send_email=send_email)
+    return await _queue_digest(db, user, digest, send_email=send_email, follows=follows, ideas=ideas)
 
 
-async def _queue_digest(db, user, digest, *, send_email):
+async def _queue_digest(db, user, digest, *, send_email, follows, ideas):
     html_content = digest.content["html"]
     subject = digest.content["subject_line"]
     headline = digest.content["headline"]
@@ -1440,22 +1460,27 @@ async def _queue_digest(db, user, digest, *, send_email):
         if digest.content.get("action_queue") and any(
             loop["loop_type"] == "claim_review" for loop in digest.content["open_loops"]
         ):
-            # Keep a decision email short. The saved digest still contains
-            # the full report, including the evidence and filing details.
+            # Keep the decision first. Only include comparisons that will
+            # count as delivered, not the rest of the weekly report.
             report = f"{settings.frontend_url.rstrip('/')}/digests/{digest.id}"
             filing_count = digest.content["following_updated_count"]
             filing_note = f" · {filing_count} filing update{'s' if filing_count != 1 else ''}" if filing_count else ""
+            comparisons = ""
+            if filing_count:
+                _, _, comparisons = render_following(follows, ideas=ideas, alerts=True, now=digest.period_end)
             html_content = (
                 f'<h2>{escape(headline)}</h2>'
                 + _render_action_queue(digest.content["action_queue"])
                 + f'<p>{escape(digest.content["monitoring_receipt"])}</p>'
                 + f'<a href="{escape(report)}" style="color:{_DZ["accent_deep"]};">'
                 + f'Open the full report{filing_note} &rarr;</a>'
+                + comparisons
             )
         await enqueue_email(
             db, kind="digest", user_id=user.id, key=f"digest:{digest.id}", digest_id=digest.id,
             payload={
                 "subject": subject,
+                "research": digest_receipt(follows, ideas, now=digest.period_end),
                 "html": _wrap_email_shell(html_content, headline=headline, preheader=subject),
             },
         )

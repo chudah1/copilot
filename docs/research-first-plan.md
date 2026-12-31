@@ -218,16 +218,18 @@ The prompts compare business figures, not stock returns or investment skill.
 
 ### Phase 9: weekly briefing
 
-- Use the existing digest schedule and the opt-in for Following. Include
-  followed companies without requiring a portfolio. If the reader owns
-  shares, send one combined digest. Choosing topics never enables email.
+- The same digest schedule covers holdings, followed companies and followed
+  ideas. Company and idea email choices are independent. For ideas, choose
+  in-app updates, change emails or digest updates. If ideas are the only
+  content, skip the email when there are no changes. Choosing topics never
+  enables email.
 - Lead with unread filing comparisons, except when a position needs review.
   Compare against the last figures the reader reviewed, not the last email.
   Keep the reporting dates, source links and gaps in coverage visible.
 - Include at most one related business story. Use the same topic, company
   and metric connections as Research, skipping the last emailed pick. Omit
   the story when nothing fits. Previewing saves a copy without sending it
-  or marking any figures as reviewed.
+  or marking any figures as reviewed, even when email or digests are paused.
 - When stories or connections change, run `node scripts/digest-stories.mts`
   from `frontend` and commit the generated index with the editorial changes.
   The frontend test checks that the separately deployed worker has the same
@@ -477,8 +479,22 @@ Run `alembic upgrade head` from the backend before release. The existing
 `research_follows` job must be running on the [scheduler](../README.md#operating-the-backend).
 It shares SEC requests across all users and ideas but keeps review history separate.
 A later reporting date alone does not create an idea update. Failed checks retain the
-last verified data and show a gap. The existing opt-in filing alert groups changes in
-one email; sending it never marks anything reviewed. The [weekly decision queue](stickiness-phases.md) is separate.
+last verified data and show a gap. Checks older than 48 hours are also incomplete.
+The [weekly decision queue](stickiness-phases.md) is separate.
+
+New followers see updates in the app unless they choose email. People who already
+received combined company and idea alerts keep that choice. A company digest
+alone never opts anyone into idea emails. Changing the delivery option starts
+with the figures already on screen, without emailing a backlog. The daily alert
+and scheduled digest share a delivery record; sending a figure does not mark it
+reviewed. A queued email that no longer matches the person's choices or figures
+is cancelled. The saved report stays in the archive.
+
+Before the pilot, check the deployed `FRONTEND_URL`, the existing mail configuration
+and the scheduler. Use a test mailbox to check one filing in both a followed
+company and a followed idea, then pause mail and preview the digest in the app.
+Keep the [return measures](decision-metrics.md) separate from email delivery;
+no email-open tracking is required.
 
 ### How public questions are answered
 

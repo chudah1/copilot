@@ -53,7 +53,17 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   t.after(() => browser.close());
   const page = await browser.newPage({ baseURL, viewport: { width: 375, height: 812 } });
-  await page.addInitScript(() => localStorage.setItem("penkeep_access_token", "test-session"));
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", error => t.diagnostic(error.message));
+  await page.addInitScript(() => {
+    // Chromium sends keepalive requests outside Playwright's route interception.
+    const send = window.fetch;
+    window.fetch = (url, init) => send(url, init?.keepalive ? { ...init, keepalive: false } : init);
+    localStorage.setItem("penkeep_access_token", "test-session");
+    localStorage.setItem("penkeep:usage:v3", "73c06a16-a685-49fe-aacd-4b7cb11b6af7:" + Date.now());
+  });
+  const usage = [];
+  const notes = [];
   let visa = report("V", "Visa", 41_000_000, 8, 6_000_000, "2026-03-31", "2026-05-04");
   const mastercard = report("MA", "Mastercard", 32_000_000, 5, 7_000_000, "2026-03-31", "2026-05-05");
   const saved = { id, idea, created_at: "2026-05-08T12:00:00Z", tracks: [] };
@@ -62,7 +72,7 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
     "access-control-allow-origin": new URL(baseURL).origin,
     "access-control-allow-credentials": "true",
     "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-headers": "authorization, content-type, x-penkeep-visitor, x-penkeep-usage",
   };
   await page.route("**/api/**", route => {
     const request = route.request();
@@ -70,6 +80,20 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
     const path = new URL(request.url()).pathname;
     const reply = (json, status = 200) => route.fulfill({ status, headers, json });
     if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (path === "/api/auth/foreground") return route.fulfill({ status: 204, headers });
+    if (path === "/api/dashboard/open-loops") return reply([]);
+    if (method === "PUT" && path === endpoint + "/next-check") {
+      assert.equal(request.headers().authorization, "Bearer test-session");
+      assert.equal(request.headers()["x-penkeep-visitor"], undefined);
+      const body = request.postDataJSON();
+      notes.push(body);
+      saved.next_check = body.next_check;
+      return reply(saved);
+    }
+    if (path === "/api/research/activation") {
+      usage.push(request.postDataJSON());
+      return route.fulfill({ status: 204, headers });
+    }
     if (method === "GET") {
       if (path === "/api/auth/me") return reply({ id: "test-user" });
       if (path === "/api/settings") return reply({ email_enabled: true, following_alerts: false });
@@ -83,7 +107,7 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
       writes.push({ method, path, body: request.postDataJSON(), auth: request.headers().authorization });
       if (method === "PUT" && path === endpoint + "/follow") {
         saved.tracks = [figure(visa, "revenue"), figure(mastercard, "net_income")].map((reviewed, i) => ({
-          ticker: idea.companies[i].ticker, reviewed, latest: reviewed, checked_at: "2026-05-09T12:00:00Z",
+          ticker: idea.companies[i].ticker, reviewed, latest: reviewed, checked_at: new Date().toISOString(),
         }));
         return reply(saved);
       }
@@ -104,7 +128,10 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
   const savedLink = page.locator(`a[href="/research/ideas?id=${id}"]`);
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.goto(`/research/ideas?id=${id}`);
-  await button("Try an example update").waitFor();
+  await button("Try an example update").waitFor().catch(async err => {
+    t.diagnostic((await page.locator("body").innerText()).slice(0, 1000));
+    throw err;
+  });
   await button("Follow idea").click();
   await dialog.getByLabel("Figure for Visa").selectOption({ label: "Revenue" });
   await dialog.getByLabel("Figure for Mastercard").selectOption({ label: "Net income" });
@@ -121,14 +148,16 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
   ] } }]);
 
   visa = report("V", "Visa", 47_000_000, 11, 8_000_000, "2026-06-30", "2026-08-04");
-  const checked_at = "2026-08-05T12:00:00Z";
+  const checked_at = new Date().toISOString();
   saved.tracks[0] = { ...saved.tracks[0], latest: figure(visa, "revenue"), checked_at };
   await page.goto("/research");
-  await savedLink.filter({ hasText: "1 update" }).click();
+  await savedLink.filter({ hasText: "Review update" }).click();
   await button("Mark as reviewed").waitFor();
   assert.equal(await button("Try an example update").count(), 0);
   await page.getByText("$41M").first().waitFor();
   await page.getByText("$47M").first().waitFor();
+  await page.getByText("$47M").first().scrollIntoViewIfNeeded();
+  assert.equal(writes.length, 1, "Opening a saved link never marks a figure as reviewed");
   await fits();
   await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" &&
@@ -138,10 +167,25 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
   await page.getByText("$41M").first().waitFor({ state: "hidden" });
   await button("Mark as reviewed").waitFor({ state: "hidden" });
   assert.deepEqual(writes[1], { method: "POST", path: endpoint + "/review", auth, body: { items: [{ ticker: "V", checked_at }] } });
+  await page.getByText(/next filing.*\$47M/i).waitFor();
+  const note = "Did payment volumes rise as well?";
+  await page.getByLabel("What would you want to check next?").fill(note);
+  await button("Save note").click();
+  await button("Edit note").waitFor();
+  assert.deepEqual(notes, [{ next_check: note }]);
+  await fits();
+  assert.ok(!decodeURIComponent(page.url()).includes(note));
+  assert.ok(!JSON.stringify(usage).includes(note));
   await page.goto("/research");
   await savedLink.waitFor();
-  assert.doesNotMatch(await savedLink.innerText(), /1 update/i);
+  assert.doesNotMatch(await savedLink.innerText(), /Review update/i);
+  visa = report("V", "Visa", 49_000_000, 14, 9_000_000, "2026-09-30", "2026-11-05");
+  saved.tracks[0] = { ...saved.tracks[0], latest: figure(visa, "revenue"), checked_at: new Date().toISOString() };
+  await page.goto("/research");
+  await page.getByText(note, { exact: true }).waitFor();
+  await savedLink.waitFor();
   await savedLink.click();
+  await button("Edit note").waitFor();
 
   await button("Edit figures").click();
   const stop = dialog.getByRole("button", { name: "Stop following", exact: true });
@@ -153,6 +197,11 @@ test("mobile saved idea follows two figures, reviews one update and stops withou
   await button("Try an example update").waitFor();
   assert.deepEqual(writes[2], { method: "DELETE", path: endpoint + "/follow", auth, body: null });
   await page.goto("/research");
-  await savedLink.filter({ hasText: idea.question }).waitFor();
+  await savedLink.filter({ hasText: "Continue research" }).waitFor();
+  await page.getByRole("heading", { name: idea.question }).waitFor();
   assert.equal(writes.length, 3, "No additional writes to company follows, settings, or the saved idea");
+  if (process.env.PENKEEP_TEST_USAGE === "true" || usage.length) {
+    assert.ok(usage.some(event => event.stage === "seen_update"), JSON.stringify(usage));
+    assert.ok(usage.every(event => Object.keys(event).length === 1));
+  }
 });

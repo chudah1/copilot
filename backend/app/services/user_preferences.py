@@ -12,6 +12,7 @@ VALID_FREQUENCIES = {"weekly", "fortnightly", "monthly", "none"}
 VALID_DAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 VALID_SENSITIVITIES = {"all", "thesis_breaking_only"}
 StoryTopic = Literal["Subscriptions", "Retail", "Technology", "Payments"]
+IdeaEmail = Literal["app", "changes", "digest"]
 
 
 def _normalize_bool(value, *, default: bool) -> bool:
@@ -39,10 +40,25 @@ class UserPreferences(BaseModel):
     earnings_alerts: bool = True
     following_alerts: bool = False
     following_digest: bool = False
+    idea_email: IdeaEmail = "app"
     quarterly_review_reminders: bool = True
     email_enabled: bool = True
     notification_sensitivity: str = "all"
     portfolio_currency: str = DEFAULT_PORTFOLIO_CURRENCY
+
+    @property
+    def idea_delivery(self) -> IdeaEmail:
+        if not self.email_enabled or (self.idea_email == "digest" and self.digest_frequency == "none"):
+            return "app"
+        return self.idea_email
+
+    @property
+    def company_alerts_enabled(self) -> bool:
+        return self.email_enabled and self.following_alerts
+
+    @property
+    def company_digest_enabled(self) -> bool:
+        return self.email_enabled and self.following_digest and self.digest_frequency != "none"
 
     @field_validator("story_topics")
     @classmethod
@@ -90,6 +106,9 @@ def get_user_prefs(user: User) -> UserPreferences:
     raw = user.preferences or {}
     stored_name = raw.get("display_name")
     topics = raw.get("story_topics")
+    alerts = _normalize_bool(raw.get("following_alerts"), default=False)
+    # Only the original combined alert carried consent to email tracked ideas.
+    idea_email = raw.get("idea_email", "changes" if alerts else "app")
     return UserPreferences(
         display_name=stored_name if isinstance(stored_name, str) else "",
         story_topics=[t for t in get_args(StoryTopic) if isinstance(topics, list) and t in topics],
@@ -97,8 +116,9 @@ def get_user_prefs(user: User) -> UserPreferences:
         digest_day=raw.get("digest_day", "sunday"),
         digest_time=raw.get("digest_time", "17:00"),
         earnings_alerts=_normalize_bool(raw.get("earnings_alerts"), default=True),
-        following_alerts=_normalize_bool(raw.get("following_alerts"), default=False),
+        following_alerts=alerts,
         following_digest=_normalize_bool(raw.get("following_digest"), default=False),
+        idea_email=idea_email if idea_email in get_args(IdeaEmail) else "app",
         quarterly_review_reminders=_normalize_bool(raw.get("quarterly_review_reminders"), default=True),
         email_enabled=_normalize_bool(raw.get("email_enabled"), default=True),
         notification_sensitivity=raw.get("notification_sensitivity", "all"),

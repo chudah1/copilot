@@ -244,6 +244,8 @@ async def list_open_loops(
 
     loops: list[_OpenLoop] = []
     for holding in holdings:
+        if holding.quantity == 0:
+            continue
         draft_loop = _draft_review_loop(holding=holding, draft=drafts_by_holding.get(holding.id))
         thesis = theses_by_holding.get(holding.id)
         if draft_loop is not None and (thesis is None or thesis.status == "draft"):

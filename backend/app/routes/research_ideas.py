@@ -2,34 +2,33 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import private_research_user
 from app.limiter import limiter
 from app.models.saved_research_idea import IdeaTrack, SavedResearchIdea
 from app.models.user import User
+from app.schemas.research import NextCheckRequest
 from app.schemas.research_idea import (
     FollowResearchIdea, IdeaSelection, ReviewResearchIdea, SavedResearchIdeaResponse, SaveResearchIdea,
 )
+from app.services.activation import after_save
 from app.services.edgar import get_company_facts, issuer_name_key
 from app.services.issuer_identity import company_cik, saved_idea_cik
-from app.services.research_follows import idea_changed, latest_figures
+from app.services.following_email import check_unavailable, idea_changed
+from app.services.research_follows import latest_figures
 from app.services.research_receipt import valid_receipt
 
 
-async def _no_store(response: Response):
-    response.headers["Cache-Control"] = "private, no-store"
-
-
-router = APIRouter(prefix="/api/research/ideas", tags=["research"], dependencies=[Depends(_no_store)])
+router = APIRouter(prefix="/api/research/ideas", tags=["research"])
 
 
 @router.get("", response_model=list[SavedResearchIdeaResponse], response_model_exclude_none=True)
-async def list_ideas(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_ideas(user: User = Depends(private_research_user), db: AsyncSession = Depends(get_db)):
     return list(await db.scalars(
         select(SavedResearchIdea)
         .where(SavedResearchIdea.user_id == user.id)
@@ -42,7 +41,7 @@ async def list_ideas(user: User = Depends(get_current_user), db: AsyncSession = 
 async def save_idea(
     request: Request,
     body: SaveResearchIdea,
-    user: User = Depends(get_current_user),
+    user: User = Depends(private_research_user),
     db: AsyncSession = Depends(get_db),
 ):
     # Keep the first snapshot intact, including its original wording and save date.
@@ -72,7 +71,7 @@ async def save_idea(
 @router.get("/{idea_id}", response_model=SavedResearchIdeaResponse, response_model_exclude_none=True)
 async def get_idea(
     idea_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(private_research_user),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.scalar(select(SavedResearchIdea).where(
@@ -101,7 +100,19 @@ async def _locked_idea(
     await db.execute(select(IdeaTrack).where(IdeaTrack.idea_id == row.id).order_by(
         IdeaTrack.ticker
     ).with_for_update().execution_options(populate_existing=True))
-    await db.refresh(row, ["tracks"])
+    # The owner may have changed the note while we fetched filing data.
+    await db.refresh(row, ["tracks", "next_check"])
+    return row
+
+
+@router.put("/{idea_id}/next-check", response_model=SavedResearchIdeaResponse, response_model_exclude_unset=True)
+async def set_next_check(
+    body: NextCheckRequest,
+    row: SavedResearchIdea = Depends(_locked_idea),
+    db: AsyncSession = Depends(get_db),
+):
+    row.next_check = body.next_check
+    await db.commit()
     return row
 
 
@@ -133,6 +144,7 @@ async def _baseline(selection: IdeaSelection, expected_cik: str | None, name: st
 async def follow_idea(
     request: Request,
     body: FollowResearchIdea,
+    background_tasks: BackgroundTasks,
     row: SavedResearchIdea = Depends(get_idea),
     db: AsyncSession = Depends(get_db),
 ):
@@ -169,6 +181,8 @@ async def follow_idea(
         selected.append(track)
     row.tracks = sorted(selected, key=lambda track: track.ticker)
     await db.commit()
+    if not before:
+        after_save(request, background_tasks, db, "idea_followed")
     return row
 
 
@@ -181,17 +195,24 @@ async def unfollow_idea(row: SavedResearchIdea = Depends(_locked_idea), db: Asyn
 
 @router.post("/{idea_id}/review", response_model=SavedResearchIdeaResponse, response_model_exclude_none=True)
 async def review_idea(
+    request: Request,
     body: ReviewResearchIdea,
+    background_tasks: BackgroundTasks,
     row: SavedResearchIdea = Depends(_locked_idea),
     db: AsyncSession = Depends(get_db),
 ):
     tracks = {track.ticker: track for track in row.verified_tracks}
+    has_fresh_update = False
     for item in body.items:
         track = tracks.get(item.ticker)
         if not track or track.checked_at != item.checked_at or not idea_changed(track):
             raise HTTPException(409, "The figures changed. Refresh to review the latest figures.")
+        if not check_unavailable(track, datetime.now(timezone.utc)):
+            has_fresh_update = True
         track.reviewed = track.notified = track.latest
     await db.commit()
+    if has_fresh_update:
+        after_save(request, background_tasks, db, "update_reviewed")
     return row
 
 

@@ -21,8 +21,14 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
                 kind = column.type.compile(dialect=conn.dialect)
                 conn.execute(text(f"ALTER TABLE activations ADD COLUMN {column.name} {kind}"))
     if "research_follows" in tables:
-        if "notified" not in {column["name"] for column in inspector.get_columns("research_follows")}:
+        columns = {column["name"] for column in inspector.get_columns("research_follows")}
+        if "notified" not in columns:
             conn.execute(text("ALTER TABLE research_follows ADD COLUMN notified JSON"))
+        if "failed_at" not in columns:
+            conn.execute(text("ALTER TABLE research_follows ADD COLUMN failed_at DATETIME"))
+    for table in ("research_follows", "saved_research_ideas"):
+        if table in tables and "next_check" not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN next_check VARCHAR(240)"))
     if "users" in tables:
         user_columns = {column["name"] for column in inspector.get_columns("users")}
         if "onboarding_completed_at" not in user_columns:
@@ -31,6 +37,8 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
         if "last_seen_at" not in user_columns:
             conn.execute(text("ALTER TABLE users ADD COLUMN last_seen_at DATETIME"))
             logger.info("Added missing users.last_seen_at column for local SQLite compatibility")
+        if "last_foreground_at" not in user_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN last_foreground_at DATETIME"))
 
     if "holdings" in tables:
         holding_columns = {column["name"] for column in inspector.get_columns("holdings")}

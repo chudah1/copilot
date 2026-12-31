@@ -6,6 +6,7 @@ import { api } from "./api";
 import { getApiBaseUrl } from "./api-base";
 import { beginSession, clearResearchSession, clearStoredTokens, getStoredAccessToken, getStoredRefreshToken, sessionChanged, storeTokens } from "./auth-tokens";
 import { safeAuthRedirect } from "./auth-redirect";
+import { watchForeground } from "./foreground-visit";
 import type { TokenResponse } from "@/types";
 
 interface AuthContextType {
@@ -92,6 +93,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener("storage", syncSession);
     return () => window.removeEventListener("storage", syncSession);
   }, []);
+
+  useEffect(() => {
+    if (isLoading || !isAuthenticated) return;
+    return watchForeground(getApiBaseUrl(), getStoredAccessToken);
+  }, [isAuthenticated, isLoading]);
 
   const login = async (email: string, password: string, redirectTo?: string | null) => {
     const tokens = await api.post<TokenResponse>("/api/auth/login", { email, password });

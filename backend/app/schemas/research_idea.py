@@ -140,6 +140,7 @@ class SavedResearchIdeaResponse(BaseModel):
 
     id: UUID
     idea: ResearchIdea
+    next_check: str | None = None
     created_at: datetime
     tracks: list[IdeaTrackResponse] = Field(default_factory=list, validation_alias="verified_tracks")
     unverified_tickers: list[Ticker] | None = None

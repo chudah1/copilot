@@ -130,6 +130,7 @@ async def test_generate_endpoint_returns_digest(client, auth_headers, db, test_u
     assert await db.scalar(select(EmailOutbox.id)) is None
 
 
-async def test_generate_endpoint_requires_a_holding(client, auth_headers):
+async def test_generate_endpoint_requires_a_follow_or_holding(client, auth_headers):
     resp = await client.post("/api/digests/generate", headers=auth_headers)
     assert resp.status_code == 400
+    assert "Follow an idea or a company" in resp.json()["detail"]

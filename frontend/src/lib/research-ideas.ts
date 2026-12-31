@@ -33,6 +33,7 @@ export type IdeaTrack = {
 };
 export type SavedIdea = {
   id: string; idea: ResearchIdea; created_at: string; tracks?: IdeaTrack[]; unverified_tickers?: string[];
+  next_check?: string | null;
 };
 export type Selection = { ticker: string; key: string; period: "annual" | "ttm" };
 export const ideasEndpoint = "/api/research/ideas";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import useSWR, { type SWRResponse } from "swr";
@@ -9,6 +9,7 @@ import { TickerSearch } from "@/components/portfolio/ticker-search";
 import { manualMultiples, researchValuationPath, type ResearchValuation } from "@/lib/research-valuation";
 import { comparisonNotes, comparisonPeers, comparisonStarter, comparisonValue, measures, type Measure } from "@/lib/company-comparison";
 import { metricValue } from "@/lib/research-intent";
+import { takeSavedComparison } from "@/lib/saved-comparison";
 import { dateLabel } from "./annual-trends";
 import styles from "./comparison.module.css";
 
@@ -47,6 +48,14 @@ export function CompareCompanies({ ticker, cutoff, primary, caps, setCap }: {
   const current = measures.find(m => m.key === params.get("measure")) ?? measures.find(m => m.key === "net_income")!;
   const measure = current.key;
   const results = [primary, usePeer(peers[0], cutoff), usePeer(peers[1], cutoff)];
+  const saved = useRef<ReturnType<typeof takeSavedComparison> | null>(null);
+  useEffect(() => {
+    // Claim the navigation after mount, never during prefetch or render.
+    saved.current ??= takeSavedComparison();
+    saved.current([ticker, ...peers], measure, results.slice(0, peers.length + 1).map(
+      row => cutoff || row.error ? null : row.isValidating ? undefined : row.data,
+    ));
+  });
   const rows = results.flatMap(({ data, error }) => !error && data?.status === "available" && data.period_end ? [data] : []);
   const notes = comparisonNotes(rows, measure);
   const starter = !cutoff && comparisonStarter(ticker);

@@ -29,12 +29,14 @@ class ResearchFollow(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     ticker: Mapped[str] = mapped_column(String(20), primary_key=True)
     company_name: Mapped[str] = mapped_column(String(255))
+    next_check: Mapped[str | None] = mapped_column(String(240))
     questions: Mapped[list] = mapped_column(JSON)
     reviewed: Mapped[list] = mapped_column(JSON)
     latest: Mapped[list] = mapped_column(JSON)
     # Per-question email cursor, independent of the user's in-app review.
     notified: Mapped[list | None] = mapped_column(JSON, nullable=True)
     checked_at: Mapped[datetime] = mapped_column(TZDateTime(), server_default=func.now())
+    failed_at: Mapped[datetime | None] = mapped_column(TZDateTime())
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), server_default=func.now())
 
     @property
@@ -51,3 +53,10 @@ class ResearchFollow(Base):
         if issuer and figures_cik(figures) == issuer:
             return self.latest
         return [None] * len(self.questions)
+
+    def mark_notified(self):
+        """Unavailable figures must not erase a previous delivery or review."""
+        self.notified = [
+            new or sent or old for new, sent, old in
+            zip(self.verified_latest, self.notified or self.reviewed, self.reviewed, strict=True)
+        ]

@@ -3,15 +3,40 @@ import test from "node:test";
 
 process.env.NEXT_PUBLIC_ACTIVATION_METRICS = "true";
 process.env.NEXT_PUBLIC_API_URL = "http://localhost:8011";
-const { activationHeaders, getChoice, recordVisit, setChoice } = await import("../src/lib/activation.ts");
+const { activationHeaders, getChoice, observeCheck, recordVisit, setChoice } = await import("../src/lib/activation.ts");
 const { startResearch, recordMilestone } = await import("../src/lib/research-timing.ts");
 
 const storage = new Map<string, string>();
 const session = new Map<string, string>();
 const privacy = { doNotTrack: "0", globalPrivacyControl: false };
-const doc = { visibilityState: "visible" };
+const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
 const requests: RequestInit[] = [];
 const follow = () => activationHeaders("POST", "/api/research/following");
+test("a check must be on screen in a foreground tab, with consent, to count", () => {
+  let intersect: (rows: { isIntersecting: boolean }[]) => void;
+  let disconnected = false;
+  Object.defineProperty(globalThis, "IntersectionObserver", { configurable: true, value: class {
+    constructor(cb: typeof intersect) { intersect = cb; }
+    observe() {}
+    disconnect() { disconnected = true; }
+  } });
+  setChoice(true);
+  const cleanup = observeCheck({} as Element, "seen_gap");
+  intersect!([{ isIntersecting: false }]);
+  doc.visibilityState = "hidden";
+  intersect!([{ isIntersecting: true }]);
+  assert.equal(requests.length, 0);
+  doc.visibilityState = "visible";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(requests.map(r => JSON.parse(String(r.body))), [{ stage: "seen_gap" }]);
+  cleanup?.();
+  assert.ok(disconnected);
+  const remove = observeCheck({} as Element, "seen_quiet");
+  setChoice(false);
+  intersect!([{ isIntersecting: true }]);
+  remove?.();
+  assert.equal(requests.length, 1);
+});
 test.beforeEach(() => {
   storage.clear();
   session.clear();
@@ -50,7 +75,21 @@ test("earlier permission doesn't cover decisions; declines still apply until exp
   assert.ok(setChoice(true));
   assert.equal(storage.has("penkeep:usage:v1"), false);
   assert.notEqual(follow()["X-Penkeep-Visitor"], old);
-  assert.equal(follow()["X-Penkeep-Usage"], "decisions-v2");
+  assert.equal(follow()["X-Penkeep-Usage"], "returns-v3");
+});
+
+test("measuring useful returns needs fresh consent, but respects a previous refusal", () => {
+  const old = crypto.randomUUID();
+  storage.set("penkeep:usage:v2", "decline:" + Date.now());
+  assert.equal(getChoice(), "decline");
+  storage.set("penkeep:usage:v2", old + ":" + Date.now());
+  assert.equal(getChoice(), "undecided");
+  assert.deepEqual(follow(), {});
+  recordVisit("comparison");
+  assert.equal(requests.length, 0);
+  assert.ok(setChoice(true));
+  assert.equal(storage.has("penkeep:usage:v2"), false);
+  assert.notEqual(follow()["X-Penkeep-Visitor"], old);
 });
 
 test("only opted-in writes and visible live checks/profile reads carry the new permission", () => {
@@ -72,6 +111,26 @@ test("only opted-in writes and visible live checks/profile reads carry the new p
   assert.deepEqual(activationHeaders("GET", "/api/onboarding/state"), {});
   setChoice(false);
   assert.deepEqual(activationHeaders("POST", "/api/onboarding/profile"), {});
+});
+
+test("an opted-in foreground follow or review can count, but saves and background loads cannot", () => {
+  const writes = [
+    ["PUT", "/api/research/ideas/ab-cd/follow"],
+    ["POST", "/api/research/ideas/ab-cd/review"],
+    ["POST", "/api/research/following/BRK.B/review"],
+  ] as const;
+  setChoice(true);
+  for (const [method, path] of writes) {
+    assert.deepEqual(activationHeaders(method, path), follow());
+    assert.deepEqual(activationHeaders("GET", path), {});
+  }
+  assert.deepEqual(activationHeaders("POST", "/api/research/ideas"), {});
+  assert.deepEqual(activationHeaders("DELETE", "/api/research/ideas/ab-cd/follow"), {});
+  doc.visibilityState = "hidden";
+  for (const [method, path] of writes) assert.deepEqual(activationHeaders(method, path), {});
+  doc.visibilityState = "visible";
+  setChoice(false);
+  for (const [method, path] of writes) assert.deepEqual(activationHeaders(method, path), {});
 });
 
 test("research timings need permission and do not survive withdrawal", (t) => {

@@ -12,7 +12,30 @@ from app.routes.settings import UserPreferences, get_user_prefs
 from app.services.auth import hash_password
 
 
-# --- Existing tests (kept unchanged) ---
+async def test_idea_email_is_independent_and_old_clients_cannot_opt_in(client, auth_headers, db, test_user):
+    async def update(**changes):
+        response = await client.put("/api/settings", headers=auth_headers, json=changes)
+        assert response.status_code == 200, response.text
+        return response.json()["idea_email"]
+
+    assert (await client.get("/api/settings", headers=auth_headers)).json()["idea_email"] == "app"
+    assert await update(following_alerts=True) == "app"
+    assert await update(idea_email="digest") == "digest"
+    assert await update(following_alerts=False, following_digest=True) == "digest"
+    assert await update(idea_email="changes") == "changes"
+    assert await update(following_alerts=False, digest_frequency="none") == "changes"
+    assert (await client.put("/api/settings", headers=auth_headers, json={"idea_email": "yes"})).status_code == 422
+    # Preserve the old combined subscription when changing only the company setting.
+    test_user.preferences = {"following_alerts": "yes"}
+    await db.commit()
+    assert (await client.get("/api/settings", headers=auth_headers)).json()["idea_email"] == "changes"
+    assert await update(display_name="Private owner") == "changes"
+    assert await update(following_alerts=False) == "changes"
+    assert await update(idea_email="app") == "app"
+    assert await update(following_alerts=True) == "app"
+    test_user.preferences = {"following_alerts": True, "idea_email": ["digest"]}
+    await db.commit()
+    assert (await client.get("/api/settings", headers=auth_headers)).json()["idea_email"] == "app"
 
 
 async def test_get_settings_normalizes_unsupported_digest_frequency(client, auth_headers, db, test_user):

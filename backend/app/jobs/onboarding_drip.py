@@ -1,9 +1,11 @@
 import logging
 from datetime import datetime, timedelta, timezone
 from html import escape
+from urllib.parse import quote
 
 from sqlalchemy import select, func as sqlfunc
 
+from app.config import settings
 from app.database import async_session
 from app.models.holding import Holding
 from app.models.onboarding_state import OnboardingState
@@ -14,14 +16,16 @@ from app.models.thesis_entity import ThesisEntity
 from app.models.thesis_signal import ThesisSignal
 from app.models.user import User
 from app.services.email import send_onboarding_email
+from app.services.evidence_alert import evidence_review_path
 from app.services.onboarding import mark_onboarding_completed
+from app.services.user_preferences import get_user_prefs
 
 logger = logging.getLogger(__name__)
 
 CURRENT_THESIS_STATUSES = ["draft", "active", "needs_review"]
 
 
-def _day1_html(holding_name: str, signal_count: int, uncovered_count: int, earnings_date: str | None) -> str:
+def _day1_html(holding_name: str, ticker: str, signal_count: int, uncovered_count: int, earnings_date: str | None) -> str:
     parts = [f"<h2>Your reason for {escape(holding_name)} is now being monitored</h2>"]
     if signal_count > 0:
         parts.append(
@@ -38,24 +42,23 @@ def _day1_html(holding_name: str, signal_count: int, uncovered_count: int, earni
             f"<p>You have <strong>{uncovered_count} {noun}</strong> without a reason. "
             f"Positions without a written reason won't get useful alerts — we don't know what to compare news against.</p>"
         )
-    parts.append('<p><a href="/dashboard">→ Open dashboard</a></p>')
+    url = settings.frontend_url.rstrip("/") + evidence_review_path(ticker)
+    parts.append(f'<p><a href="{escape(url)}">View checks for {escape(ticker)}</a></p>')
     return "".join(parts)
 
 
 def _day5_html(uncovered_tickers: list[str]) -> str:
+    first = uncovered_tickers[0]
+    url = f"{settings.frontend_url.rstrip('/')}/dashboard/positions/{quote(first, safe='')}?setup=1"
     parts = [
-        "<h2>Some of your holdings have no reason — here's why that matters</h2>",
-        "<p>Without a written reason, we can't tell which news should ping you on these names:</p>",
+        "<h2>Why do you own these stocks?</h2>",
+        "<p>Write down what you expect so we can check new evidence against it.</p>",
         "<ul>",
     ]
     for ticker in uncovered_tickers[:6]:
         parts.append(f"<li><strong>{escape(ticker)}</strong></li>")
     parts.append("</ul>")
-    parts.append(
-        "<p>Writing a reason takes two minutes. It tells you and the system"
-        "exactly what would make you sell.</p>"
-    )
-    parts.append('<p><a href="/dashboard">→ Add a reason now</a></p>')
+    parts.append(f'<p><a href="{escape(url)}">Write a reason for {escape(first)}</a></p>')
     return "".join(parts)
 
 
@@ -79,11 +82,13 @@ async def run_onboarding_drip():
                 user = user_result.scalar_one_or_none()
                 if user is None:
                     continue
-                if not (user.preferences or {}).get("email_enabled", True):
+                if not get_user_prefs(user).email_enabled:
                     continue
 
                 holdings_result = await db.execute(
-                    select(Holding).where(Holding.user_id == state.user_id)
+                    select(Holding).where(Holding.user_id == state.user_id, Holding.quantity > 0)
+                    .order_by(sqlfunc.coalesce(Holding.current_value, Holding.average_cost_basis * Holding.quantity).desc(),
+                              Holding.ticker)
                 )
                 holdings = holdings_result.scalars().all()
                 holdings_count = len(holdings)
@@ -93,8 +98,10 @@ async def run_onboarding_drip():
                 theses_result = await db.execute(
                     select(Thesis).where(
                         Thesis.user_id == state.user_id,
+                        Thesis.holding_id.in_([h.id for h in holdings]),
+                        Thesis.invalidated_at.is_(None),
                         Thesis.status.in_(CURRENT_THESIS_STATUSES),
-                    )
+                    ).order_by(Thesis.created_at, Thesis.id)
                 )
                 theses = theses_result.scalars().all()
                 thesis_holding_ids = {str(t.holding_id) for t in theses}
@@ -119,18 +126,16 @@ async def run_onboarding_drip():
                     and state.first_reason_written_at is not None
                     and days_since_connected >= 1
                 ):
-                    first_thesis = next(iter(theses), None)
+                    first_thesis = next((t for t in theses if t.status != "draft" and t.why_own_it.strip()), None)
                     if first_thesis is not None:
-                        first_holding = next(
-                            (h for h in holdings if h.id == first_thesis.holding_id), None
-                        )
+                        first_holding = next(h for h in holdings if h.id == first_thesis.holding_id)
                         # Count confirmed signals for this thesis
                         signal_count = 0
                         decomp_result = await db.execute(
                             select(ThesisDecomposition).where(
                                 ThesisDecomposition.thesis_id == first_thesis.id,
                                 ThesisDecomposition.status.in_(["confirmed", "partially_confirmed"]),
-                            )
+                            ).order_by(ThesisDecomposition.version.desc()).limit(1)
                         )
                         decomp = decomp_result.scalar_one_or_none()
                         if decomp is not None:
@@ -146,15 +151,18 @@ async def run_onboarding_drip():
                             )
                             signal_count = count_result.scalar() or 0
 
-                        holding_name = first_holding.name if first_holding else "your holding"
+                        holding_name = first_holding.name
                         subject = f"Your reason for {holding_name} is now being monitored"
                         html = _day1_html(
                             holding_name=holding_name,
+                            ticker=first_holding.ticker,
                             signal_count=signal_count,
                             uncovered_count=len(uncovered),
                             earnings_date=None,
                         )
-                        ok = await send_onboarding_email(user.email, subject, html)
+                        ok = await send_onboarding_email(
+                            user.email, subject, html, idempotency_key=f"onboarding/first-reason/{state.id}",
+                        )
                         if ok:
                             state.day1_email_sent_at = now
                             state.last_email_sent_at = now
@@ -171,9 +179,11 @@ async def run_onboarding_drip():
                     uncovered_tickers = [h.ticker for h in uncovered]
                     uncovered_count = len(uncovered_tickers)
                     noun = "holdings" if uncovered_count != 1 else "holding"
-                    subject = f"{uncovered_count} of your {noun} {'have' if uncovered_count != 1 else 'has'} no reason — here's why that matters"
+                    subject = f"{uncovered_count} {noun} with no reason on file"
                     html = _day5_html(uncovered_tickers)
-                    ok = await send_onboarding_email(user.email, subject, html)
+                    ok = await send_onboarding_email(
+                        user.email, subject, html, idempotency_key=f"onboarding/uncovered/{state.id}",
+                    )
                     if ok:
                         state.day5_email_sent_at = now
                         state.last_email_sent_at = now

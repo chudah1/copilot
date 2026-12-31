@@ -735,6 +735,7 @@ async def test_digest_headline_flags_review_only_when_check_in_asks(db, test_use
     email = send.await_args.kwargs["html_content"]
     assert f"/digests/{digest.id}" in email
     assert "1 filing update" in email and "/stories/" not in email
+    assert "company=COST" in email and "10.00% → 11.00%" in email
     assert "We couldn’t finish checking NOW" in email
     assert email.count("Review evidence") == 1
     assert digest.content["headline"] == "1 of your reasons needs review this week."

@@ -95,8 +95,12 @@ async def send_digest_email(
     )
 
 
-async def send_onboarding_email(to_email: str, subject: str, html_content: str) -> bool:
-    return await _send_email_via_resend("penKeep <hello@penkeep.io>", to_email, subject, html_content)
+async def send_onboarding_email(
+    to_email: str, subject: str, html_content: str, *, idempotency_key: str | None = None,
+) -> bool:
+    return await _send_email_via_resend(
+        "penKeep <hello@penkeep.io>", to_email, subject, html_content, idempotency_key=idempotency_key,
+    )
 
 
 async def send_earnings_alert_email(

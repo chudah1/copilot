@@ -10,16 +10,18 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/errors";
 import { REGISTRATION_OPEN } from "@/lib/registration";
-import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, quietComparison, type Follow } from "@/lib/following";
+import { changedFigures, comparedValues, figureUpdate, followingFeed, finishFollow, pendingFollow, prepareFollow, type Follow } from "@/lib/following";
 import { metricValue, questionId, saveResearch, type ResearchPeriod, type ResearchQuestion } from "@/lib/research-intent";
 import { Button } from "@/components/ui/button";
-import { useWeeklyChallenge } from "@/components/stories/use-weekly-challenge";
+import { NextCheck } from "./next-check";
 import { FollowDigest } from "./follow-digest";
 import { ResearchQuestions } from "./research-questions";
 import { FollowFigures, figurePeriod } from "./follow-figures";
 import styles from "./following.module.css";
 import { recordMilestone } from "@/lib/research-timing";
 import { recordVisit } from "@/lib/activation";
+import { useCheckExposure } from "./use-check-exposure";
+import { staleCheck } from "@/lib/check-receipt";
 
 export { useFollowing };
 
@@ -88,7 +90,10 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [open, setOpen] = useState(initiallyOpen);
-  const missing = row.latest.includes(null);
+  const [baseline, setBaseline] = useState("");
+  const unavailable = !!row.failed_at || staleCheck(row.checked_at);
+  const missing = unavailable || row.latest.includes(null);
+  const exposure = useCheckExposure(unavailable ? "seen_gap" : changes.length ? "seen_update" : missing ? "seen_gap" : "seen_quiet");
   const expanded = inline || open;
   const path = endpoint + "/" + encodeURIComponent(row.ticker);
   const reportPath = "/research/" + encodeURIComponent(row.ticker);
@@ -105,14 +110,14 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
         await mutate(rows => rows?.map(item =>
           item.ticker === row.ticker && item.checked_at === row.checked_at ? saved : item
         ), { revalidate: false });
-        setOpen(false);
+        setBaseline(changes.map(({ latest }) => latest.label + " (" + metricValue(latest) + ")").join(" and "));
       }
     } catch (cause) {
       setError(getErrorMessage(cause, "Couldn’t update this company. Try again."));
       await mutate();
     } finally { setBusy(false); }
   }
-  return <article className={styles.card} aria-label={row.ticker} data-inline={inline}>
+  return <article ref={exposure} className={styles.card} aria-label={row.ticker} data-inline={inline}>
     {inline ? <p className={styles.inlineTitle} role="status">Following {row.ticker} · Checking filings daily</p> :
       <div className={styles.row}>
         <Link href={reportPath} className={styles.company} prefetch={false}>
@@ -129,19 +134,22 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
           }) : <span>{missing ? "No comparable update" : "No new figures"}</span>}
         </div>
         <div className={styles.rowAction}>
-          <span>Checked {dateText(row.checked_at)}</span>
+          <span>{unavailable ? "Last verified" : "Checked"} {dateText(row.checked_at)}</span>
           <button aria-expanded={expanded} aria-label={(expanded ? "Close" : changes.length ? "See updates" : "Details") + " for " + row.ticker}
             data-update={changes.length > 0} onClick={() => { setOpen(!open); setConfirm(false); }}>
             {expanded ? "Close" : changes.length ? "See updates" : "Details"} <ChevronDown size={15} />
           </button>
         </div>
       </div>}
+    {unavailable && <p className="text-sm text-muted-foreground">The latest check is unavailable. These are the last figures we verified.</p>}
     {expanded && <div className={styles.details}>
       {changes.length ? <>
-        <h3>New filing updates</h3>
+        <h3>{unavailable ? "Last verified changes" : "New filing updates"}</h3>
         {changes.map((change, index) => <ComparedFigure key={index} {...change} />)}
         <Button size="lg" disabled={busy} onClick={() => void update(false)}><Check /> Mark as read</Button>
-      </> : inline && !missing && <p>No unread updates.</p>}
+      </> : baseline ? <p role="status">Reviewed. We’ll compare the next filing with {baseline}.</p>
+        : inline && !missing && <p>No unread updates.</p>}
+      <NextCheck saved={row} reviewed={!!baseline} />
       {row.latest.map((q, index) => q && !changes.some(change => change.latest === q) && <div key={index}>
         <div className={styles.current}><span>{q.label} · {dateText(q.period_end)}</span><strong>{metricValue(q)}</strong></div>
         <FilingLinks item={q} label={q.label} />
@@ -166,25 +174,23 @@ function FollowCard({ row, changes, inline = false, initiallyOpen = false }: { r
   </article>;
 }
 
-export function FollowingList({ full = false, company, includeSavedIdeas = false }: {
-  full?: boolean; company?: string; includeSavedIdeas?: boolean;
+export function FollowingList({ full = false, company, includeSavedIdeas = false, featured }: {
+  full?: boolean; company?: string; includeSavedIdeas?: boolean; featured?: string;
 }) {
   return <>
-    {!full && <SavedIdeas updatesOnly={!includeSavedIdeas} />}
+    {!full && <SavedIdeas updatesOnly={!includeSavedIdeas} featured={featured} />}
     <CompanyList full={full} company={company} />
   </>;
 }
 
 function CompanyList({ full, company }: { full: boolean; company?: string }) {
   const { data, error, mutate, isLoading } = useFollowing();
-  const week = useWeeklyChallenge();
   const [onlyUpdates, setOnlyUpdates] = useState(false);
   const [showAll, setShowAll] = useState(false);
   if (error) return <Button variant="link" onClick={() => void mutate()}>Couldn’t load Following. Retry</Button>;
   if (!data?.length) return isLoading && full ? <p role="status">Loading companies…</p> : null;
   const feed = followingFeed(data);
   const { all, updates } = feed;
-  const comparison = week && !onlyUpdates && !company && quietComparison(feed, week.weekIndex);
   const filtered = onlyUpdates ? updates : all;
   if (company) filtered.sort((a, b) => Number(b.row.ticker === company) - Number(a.row.ticker === company));
   const visible = full || showAll ? filtered : filtered.slice(0, 3);
@@ -207,9 +213,6 @@ function CompanyList({ full, company }: { full: boolean; company?: string }) {
         {showAll ? "Show fewer" : `Show ${filtered.length - 3} more`} <ChevronDown size={16} />
       </button>}
     </div>
-    {comparison && <Link href={comparison.href} prefetch={false} className={styles.comparison}>
-      {comparison.question} <ArrowRight size={15} />
-    </Link>}
   </section>;
 }
 

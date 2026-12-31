@@ -30,3 +30,10 @@ class Activation(Base):
     evidence_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     followup_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Only a fresh returns-v3 choice creates these counters. One bounded
+    # bitset per clock; no per-visit rows or action timestamps.
+    return_metrics: Mapped[bool | None] = mapped_column()
+    idea_followed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    follow_weeks: Mapped[int | None] = mapped_column()
+    idea_weeks: Mapped[int | None] = mapped_column()
+    save_weeks: Mapped[int | None] = mapped_column()

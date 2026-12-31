@@ -43,7 +43,7 @@ async def generate_digest(
         update_streak=False,   # the weekly job owns the quiet-streak counter
     )
     if digest is None:
-        raise HTTPException(status_code=400, detail="Follow a company or add a holding to generate a digest.")
+        raise HTTPException(status_code=400, detail="Follow an idea or a company, or add a holding to preview a digest.")
     await db.commit()
     await db.refresh(digest)
     return digest

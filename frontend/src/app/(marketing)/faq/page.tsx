@@ -21,7 +21,7 @@ const FAQS = [
       ["What kinds of signals do you watch?",
         "A signal is a specific fact penKeep checks for you. Examples include revenue growth, management guidance, customer demand, major news, regulatory filings, insider trades and unusually large price moves."],
       ["How often will I hear from you?",
-        "The weekly digest covers your holdings. You can also include companies you follow, even if you don’t own shares. In Settings, choose how often you want the digest and whether to get a separate email when new filing figures arrive."],
+        "You can get a weekly digest without owning shares. In Settings, choose how often it arrives and whether to include companies you follow. For ideas, choose in-app updates, an email when figures change, or changes in your digest. If you only follow ideas, we skip the email when nothing changes. You can still preview a digest with email paused."],
       ["What if a signal is wrong?",
         "Every item has a source you can open. If it does not relate to your written reason, choose “Remove from this case.” It will no longer count against that case."],
       ["Do you predict prices?",

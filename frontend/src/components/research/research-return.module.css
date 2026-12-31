@@ -1,0 +1,29 @@
+.lead {
+  font-family: var(--font-geist), sans-serif;
+  text-align: left;
+  color: #182f24;
+  padding: clamp(20px, 3.2vw, 36px);
+  border: 1px solid #d6ddcf;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #f4f7ee, #fdfcf8 86%);
+  overflow-wrap: anywhere;
+}
+.label { display: flex; gap: 6px 18px; flex-wrap: wrap; color: #206044; font-size: 13px; font-weight: 600; }
+.label span, .lead p, .figures small { color: #546358; font-weight: 400; }
+.lead .title:is(h1,h2) {
+  margin: 10px 0 0;
+  max-width: 38ch;
+  font: 550 clamp(22px, 3.4vw, 34px)/1.19 var(--font-geist), sans-serif;
+  letter-spacing: -.032em;
+  text-wrap: pretty;
+}
+.lead p { font-size: 15px; margin: 10px 0 0; line-height: 1.55; max-width: 62ch; }
+.figures { margin-top: 18px; font-size: 14px; }
+.figures div { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 22px; color: #526258; font-variant-numeric: tabular-nums; }
+.figures strong { font-weight: 600; color: #153b29; }
+.figures small { font-size: 13px; }
+.actions { margin-top: 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
+.actions a { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; font-size: 14px; color: #174e37; }
+.actions .action { font-weight: 500; background: #174e37; color: white; gap: 14px; padding: 10px 17px; border-radius: 9px; }
+.actions .action:hover { background: #103b29; }
+.actions a:not(.action):hover { text-decoration: underline; text-underline-offset: 3px; }

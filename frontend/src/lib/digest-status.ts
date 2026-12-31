@@ -64,6 +64,22 @@ export function digestStatusLabel(digest: Digest) {
   return "Unavailable";
 }
 
+export function digestResearch(content: Digest["content"]) {
+  const { idea_count: ideas = 0, following_count: companies = 0, following_updated_count: updated } = content;
+  if (!ideas && !companies) return null;
+  const onlyIdeas = ideas > 0 && !content.company_count;
+  const counts = [];
+  if (ideas) counts.push(ideas === 1 ? "1 idea" : `${ideas} ideas`);
+  // following_count already deduplicates tickers shared by ideas and company follows.
+  if (companies) counts.push(companies === 1 ? "1 company" : `${companies} companies`);
+  if (updated) counts.push(`${updated} with updates`);
+  return {
+    title: onlyIdeas ? "Ideas you follow" : ideas ? "Ideas and companies you follow" : "Companies you follow",
+    summary: counts.join(" · "),
+    settings: onlyIdeas ? "/settings#idea-emails" : "/settings#following-emails",
+  };
+}
+
 export function digestStatusTone(digest: Digest) {
   const label = digestStatusLabel(digest);
   if (label === "Emailed" || label === "Saved in app") return "text-emerald-700";

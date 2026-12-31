@@ -36,7 +36,8 @@ export default function PrivacyPage() {
       <Section title="Usage preferences" id="usage">
         <p>
           If you allow it, we count visits, reports opened, signups, follows, saved reasons and return visits.
-          We also count when you see a completed check, review evidence, make a decision or finish a follow-up.
+          In weeks 1, 2 and 4, we count whether you come back to compare companies, review an update or record a decision.
+          We distinguish checks that show a change, no change or missing data. We also count completed follow-ups.
           We group these counts by the investing style you select during setup, if you choose one.
           We also measure how long it takes to open a first report or follow a company.
           Declining won’t change what you can do in penKeep.
@@ -44,7 +45,7 @@ export default function PrivacyPage() {
         <UsagePreferences inline />
         <p>
           We remember your choice in this browser for 90 days. If you agree, we use a random browser ID.
-          The usage records don’t contain your account ID, name, email, tickers, notes or the decisions you made.
+          The usage records don’t contain your account ID, name, email, tickers, questions, notes or the decisions you made.
           We log timings separately, without the browser ID.
         </p>
         <p>
@@ -56,12 +57,16 @@ export default function PrivacyPage() {
       <Section title="Your account">
         <p>
           We use your email, a password hash or a Google sign-in ID, and sign-in times to manage access.
+          We keep the time you last had penKeep open in an active tab so we don’t send you a reminder while you’re using it.
+          This is separate from optional usage measurement.
           If you join the waitlist, we use your email to confirm your place and let you know when you can join.
         </p>
         <p>
           We save the companies you follow, holdings you add, questions, notes and decisions.
           When you save a research idea, your question, the answer and any source links stay in Research until you remove them.
           If you follow an idea, we keep the figures you select and your last comparison until you stop following it.
+          You can save one private note about what to check next. Editing it replaces the previous note.
+          We don’t put that note in emails, usage records or AI prompts.
           We use these records to show your history and check for changes in company filings.
           Your preferences tell us which alerts, reminders and digests to send.
         </p>

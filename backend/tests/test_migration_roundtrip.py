@@ -24,4 +24,11 @@ def test_upgrade_retains_version_and_is_repeatable(tmp_path, monkeypatch):
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT version_num FROM alembic_version")) == ScriptDirectory.from_config(config).get_current_head()
         assert {"work_leases", "background_work", "email_outbox"} <= set(inspect(conn).get_table_names())
+        assert "last_foreground_at" in {col["name"] for col in inspect(conn).get_columns("users")}
+        assert {"return_metrics", "idea_followed_at", "follow_weeks", "idea_weeks", "save_weeks"} <= {
+            col["name"] for col in inspect(conn).get_columns("activations")
+        }
+        assert "failed_at" in {col["name"] for col in inspect(conn).get_columns("research_follows")}
+        for table in ("research_follows", "saved_research_ideas"):
+            assert "next_check" in {col["name"] for col in inspect(conn).get_columns(table)}
     engine.dispose()

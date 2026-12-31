@@ -1,13 +1,14 @@
 import { isQuestionSelection, metricValue, type ResearchPeriod, type ResearchQuestion } from "./research-intent.ts";
-import { comparisonStarter, measures } from "./company-comparison.ts";
 
 export interface Follow {
   ticker: string;
   company_name: string;
+  next_check?: string | null;
   questions: ResearchQuestion[];
   reviewed: ResearchQuestion[];
   latest: (ResearchQuestion | null)[];
   checked_at: string;
+  failed_at?: string | null;
   created_at: string;
 }
 
@@ -24,35 +25,6 @@ export function followingFeed(rows: Follow[]) {
   const updates = entries.filter(item => item.changes.length > 0);
   const quiet = entries.filter(item => !item.changes.length);
   return { updates, all: [...updates, ...quiet] };
-}
-
-export function featuredChange({ updates }: ReturnType<typeof followingFeed>) {
-  const figures = updates.flatMap(({ row, changes }) => changes.map(change => ({
-    ticker: row.ticker, name: row.company_name?.trim() || row.ticker, ...change,
-  })));
-  return figures.find(({ prior, latest }) => prior.value !== latest.value) ?? figures[0];
-}
-
-// Show one editorial pairing on quiet weeks. Following both companies should
-// not double the chances of seeing the same comparison.
-export function quietComparison(feed: ReturnType<typeof followingFeed>, week: number) {
-  if (feed.updates.length) return null;
-  const seen = new Set<string>();
-  const choices = feed.all.flatMap(({ row }) => {
-    const starter = comparisonStarter(row.ticker);
-    if (!starter || seen.has(row.ticker) || !row.latest.some(Boolean)) return [];
-    seen.add(starter.peer);
-    return [{ row, peer: starter.peer, companies: starter.companies }];
-  });
-  if (!choices.length) return null;
-  const { row, peer, companies } = choices[((week % choices.length) + choices.length) % choices.length];
-  const measure = row.latest.flatMap(q => measures.filter(m => m.key === q?.key))[0]?.key ?? "net_income";
-  const question = {
-    revenue_growth: `How did sales growth compare at ${companies}?`,
-    net_income: `How much profit did ${companies} make per $100 of sales?`,
-    free_cash_flow: `How much free cash flow did ${companies} generate per $100 of sales?`,
-  }[measure];
-  return { question, href: `/research/${row.ticker}?compare=${peer}&measure=${measure}#compare` };
 }
 
 export function figureUpdate(prior: ResearchQuestion, latest: ResearchQuestion) {

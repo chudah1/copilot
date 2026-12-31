@@ -15,11 +15,24 @@ from app.database import async_session
 from app.models.activation import Activation
 
 logger = logging.getLogger(__name__)
-BrowserStage = Literal["visit", "research_started", "report", "follow_auth"]
-WriteStage = Literal["signed_up", "followed", "reason_saved"]
+ReturnView = Literal["comparison", "seen_update", "seen_quiet", "seen_gap"]
+BrowserStage = Literal["visit", "research_started", "report", "follow_auth", ReturnView]
+WriteStage = Literal["signed_up", "followed", "reason_saved", "idea_followed", "update_reviewed"]
 DecisionStage = Literal["profile", "monitored", "evidence_reviewed", "decided", "followup_closed"]
 PROFILES = ("thesis_driven", "hearsay_driven")
 WEEK = timedelta(days=7)
+
+# Persisted layout: one byte per observation window in each clock. A bit
+# records presence, never frequency, contents, or the time of an action.
+_WINDOWS = {"week_1": (1, 7, 0), "week_2": (7, 14, 8), "week_4": (21, 28, 16)}
+_CLOCKS = {
+    "after_follow": (Activation.followed_at, Activation.follow_weeks),
+    "after_idea_follow": (Activation.idea_followed_at, Activation.idea_weeks),
+    "after_save": (Activation.reason_saved_at, Activation.save_weeks),
+}
+_FLAGS = {"visit": 1, "comparison": 2, "update_reviewed": 4, "decided": 8,
+          "seen_update": 16, "seen_quiet": 32, "seen_gap": 64}
+_USEFUL = _FLAGS["comparison"] | _FLAGS["update_reviewed"] | _FLAGS["decided"]
 
 
 def measurement_allowed(request: Request) -> bool:
@@ -37,18 +50,55 @@ def visitor_from(request: Request) -> UUID | None:
 
 
 def decision_consent(request: Request) -> bool:
-    return request.headers.get("X-Penkeep-Usage") == "decisions-v2"
+    return request.headers.get("X-Penkeep-Usage") in {"decisions-v2", "returns-v3"}
+
+
+def return_consent(request: Request) -> bool:
+    return request.headers.get("X-Penkeep-Usage") == "returns-v3"
+
+
+def _weekly_flags(now: datetime, stage: str):
+    # A visible result or a deliberate action is also a visit, even when
+    # the page-view beacon is deduplicated, arrives later, or never arrives.
+    bits = _FLAGS[stage] | _FLAGS["visit"]
+    updates = {}
+    for anchor, column in _CLOCKS.values():
+        windows = []
+        for start, end, shift in _WINDOWS.values():
+            cutoff = now - timedelta(days=start)
+            started = anchor <= cutoff if start == 1 else anchor < cutoff
+            within = and_(started, anchor >= now - timedelta(days=end))
+            windows.append((within, func.coalesce(column, 0).bitwise_or(bits << shift)))
+        updates[column.key] = case(*windows, else_=column)
+    # Replayed notifications and out-of-window views need no physical write.
+    changed = or_(*(getattr(Activation, key).is_distinct_from(value) for key, value in updates.items()))
+    return updates, changed
 
 
 async def record(
     db: AsyncSession, visitor: UUID, stage: BrowserStage | WriteStage | DecisionStage, now: datetime,
-    *, decisions: bool = False, also: tuple[DecisionStage, ...] = (), profile: str | None = None,
+    *, decisions: bool = False, returns: bool = False, also: tuple[DecisionStage, ...] = (), profile: str | None = None,
     check_finished: datetime | None = None,
 ):
     """Atomic first-write-wins, even when the report beats the visit request."""
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-    # A v2 choice generates a fresh UUID. Never enroll a legacy row on conflict.
-    values = {"visited_at": now, "decision_metrics": True if decisions else None}
+    # Never upgrade prior consent on conflict, in either direction.
+    decisions = decisions or returns
+    values = {"visited_at": now, "decision_metrics": True if decisions else None,
+              "return_metrics": True if returns else None}
+    cohort = and_(Activation.decision_metrics.is_(values["decision_metrics"]),
+                  Activation.return_metrics.is_(values["return_metrics"]),
+                  Activation.visited_at > now - timedelta(days=90))
+    if stage == "idea_followed" and not returns:
+        return
+    if stage in get_args(ReturnView) or stage == "update_reviewed":
+        if returns:
+            flags, changed = _weekly_flags(now, stage)
+            await db.execute(update(Activation).where(
+                Activation.visitor_id == visitor, cohort, changed,
+            ).values(**flags))
+            await db.commit()
+        return
     updates = {}
     needed = []
     if stage in get_args(DecisionStage) and not decisions:
@@ -58,9 +108,8 @@ async def record(
         # create a visitor just because a background client polled coverage.
         if check_finished:
             await db.execute(update(Activation).where(
-                Activation.visitor_id == visitor, Activation.decision_metrics.is_(True),
+                Activation.visitor_id == visitor, cohort,
                 Activation.monitored_at.is_(None), Activation.visited_at <= check_finished,
-                Activation.visited_at > now - timedelta(days=90),
             ).values(monitored_at=now))
             await db.commit()
         return
@@ -91,11 +140,14 @@ async def record(
             # The conflict guard only admits a first follow. Repeats must not
             # restart the window or opt legacy follows into partial observation.
             values["returned_after_follow"] = updates["returned_after_follow"] = False
+    if returns and stage in _FLAGS:
+        flags, changed = _weekly_flags(now, stage)
+        updates.update(flags)
+        needed.append(changed)
     stmt = insert(Activation).values(visitor_id=visitor, **values)
     await db.execute(stmt.on_conflict_do_update(
         index_elements=[Activation.visitor_id], set_=updates,
-        where=and_(or_(*needed), Activation.decision_metrics.is_(True if decisions else None),
-                   Activation.visited_at > now - timedelta(days=90)),
+        where=and_(or_(*needed), cohort),
     ))
     await db.commit()
 
@@ -110,9 +162,11 @@ async def _record_committed(bind, visitor: UUID, stage: WriteStage | DecisionSta
 
 def after_save(request: Request, tasks: BackgroundTasks, db: AsyncSession, stage: WriteStage):
     """Call only after the product transaction commits. Never delay the response."""
+    if stage in {"idea_followed", "update_reviewed"} and not return_consent(request):
+        return
     if visitor := visitor_from(request):
         tasks.add_task(_record_committed, db.bind, visitor, stage, datetime.now(timezone.utc),
-                       decisions=decision_consent(request))
+                       decisions=decision_consent(request), returns=return_consent(request))
 
 
 def decision_milestone(
@@ -122,7 +176,8 @@ def decision_milestone(
     """Only server-confirmed actions. No account, holding or evidence identifiers."""
     if decision_consent(request) and (visitor := visitor_from(request)):
         tasks.add_task(_record_committed, db.bind, visitor, stage, datetime.now(timezone.utc),
-                       decisions=True, also=also, profile=profile, check_finished=check_finished)
+                       decisions=True, returns=return_consent(request), also=also, profile=profile,
+                       check_finished=check_finished)
 
 
 def decision_saved(
@@ -210,8 +265,42 @@ async def activation_report(db: AsyncSession, days: int, now: datetime) -> dict:
             "conversion": rate(totals["handoff_follows"], totals["handoffs"]),
         },
         "seven_day_return": retention,
+        "useful_returns": await _useful_returns(db, start, now),
         "decision_loop": await _decision_loop(db, start, now),
     }
+
+
+async def _useful_returns(db: AsyncSession, start: datetime, now: datetime) -> dict:
+    # Aggregate in SQL so neither browser IDs nor individual activity masks
+    # leave the database. Include only cohorts with the full observation window.
+    columns = {}
+    metrics = {**_FLAGS, "useful": _USEFUL}
+    for clock, (anchor, flags) in _CLOCKS.items():
+        columns[clock] = func.count(anchor)
+        for window, (_, end, shift) in _WINDOWS.items():
+            prefix = f"{clock}_{window}_"
+            mature = anchor <= now - timedelta(days=end)
+            columns[prefix + "eligible"] = func.count().filter(mature)
+            for key, bit in metrics.items():
+                columns[prefix + key] = func.count().filter(mature, flags.bitwise_and(bit << shift) != 0)
+    query = select(*(expr.label(key) for key, expr in columns.items())).where(
+        Activation.return_metrics.is_(True), Activation.visited_at.between(start, now),
+    )
+    counts = (await db.execute(query)).mappings().one()
+    result = {}
+    for clock in _CLOCKS:
+        result[clock] = {}
+        for window in _WINDOWS:
+            prefix = f"{clock}_{window}_"
+            eligible = counts[prefix + "eligible"]
+            group = {key: counts[prefix + key] for key in metrics}
+            visited = group.pop("visit")
+            result[clock][window] = {
+                "eligible": eligible, "pending": counts[clock] - eligible, "visited": visited,
+                "passive": visited - group["useful"], **group,
+                "rate": round(group["useful"] / eligible, 4) if eligible else None,
+            }
+    return result
 
 
 async def _decision_loop(db: AsyncSession, start: datetime, now: datetime) -> dict:

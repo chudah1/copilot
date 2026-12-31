@@ -16,6 +16,7 @@ test("keeps the precise monitoring event after sign-in", () => {
 });
 
 test("falls back for absolute and protocol-relative URLs", () => {
+  assert.equal(safeAuthRedirect("/dashboard/..//example.com/path", "/dashboard"), "/dashboard");
   assert.equal(safeAuthRedirect("https://example.com", "/dashboard"), "/dashboard");
   assert.equal(safeAuthRedirect("//example.com/path", "/dashboard"), "/dashboard");
   assert.equal(safeAuthRedirect("/\\example.com/path", "/dashboard"), "/dashboard");

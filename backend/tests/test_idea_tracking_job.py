@@ -55,7 +55,7 @@ async def test_follow_check_review_with_real_filing_extraction(
     monkeypatch.setattr(follows, "get_company_facts", fetch)
     monkeypatch.setattr(follows, "async_session", job_session_factory)
     monkeypatch.setattr(email, "_send_email_via_resend", send)
-    await client.put("/api/settings", headers=auth_headers, json={"following_alerts": True})
+    await client.put("/api/settings", headers=auth_headers, json={"idea_email": "changes"})
     result = await client.post(URL, headers=auth_headers, json={"idea": IDEA})
     path = f"{URL}/{result.json()['id']}"
     selections = [{"ticker": ticker, "period": "annual", "key": "revenue"} for ticker in data]
@@ -85,6 +85,64 @@ async def test_follow_check_review_with_real_filing_extraction(
     send.assert_awaited_once()
 
 
+@pytest.mark.parametrize("alerts,mode,expect_company,expect_idea", [
+    (True, "app", True, False),
+    (True, "digest", True, False),
+    (False, "changes", False, True),
+    (False, "digest", False, False),
+])
+async def test_recipient_scope_is_checked_again_at_send_time(
+    db, test_user, job, alerts, mode, expect_company, expect_idea,
+):
+    _, _, send = job
+    test_user.preferences = {"following_alerts": alerts, "idea_email": mode, "digest_frequency": "none"}
+    idea = saved(test_user, "SHIP")
+    company = follow(test_user, "SHIP")
+    db.add_all([company, idea])
+    await db.commit()
+    await follows.refresh_follows()
+    await db.refresh(company)
+    await db.refresh(idea.tracks[0])
+    assert (company.notified == company.latest) is expect_company
+    assert (idea.tracks[0].notified == idea.tracks[0].latest) is expect_idea
+    assert send.await_count == int(expect_company or expect_idea)
+    if send.await_count:
+        html = send.await_args.args[3]
+        assert ("company=SHIP" in html) is expect_company
+        assert (str(idea.id) in html) is expect_idea
+
+
+@pytest.mark.parametrize("company_first", [True, False])
+async def test_accepted_alert_suppresses_matching_digest_figures_but_not_other_metrics(
+    db, test_user, job, company_first,
+):
+    _, _, send = job
+    test_user.preferences = {
+        "following_alerts": company_first, "following_digest": not company_first,
+        "idea_email": "digest" if company_first else "changes",
+    }
+    shared_idea = saved(test_user, "SHIP")
+    company = follow(test_user, "SHIP")
+    extra = saved(test_user, "SHIP", title="Different period", period="annual")
+    db.add_all([company, shared_idea, extra])
+    await db.commit()
+    send.side_effect = [False, True]
+    with pytest.raises(RuntimeError, match="1 emails failed"):
+        await follows.refresh_follows()
+    shared = shared_idea.tracks[0]
+    annual = extra.tracks[0]
+    for item in (shared, company, annual):
+        await db.refresh(item)
+        assert item.notified != item.latest
+    await follows.refresh_follows()
+    for item in (shared, company, annual):
+        await db.refresh(item)
+    assert company.notified == company.latest and shared.notified == shared.latest
+    assert company.reviewed != company.latest and shared.reviewed != shared.latest
+    assert (annual.notified == annual.latest) is not company_first
+    assert (str(annual.idea_id) in send.await_args.args[3]) is not company_first
+
+
 async def test_shared_reports_but_private_grouped_alerts(db, test_user, job):
     fetch, build, send = job
     test_user.preferences = {"following_alerts": True}
@@ -110,12 +168,66 @@ async def test_shared_reports_but_private_grouped_alerts(db, test_user, job):
     assert html.count(f"/research/ideas?id={second.id}") == 1
     assert str(private.id) not in html and "company=SHIP" in html
     assert "A &amp; &lt;script&gt;" in html and "<script>" not in html
-    assert "SHIP" in html and "SHOP" in html and "12.00% → 14.00%" in html
+    # SHIP (trailing and annual) plus SHOP; the shared SHIP result appears once.
+    assert "SHIP" in html and "SHOP" in html and html.count("12.00% → 14.00%") == 3
     assert "Revised" in html and f'href="{figure()["sources"][0]["url"]}"' in html
     other_html = messages[other.email][1]
     assert str(private.id) in other_html and str(first.id) not in other_html and "company=SHIP" not in other_html
+    assert "/settings#idea-emails" in other_html
     await follows.refresh_follows()
     assert send.await_count == 2
+
+
+async def test_digest_and_preview_combine_real_overlaps_without_clearing_user_reviews(db, test_user):
+    company = follow(test_user, "SHIP", current=figure(14))
+    first = saved(test_user, "SHIP")
+    second = saved(test_user, "SHIP", title="Higher costs")
+    first.next_check = second.next_check = company.next_check = "Private next check"
+    for idea in (first, second):
+        idea.tracks[0].latest = {**figure(14), "question": "How did margins change?"}
+    db.add_all([company, first, second])
+    await db.commit()
+    ideas = [(idea.tracks[0], idea.idea["title"]) for idea in (first, second)]
+    ticks, preview, html = email.render_following([company], ideas=ideas)
+    assert ticks == ["SHIP"] and "14.00%" in preview
+    assert html.count("12.00% → 14.00%") == 1 and "Private next check" not in html
+    for link in ("company=SHIP", f"ideas?id={first.id}", f"ideas?id={second.id}"):
+        assert html.count(link) == 1
+    company.mark_notified()
+    for track, _ in ideas:
+        track.notified = track.latest
+    ticks, preview, html = email.render_following([company], ideas=ideas)
+    assert not ticks and not preview and "14.00%" not in html
+    ticks, preview, html = email.render_following([company], ideas=ideas, delivery=False)
+    assert ticks == ["SHIP"] and html.count("12.00% → 14.00%") == 1
+    assert company.reviewed == [figure()] and all(track.reviewed == figure() for track, _ in ideas)
+
+
+async def test_mixed_issuer_filings_cannot_be_emailed_as_idea_updates(db, test_user, job):
+    fetch, _, send = job
+    test_user.preferences = {"idea_email": "changes"}
+    idea = saved(test_user, "SHIP")
+    track = idea.tracks[0]
+    db.add(idea)
+    await db.commit()
+
+    mixed = figure(27)
+    source = mixed["sources"][0]
+    source["url"] = source["url"].replace("/data/1/", "/data/2/")
+    fetch.return_value = ("1", {"current": mixed})
+    await follows.refresh_follows()
+    send.assert_not_awaited()
+    await db.refresh(track)
+    assert track.failed_at and track.latest == track.reviewed == track.notified
+
+    # A corrupt legacy comparison without the failure marker is still unsafe.
+    track.failed_at = None
+    track.latest = mixed
+    ideas = [(track, "Shipping costs")]
+    assert not email.delivery_keys([], ideas)
+    ticks, preview, html = email.render_following([], ideas=ideas)
+    assert not ticks and not preview and "27.00%" not in html and "/data/2/" not in html
+    assert "couldn’t check" in html
 
 
 async def test_idea_email_does_not_include_a_previous_owner_of_the_same_ticker(db, test_user, job):
@@ -264,6 +376,40 @@ async def test_one_outage_does_not_block_other_companies(db, test_user, job):
     assert "SHOP" in html and "SHIP" not in html
 
 
+async def test_idea_digest_mode_changes_do_not_reset_unrelated_company_mail_or_replay_an_update(
+    db, test_user, client, auth_headers, job,
+):
+    fetch, _, send = job
+    test_user.preferences = {"following_digest": True, "idea_email": "app"}
+    idea = saved(test_user, "SHIP")
+    row = follow(test_user, "SHIP")
+    track = idea.tracks[0]
+    db.add_all([idea, row])
+    await db.commit()
+    await follows.refresh_follows()
+
+    async def update(**body):
+        response = await client.put("/api/settings", headers=auth_headers, json=body)
+        assert response.status_code == 200
+        await db.refresh(row)
+        await db.refresh(track)
+
+    await update(idea_email="digest")
+    assert track.notified == track.latest and row.notified is None
+    await update(digest_frequency="none")
+    fetch.return_value = ("1", {"current": figure(17)})
+    await follows.refresh_follows()
+    await update(digest_frequency="fortnightly")
+    assert track.notified == track.latest and row.notified == row.latest
+    fetch.return_value = ("1", {"current": figure(18)})
+    await follows.refresh_follows()
+    await update(idea_email="changes")
+    assert track.notified == track.latest and row.notified != row.latest
+    assert track.reviewed == figure() and row.reviewed == [figure()]
+    await follows.refresh_follows()
+    send.assert_not_awaited()
+
+
 async def test_opt_in_and_master_reenable_skip_backlog_without_reviewing(db, test_user, client, auth_headers, job):
     fetch, _, send = job
     test_user.preferences = {"following_digest": True}
@@ -272,14 +418,14 @@ async def test_opt_in_and_master_reenable_skip_backlog_without_reviewing(db, tes
     db.add(idea)
     await db.commit()
     await follows.refresh_follows()
-    for switch in ("following_alerts", "email_enabled"):
-        response = await client.put("/api/settings", headers=auth_headers, json={switch: True})
+    for change in ({"idea_email": "changes"}, {"email_enabled": True}):
+        response = await client.put("/api/settings", headers=auth_headers, json=change)
         assert response.status_code == 200
         await follows.refresh_follows()
         await db.refresh(track)
         assert track.notified == track.latest and follows.idea_changed(track)
         send.assert_not_awaited()
-        if switch == "following_alerts":
+        if "idea_email" in change:
             await client.put("/api/settings", headers=auth_headers, json={"email_enabled": False})
             fetch.return_value = ("1", {"current": figure(18)})
             await follows.refresh_follows()

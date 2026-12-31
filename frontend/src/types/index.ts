@@ -351,6 +351,8 @@ export interface Digest {
     digest_mode?: "events" | "quiet_week" | "filing_updates" | "following" | "incomplete_check";
     following_count?: number;
     following_updated_count?: number;
+    idea_count?: number;
+    company_count?: number;
     story?: { slug: string; title: string; reason: string } | null;
     subject_line?: string;
     events_count?: number;
@@ -634,6 +636,7 @@ export interface UserPreferences {
   earnings_alerts: boolean;
   following_alerts: boolean;
   following_digest: boolean;
+  idea_email: "app" | "changes" | "digest";
   quarterly_review_reminders: boolean;
   email_enabled: boolean;
   notification_sensitivity: string;

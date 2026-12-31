@@ -20,6 +20,7 @@ class SavedResearchIdea(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
     question_key: Mapped[str] = mapped_column(String(64))
     idea: Mapped[dict] = mapped_column(JSON)
+    next_check: Mapped[str | None] = mapped_column(String(240))
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime(), default=lambda: datetime.now(timezone.utc), server_default=func.now()
     )

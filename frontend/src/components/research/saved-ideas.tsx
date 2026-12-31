@@ -16,14 +16,15 @@ export function useSavedIdeas() {
     () => api.get<SavedIdea[]>(ideasEndpoint), { shouldRetryOnError: false });
 }
 
-export function SavedIdeas({ updatesOnly = false }: { updatesOnly?: boolean }) {
+export function SavedIdeas({ updatesOnly = false, featured }: { updatesOnly?: boolean; featured?: string }) {
   const { data, error, mutate } = useSavedIdeas();
   const [all, setAll] = useState(false);
   if (error && !data && !updatesOnly) return <p role="alert" className="my-6 text-sm">
     Your saved ideas couldn’t load. <button className="underline" onClick={() => void mutate()}>Retry</button>
   </p>;
   if (!data?.length) return null;
-  const feed = ideaFeed(data);
+  const feed = ideaFeed(data.filter(row => row.id !== featured));
+  if (!feed.length) return null;
   const updates = feed.filter(item => item.changes.length);
   if (updatesOnly && !updates.length) return null;
   const rows = updatesOnly ? updates : feed;
