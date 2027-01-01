@@ -87,6 +87,8 @@ def ensure_sqlite_dev_compatibility(conn) -> None:
         thesis_columns = {column["name"] for column in inspector.get_columns("theses")}
         if "case_changed_at" not in thesis_columns:
             conn.execute(text("ALTER TABLE theses ADD COLUMN case_changed_at DATETIME"))
+        if "calculation_rules" not in thesis_columns:
+            conn.execute(text("ALTER TABLE theses ADD COLUMN calculation_rules JSON"))
         # create_all skips indexes on existing tables. Unversioned dev databases
         # also skip the case-revision migration, so apply its history repair here.
         required = {"id", "holding_id", "created_at", "updated_at", "status", "invalidated_at", "invalidation_reason"}

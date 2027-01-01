@@ -147,6 +147,25 @@ export interface ConfirmDecompositionRequest {
   }>;
 }
 
+export interface CalculationReceipt {
+  version: 1;
+  condition: string;
+  threshold: string;
+  operator: "<" | "<=" | ">" | ">=" | "==";
+  kind: "level" | "increase" | "decrease";
+  unit: "$" | "£" | "€" | "number" | "%" | "points";
+  results: string[];
+  inputs: { metric: string; quantity: string; period: string; quote: string }[];
+  plan: {
+    steps: {
+      operation: "add" | "subtract" | "multiply" | "divide" | "percentage" | "change"
+        | "points" | "average" | "rolling_sum" | "rolling_average";
+      inputs: string[];
+    }[];
+    outputs: string[];
+  };
+}
+
 export interface MonitoringEvent {
   id: string;
   holding_id: string;
@@ -165,12 +184,14 @@ export interface MonitoringEvent {
   matched_signal_ids?: string[];
   evidence_type: string | null;
   evidence_summary: string | null;
+  calculation?: CalculationReceipt | null;
   verdict: "supports" | "threatens" | "neutral" | "review" | null;
   created_at: string;
 }
 
 export interface ClaimEvidenceItem {
   id: string;
+  calculation?: CalculationReceipt | null;
   event_type: string;
   severity: "info" | "warning" | "thesis_breaking";
   verdict: "supports" | "threatens" | "neutral" | "review" | null;

@@ -559,6 +559,8 @@ async def classify_candidates_for_thesis(
 
     classified: list[tuple[dict[str, Any], str, str | None]] = []
     for candidate in candidates:
+        # A source cannot supply its own verified receipt, even on fast paths.
+        candidate.pop("_verified_calculation", None)
         # A third-party forecast alone is not evidence that a business result
         # has changed. Apply this before either model classification path.
         if candidate.get("event_type") in (NEWS_LIKE_EVENT_TYPES - {"edgar_8k", "earnings_call_transcript"}) and is_analyst_forecast(
@@ -606,6 +608,7 @@ async def classify_candidates_for_thesis(
             continue
 
         classification = await classify_event(
+            calculation_rules=getattr(thesis, "calculation_rules", None),
             why_own_it=thesis.why_own_it,
             must_remain_true=thesis.must_remain_true,
             what_would_change_my_mind=thesis.what_would_change_my_mind,
@@ -658,6 +661,9 @@ async def classify_candidates_for_thesis(
                     analysis = None
             if direction:
                 evidence_ref["signal_direction"] = direction
+            receipt = getattr(classification, "calculation", None)
+            if severity == "thesis_breaking" and direction == "threatens" and isinstance(receipt, dict):
+                candidate["_verified_calculation"] = receipt
             classified.append((candidate, severity, analysis))
             continue
 
@@ -876,6 +882,9 @@ async def persist_classified_candidates(
                 "provider": evidence.get("provider") or settings.market_data_provider,
                 "candidate_type": candidate["event_type"],
                 "evidence": evidence,
+                **({"calculation": candidate["_verified_calculation"]}
+                   if candidate.get("_verified_calculation") and severity == "thesis_breaking"
+                   and verdict in {"threatens", "review"} and not has_proxy_context else {}),
             },
             claim_id=uuid.UUID(evidence_claim_id) if evidence_claim_id else None,
             signal_id=uuid.UUID(evidence_signal_id) if evidence_signal_id else None,

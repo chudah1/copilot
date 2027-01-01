@@ -20,6 +20,7 @@ from app.models.monitoring_gap import MonitoringGap
 from app.models.thesis import CURRENT_THESIS_STATUSES, Thesis
 from app.models.thesis_signal import ThesisSignal
 from app.models.user import User
+from app.schemas.calculation import CalculationReceipt
 from app.schemas.holding import CheckNowResponse
 from app.schemas.monitoring_event import (
     MonitoringEventResponse,
@@ -131,6 +132,7 @@ def _to_event_response(
         summary=event.summary,
         source_url=event.source_url,
         ai_analysis=event.ai_analysis,
+        calculation=CalculationReceipt.from_event(event),
         review_action=latest_review.action if latest_review else None,
         review_notes=latest_review.notes if latest_review else None,
         claim_id=event.claim_id,

@@ -3,6 +3,7 @@
 import type { MonitoringEvent } from "@/types";
 import { cleanRichText } from "@/lib/text";
 import { formatDate } from "@/lib/utils";
+import { CalculationDetails } from "./calculation-receipt";
 
 export function originalAlertClaim(summary: string | null): string | null {
   const match = summary?.match(/^(?:Your thesis|Your reason|You said):\s*([\s\S]*?)(?=\n(?:We were watching|We watched|What the app was checking|What changed|What happened|Why it matters now|Why this matters now|Next step):|(?![\s\S]))/m);
@@ -41,6 +42,7 @@ export function AlertEvidence({ event }: { event: MonitoringEvent }) {
       <div>
         <p className="ui-label text-muted-foreground">What the source said</p>
         <p className="mt-1 whitespace-pre-line text-sm leading-relaxed">{cleanRichText(event.summary)}</p>
+        <CalculationDetails event={event} />
         {source && <a href={source} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm text-primary underline underline-offset-2">Read the source ↗</a>}
       </div>
       {event.ai_analysis && <div className="border-t border-border/60 pt-3">

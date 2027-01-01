@@ -18,8 +18,32 @@ from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.services.monitoring_pipeline import (
     _acquire_story_anchor_lock,
+    classify_candidates_for_thesis,
     persist_classified_candidates,
 )
+
+
+@pytest.mark.parametrize("provider,keep", [("filing", True), ("yahoo_finance", False)])
+async def test_only_verified_calculations_survive_classification_and_routing(
+    db, test_user, monkeypatch, provider, keep,
+):
+    holding, thesis = await _setup(db, test_user)
+    monkeypatch.setattr("app.services.monitoring_pipeline.determine_verdict", lambda *_: "threatens")
+    receipt = {"version": 1, "results": ["30"]}
+    classified_result = SimpleNamespace(severity="thesis_breaking", direction="threatens",
+                                        calculation=receipt, analysis="Reported revenue fell.")
+    monkeypatch.setattr("app.services.monitoring_pipeline.classify_event", AsyncMock(return_value=classified_result))
+    item = _candidate("new")
+    item["event_type"] = "edgar_8k"
+    item["evidence"]["provider"] = provider
+    item["_verified_calculation"] = {"results": ["999"]}
+    classified = await classify_candidates_for_thesis(thesis, [item])
+    stored = []
+    await persist_classified_candidates(
+        db, thesis=thesis, holding=holding, classified=classified, claims_by_id={}, signals_by_id={},
+        now=datetime.now(timezone.utc), persisted_events_out=stored,
+    )
+    assert stored[0].raw_data.get("calculation") == (receipt if keep else None)
 
 
 @pytest.mark.asyncio

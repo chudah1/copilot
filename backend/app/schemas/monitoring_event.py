@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from pydantic import BaseModel
+from app.schemas.calculation import CalculationReceipt
 from app.schemas.thesis import ThesisResponse
 
 
@@ -65,6 +66,7 @@ class MonitoringEventResponse(BaseModel):
     summary: str
     source_url: str | None
     ai_analysis: str | None
+    calculation: CalculationReceipt | None = None
     review_action: str | None = None
     review_notes: str | None = None
     claim_id: uuid.UUID | None = None

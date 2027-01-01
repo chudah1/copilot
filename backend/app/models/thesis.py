@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, DateTime, ForeignKey, Text, JSON, Integer, Index, text
+from sqlalchemy import String, DateTime, ForeignKey, Text, JSON, Integer, Index, event, inspect, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -34,6 +34,7 @@ class Thesis(Base):
     review_cadence_days: Mapped[int] = mapped_column(Integer, default=7)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     interpretation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    calculation_rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     source: Mapped[str] = mapped_column(String(20), default="user")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
@@ -79,3 +80,17 @@ class Thesis(Base):
         order_by="desc(ThesisHealthSnapshot.computed_at)",
     )
     monitoring_gaps = relationship("MonitoringGap", back_populates="thesis", cascade="all, delete-orphan")
+
+
+@event.listens_for(Thesis, "before_insert")
+@event.listens_for(Thesis, "before_update")
+def _compile_written_case(mapper, connection, thesis: Thesis) -> None:
+    """Compile in the same write as the case, never on verdict or health updates."""
+    state = inspect(thesis)
+    fields = ("why_own_it", "must_remain_true", "what_would_change_my_mind")
+    if state.pending or any(state.attrs[name].history.has_changes() for name in fields):
+        from app.services.calculation_rules import compile_rules
+
+        thesis.calculation_rules = compile_rules(
+            (thesis.why_own_it, thesis.must_remain_true, thesis.what_would_change_my_mind)
+        )

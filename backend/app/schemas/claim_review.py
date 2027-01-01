@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.models.monitoring_event import MonitoringEvent
+from app.schemas.calculation import CalculationReceipt
+
 
 class ClaimEvidenceItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -17,6 +20,13 @@ class ClaimEvidenceItem(BaseModel):
     ai_analysis: str | None
     source_url: str | None
     created_at: datetime
+    calculation: CalculationReceipt | None = None
+
+    @classmethod
+    def from_event(cls, event: MonitoringEvent) -> "ClaimEvidenceItem":
+        item = cls.model_validate(event)
+        item.calculation = CalculationReceipt.from_event(event)
+        return item
 
 
 class PriorCondition(BaseModel):

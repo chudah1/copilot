@@ -6,6 +6,7 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+from app.services.calculation_engine import Plan
 
 from app.services.condition_verification import (
     _BEFORE, _MONTH, _QUANTITY, _SCALE, _UNCONFIRMED, _YEAR, _quarter_number, _terms, _value,
@@ -45,6 +46,7 @@ class Classification(_Strict):
     condition_ids: list[str]
     observation_ids: list[str]
     measurement: Measurement | None
+    plan: Plan | None
     analysis: str
 
 
@@ -87,6 +89,43 @@ _TABLE_UNITS = re.compile(
 )
 _CURRENCY = {"dollars": "$", "pounds": "£", "euros": "€"}
 _SI_PREFIX = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
+_ROW_DATE = re.compile(
+    rf"(?:\bq[1-4]\b|(?:quarter (?:ended|ending) )?{_MONTH.pattern}(?: \d{{1,2}}\b)?(?: quarter)?)"
+    rf"(?:,?\s+{_YEAR.pattern})?", re.I,
+)
+
+
+def _dated_rows(source: str, metrics: set[str]) -> dict[int, tuple[str, str]] | None:
+    """Bind one shared metric/scale to date-first rows. Never inherit a second series."""
+    heading, sep, body = source.partition(":")
+    body = body.strip().removesuffix(".")
+    if not sep or not _ROW_DATE.match(body):
+        return None
+    if len(source) > 4000:
+        raise ValueError("Ambiguous table")
+    rows = re.split(r"[;,]\s*(?:and\s+)?(?=" + _ROW_DATE.pattern + r")", body, flags=re.I)
+    if len(rows) < 2:
+        return None
+    if len(metrics) != 1:
+        raise ValueError("Ambiguous table heading")
+    metric = next(iter(metrics))
+    tail = heading.lower().rpartition(metric)[-1]
+    if (not _span(metric, heading) or _TABLE_UNITS.sub("", tail).strip(" ,()")
+            or _UNCONFIRMED.search(heading.lower())):
+        raise ValueError("Unconfirmed table heading")
+    result = {}
+    for row in rows:
+        date = _ROW_DATE.match(row)
+        period = _period(date[0], "quarter")
+        value = re.sub(r"^\s*[,=:]?\s*", "", row[date.end():]).strip()
+        # No additional words: a second metric, forecast or unit change is not
+        # part of a single series. A naked year or month is not a quarter.
+        match = _QUANTITY.fullmatch(value.lower())
+        if (period is None or period in result or not match
+                or (_TABLE_UNITS.search(heading) and (match["unit"] or match["currency"]))):
+            raise ValueError("Ambiguous dated series")
+        result[period] = (heading + ": " + row, value)
+    return result
 
 
 def _unit_symbol(text: str) -> str:
@@ -184,7 +223,9 @@ def _period(text: str, cadence: str, clause: str = "") -> int | None:
             q = _quarter_number(text + " quarter")
         if q:
             return y * 4 + q
-        if "quarter" not in text and not re.search(r"\b(?:march 31|june 30|september 30|december 31)\b", text):
+        if ("quarter" not in text
+                and not re.search(r"\b(?:march 31|june 30|september 30|december 31)\b", text)
+                and not re.fullmatch(r"(?:march|june|september|december) (?:19|20)\d\d", text)):
             return None
     if cadence in {"month", "quarter"}:
         for i, name in enumerate(month_name):
@@ -230,6 +271,14 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
     used: dict[str, set[int]] = {}
     seen_metrics: dict[str, set[str]] = {}
     quoted_units: dict[str, set[str]] = {}
+    labels: dict[str, set[str]] = {}
+    if test.cadence == "quarter" or test.calculation == "sum":
+        for r in test.readings:
+            names = labels.setdefault(r.fact_id, set())
+            if r.metric:
+                names.add(r.metric.lower())
+    tables = {key: _dated_rows(facts.get(key, ""), names) for key, names in labels.items()}
+    selected_rows: set[tuple[str, int]] = set()
     # Anchor the full metric first, even when a model returns an abbreviated
     # historical clause before the current one. Restore input pairing below.
     def source_order(pair):
@@ -240,6 +289,9 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
 
     for index, reading in sorted(enumerate(test.readings), key=source_order):
         source = facts.get(reading.fact_id, "")
+        rows = tables.get(reading.fact_id)
+        if rows and not reading.metric:
+            reading.metric = next(iter(labels[reading.fact_id]))
         if not reading.metric and not used.get(reading.fact_id):
             raise ValueError("Uncited reported metric")
         period = reading.period
@@ -252,6 +304,14 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
             period = ""
         metrics = seen_metrics.setdefault(reading.fact_id, set())
         quantity = reading.quantity.strip()
+        if rows:
+            row_id = _period(period, "quarter")
+            if row_id not in rows or (reading.fact_id, row_id) in selected_rows:
+                raise ValueError("Missing or reused table period")
+            source, amount = rows[row_id]
+            if not _span(period, source.partition(":")[2]) or quantity.lower() != amount.lower():
+                raise ValueError("Uncited table reading")
+            selected_rows.add((reading.fact_id, row_id))
         units = quoted_units.setdefault(reading.fact_id, set())
         token = _QUANTITY.match(quantity.lower())
         if token and (suffix := quantity[token.end():].strip()):
@@ -264,7 +324,7 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
                 if re.search(re.escape(raw) + r"(?=\s+(?:in|for|during)\b|[,;.]|$)", source, re.I):
                     quantity = raw
         value, observed_unit, clause, reading_symbol = _quantity(
-            quantity, source, used.setdefault(reading.fact_id, set()), period,
+            quantity, source, set() if rows else used.setdefault(reading.fact_id, set()), period,
             "" if reading.metric in metrics and not _span(reading.metric, source) else reading.metric,
             current_level=limit is not None and test.kind == "level" and test.count == 1
                           and test.calculation == "direct",

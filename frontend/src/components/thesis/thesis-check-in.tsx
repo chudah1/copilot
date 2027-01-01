@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { api, fetcher } from "@/lib/api";
 import { DecisionPrompt, useDecisionPrompt } from "@/components/dashboard/decision-prompt";
+import { CalculationDetails } from "@/components/monitoring/calculation-receipt";
 import { priorClaimTitle, priorClaimOutcome } from "@/lib/decision-journal";
 import { Textarea } from "@/components/ui/textarea";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -112,6 +113,7 @@ function EvidenceRow({
       <p className="mt-1.5 max-w-2xl whitespace-pre-line text-sm leading-relaxed">
         {cleanRichText(item.summary || item.title)}
       </p>
+      <CalculationDetails event={item} />
       {item.ai_analysis && cleanRichText(item.ai_analysis) !== cleanRichText(item.summary || item.title) && (
         <details className="mt-1 text-sm">
           <summary className="py-2 font-medium text-primary">Why penKeep flagged this</summary>

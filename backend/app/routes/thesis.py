@@ -872,9 +872,9 @@ async def thesis_check_in(
             prior_decision=prior.get(state.claim_id),
             needs_review=state.needs_review,
             needs_review_reason=state.needs_review_reason,
-            supports=[ClaimEvidenceItem.model_validate(e) for e in state.supports_events],
-            threatens=[ClaimEvidenceItem.model_validate(e) for e in state.threatens_events],
-            neutral=[ClaimEvidenceItem.model_validate(e) for e in state.neutral_events],
+            supports=[ClaimEvidenceItem.from_event(e) for e in state.supports_events],
+            threatens=[ClaimEvidenceItem.from_event(e) for e in state.threatens_events],
+            neutral=[ClaimEvidenceItem.from_event(e) for e in state.neutral_events],
         )
         for state in states
     ]

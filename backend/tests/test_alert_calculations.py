@@ -6,8 +6,58 @@ import pytest
 from app.services.ai_monitor import _parse_classification_response
 
 
+@pytest.mark.parametrize("second,refs,expected", [
+    ("18", ["r1", "r2"], "thesis_breaking"),
+    ("19", ["r1", "r2"], "warning"),
+    ("18", ["r1", "r1"], "warning"),
+    ("18", ["r1", "s1"], "warning"),
+])
+def test_only_confirmed_rolling_breach_has_a_receipt(second, refs, expected):
+    stop = "I exit if domestic orders total less than $50 million over two consecutive quarters."
+    event = f"Domestic orders were $31 million in Q2 2026. Domestic orders were ${second} million in Q3 2026."
+    readings = [read("domestic orders", "$31 million", "Q2 2026"),
+                read("domestic orders", f"${second} million", "Q3 2026", 2)]
+    payload = dict(basis="breach", scope="direct", stage="completed", direction="threatens",
+                   trigger="decisive", condition_ids=["break1"], observation_ids=["fact1", "fact2"],
+                   analysis="Orders missed the threshold.", measurement=dict(
+                       condition_id="break1", metric="domestic orders", threshold="$50 million", operator="<",
+                       kind="level", cadence="quarter", count=2, calculation="sum", readings=readings),
+                   plan=dict(steps=[dict(operation="rolling_sum", inputs=refs)], outputs=["s1"]))
+    result = _parse_classification_response(json.dumps(payload), conditions=("Orders matter.", None, stop),
+                                            event=event)
+    assert result.severity == expected
+    if expected == "thesis_breaking":
+        assert result.calculation["results"] == ["49000000"]
+        assert result.calculation["inputs"][1]["quote"] in event
+    else:
+        assert result.calculation is None
+
+
 def read(metric, value, period, fact=1, status="actual"):
     return dict(fact_id=f"fact{fact}", metric=metric, quantity=value, period=period, status=status)
+
+
+@pytest.mark.parametrize("recovery,reverse,breach", [("90", False, True), ("130", False, False),
+                                                     ("90", True, False)])
+def test_composed_percentage_from_three_citations(recovery, reverse, breach):
+    stop = "I exit if annual losses after recoveries as a share of average loans exceed 3%."
+    facts = f"Losses were $850 million in 2026. Recoveries were ${recovery} million in 2026. Average loans were $24 billion in 2026."
+    readings = [read("losses", "$850 million", "2026"),
+                read("recoveries", f"${recovery} million", "2026", 2),
+                read("average loans", "$24 billion", "2026", 3)]
+    payload = dict(basis="breach", scope="direct", stage="completed", direction="threatens",
+                   trigger="decisive", condition_ids=["break1"], observation_ids=["fact1", "fact2", "fact3"],
+                   analysis="Losses crossed the limit.", measurement=dict(
+                       condition_id="break1", metric="losses after recoveries as a share of average loans",
+                       threshold="3%", operator=">", kind="level", cadence="year", count=1,
+                       calculation="ratio", readings=readings),
+                   plan=dict(steps=[dict(operation="subtract", inputs=["r1", "r2"]),
+                                    dict(operation="percentage", inputs=["r3", "s1"] if reverse else ["s1", "r3"])],
+                             outputs=["s2"]))
+    result = _parse_classification_response(json.dumps(payload), conditions=("Credit quality.", None, stop),
+                                            event=facts)
+    assert bool(result.calculation) == breach
+    assert (result.severity == "thesis_breaking") == breach
 
 
 def assess(stop, event, readings, *, metric, threshold, operator="<", kind="level", cadence="year",

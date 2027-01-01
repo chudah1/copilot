@@ -334,7 +334,7 @@ async def test_provider_fallback_uses_the_same_schema_and_checks_the_actual_resu
         result = await classify_event("Customers renew.", None, "I exit if retention falls below 90%.",
                                       None, "Retention was 95% in 2027.")
     schema = first.chat.completions.create.await_args.kwargs["response_format"]["json_schema"]
-    assert schema["strict"] and "measurement" in schema["schema"]["required"]
+    assert schema["strict"] and {"measurement", "plan"} <= set(schema["schema"]["required"])
     assert fallback.messages.create.await_args.kwargs["tools"][0]["input_schema"] == schema["schema"]
     assert result.severity != "thesis_breaking"
     assert "limit was breached" not in result.analysis

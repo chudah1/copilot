@@ -1,0 +1,53 @@
+"""Public projection of a verified calculation, never the source's raw payload."""
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from app.models.monitoring_event import MonitoringEvent
+from app.services.calculation_engine import Plan, validate_shape
+
+Result = Annotated[str, Field(pattern=r"^-?\d+(?:\.\d+)?(?:E[+-]?\d+)?$")]
+
+
+class CalculationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    quote: str = Field(min_length=1, max_length=4000)
+    quantity: str = Field(min_length=1, max_length=120)
+    metric: str = Field(max_length=200)
+    period: str = Field(max_length=4000)
+
+
+class CalculationReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    version: Literal[1]
+    condition: str = Field(min_length=1)
+    threshold: str = Field(min_length=1)
+    operator: Literal["<", "<=", ">", ">=", "=="]
+    unit: Literal["$", "£", "€", "number", "%", "points"]
+    kind: Literal["level", "increase", "decrease"]
+    results: list[Result] = Field(min_length=1, max_length=32)
+    inputs: list[CalculationInput] = Field(min_length=1, max_length=32)
+    plan: Plan
+
+    @model_validator(mode="after")
+    def _check_references(self):
+        # Don't publish broken links or cyclic formulas to a client rendering the steps.
+        validate_shape(self.plan, len(self.inputs))
+        if len(self.plan.outputs) != len(self.results):
+            raise ValueError("Missing calculation result")
+        return self
+
+    @classmethod
+    def from_event(cls, event: MonitoringEvent) -> "CalculationReceipt | None":
+        if event.severity != "thesis_breaking" or not isinstance(event.raw_data, dict):
+            return None
+        raw = event.raw_data.get("calculation")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return cls.model_validate(raw)
+        except ValidationError:
+            # A malformed historical receipt must not hide the rest of the event.
+            return None

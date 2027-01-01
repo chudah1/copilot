@@ -1,11 +1,17 @@
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
+from app.services.calculation_engine import Plan
+from app.services.calculation_grounding import verify_plan
+from app.services.calculation_rules import (
+    condition_references as _condition_references, references as _references,
+    sentences as _sentences, load_rules,
+)
 from app.services.condition_verification import Verification, verify_condition
 from app.services.model_usage import measured_call
 
@@ -21,6 +27,7 @@ class ClassificationResult:
     # call quote confirming a stated pillar) surfaces on the "Held up this
     # week" positive channel instead of vanishing as an info/neutral FYI.
     direction: str = ""
+    calculation: dict | None = None
 
 
 @dataclass
@@ -124,7 +131,7 @@ Return only JSON, with exactly these fields:
  "stage":"completed|precursor|pending|incomplete|indirect|none",
  "basis":"unrelated|context|pressure|breach","direction":"supports|threatens|neutral",
  "trigger":"decisive|target|review","condition_ids":[],"observation_ids":[], "measurement":null,
- "analysis":"Two short sentences, or empty for unrelated."}
+ "plan":null,"analysis":"Two short sentences, or empty for unrelated."}
 Only completed evidence can justify breach. For a breach, list the IDs of the exact investor
 sentences that set the test and any deadline in condition_ids (why, must or break IDs). List
 the fact IDs that establish the result in observation_ids. Include all required periods.
@@ -152,6 +159,22 @@ breach. Copy short exact spans, not paraphrases. Cite every sentence used. In me
   span including currency, scale or percent), period (exact period words including year when
   present, or empty if unstated), status (actual, forecast or other). Include prior readings
   for a duration test, not unrelated comparators. Do not invent dates or convert units.
+
+For a decisive numeric exit requiring arithmetic, supply plan alongside measurement.
+Use null for direct observations, simple reported changes, benchmarks, fixed calendar
+halves/years, or if no calculation is needed. Cite every operand's exact source metric
+and period; include the year when given. Cite both the definition and the exit if split.
+Only use a formula supported by the written test. Never supply your own numbers.
+Plan = {"steps":[{"operation":"subtract","inputs":["r1","r2"]},
+{"operation":"percentage","inputs":["s1","r3"]}],"outputs":["s2"]}.
+This example means (first reading minus second) as a percentage of third. References
+r1, r2, ... follow measurement.readings in order; s1, s2, ... follow earlier steps.
+Every reference must be used once, as an input or a final output. Available operations:
+add, subtract, multiply, divide, percentage (part then whole), change (current then
+prior, signed percent), points (first percent minus second), average, rolling_sum,
+rolling_average. A rolling total has one output covering all adjacent periods, whereas
+consecutive misses require a separate output per period. Use count for the number of
+periods in the written test and cadence for their frequency. Never mix business lines.
 
 Requirements for analysis:
 - Lead with the conclusion. Sentence 1 must name the company, metric, customer group, competitor, or regulator and state plainly what is holding up, weakening, or has happened.
@@ -238,14 +261,6 @@ _COPY_LABEL = re.compile(
 )
 
 
-def _sentences(text: str) -> list[str]:
-    return [
-        segment.strip()
-        for segment in re.split(r"(?<=[.!?])\s+", text.strip())
-        if segment.strip()
-    ]
-
-
 def _finish_sentence(sentence: str) -> str:
     cleaned = _COPY_LABEL.sub("", sentence.strip())
     if not cleaned:
@@ -290,18 +305,6 @@ def _normalize_analysis_text(
 
     action = _next_step_sentence(severity, investor_profile)
     return " ".join([*content, action]).strip()
-
-
-def _references(**fields: str | None) -> dict[str, str]:
-    return {
-        f"{prefix}{index}": sentence
-        for prefix, value in fields.items()
-        for index, sentence in enumerate(_sentences(value or ""), start=1)
-    }
-
-
-def _condition_references(conditions: tuple[str | None, ...]) -> dict[str, str]:
-    return _references(**dict(zip(("why", "must", "break"), conditions)))
 
 
 def _build_classification_prompt(
@@ -387,7 +390,7 @@ def _resolve_citation(ids: object, references: dict[str, str]) -> str:
 
 def _parse_classification_response(
     text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
-    ticker: str | None = None, company_name: str | None = None,
+    ticker: str | None = None, company_name: str | None = None, calculation_rules: dict | None = None,
 ) -> ClassificationResult:
     data = json.loads(strip_code_fences(text))
     # Accept legacy replies during rollout, but never grandfather in an
@@ -425,6 +428,7 @@ def _parse_classification_response(
         # conclusion as user-facing copy or as an adverse signal.
         return ClassificationResult("info", "", "neutral")
     check = None
+    receipt = None
     if structured and stage == "completed" and scope == "direct" and trigger != "review":
         references = _condition_references(conditions)
         facts = {k: v for k, v in _references(fact=event).items() if k in data["observation_ids"]}
@@ -437,10 +441,25 @@ def _parse_classification_response(
                 )
             except ValueError:
                 return ClassificationResult("warning", observation, direction)
+        compiled = load_rules(conditions, calculation_rules)
         check = verify_condition(
             references=references, cited=data["condition_ids"], facts=list(facts.values()), extracted=extracted,
-            trigger=trigger, issuer_names=(ticker, company_name),
+            trigger=trigger, issuer_names=(ticker, company_name), compiled=compiled,
         )
+        if data.get("plan") is not None:
+            try:
+                if (not extracted or trigger != "decisive" or direction != "threatens"
+                        or (check and check.status == "contradicted")):
+                    raise ValueError("No decisive measurement")
+                receipt = verify_plan(
+                    Plan.model_validate(data["plan"]), extracted, facts=facts, compiled=compiled,
+                    conditions={k: references[k] for k in data["condition_ids"]},
+                )
+            except ValueError:
+                logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
+                return ClassificationResult("warning", observation, direction)
+            logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
+            check = Verification("verified", True)
     if (
         stage != "completed" or scope != "direct" or trigger == "review"
         or (check is not None and check.blocks_breach)
@@ -449,7 +468,7 @@ def _parse_classification_response(
         # A real quote about a rival's launch or a proposal isn't proof
         # of damage. Do not reuse the model's unsupported conclusion.
         return ClassificationResult("warning", observation, direction)
-    return _normalize_classification_result(ClassificationResult(severity, analysis, direction))
+    return _normalize_classification_result(ClassificationResult(severity, analysis, direction, receipt))
 
 
 def _normalize_classification_result(result: ClassificationResult) -> ClassificationResult:
@@ -475,6 +494,7 @@ async def classify_event(
     company_name: str | None = None,
     diagnostics: ClassificationCoverage | None = None,
     source_text: str | None = None,
+    calculation_rules: dict | None = None,
 ) -> ClassificationResult | None:
     prompt = _build_classification_prompt(
         why_own_it=why_own_it,
@@ -512,18 +532,18 @@ async def classify_event(
             response = await measured_call("openai", "classify_event", settings.openai_reasoning_model, call)
             text = (response.choices[0].message.content or "").strip()
             parsed = _parse_classification_response(text, conditions=conditions, event=event,
+                                                    calculation_rules=calculation_rules,
                                                     ticker=ticker, company_name=company_name)
             if parsed.severity == "skip":
                 return None
-            return ClassificationResult(
-                severity=parsed.severity,
+            return replace(
+                parsed,
                 analysis=_normalize_analysis_text(
                     event_description=event,
                     analysis=parsed.analysis,
                     severity="info" if parsed.direction == "supports" else parsed.severity,
                     investor_profile=investor_profile,
                 ),
-                direction=parsed.direction,
             )
         except Exception as e:
             openai_failed = True
@@ -555,6 +575,7 @@ async def classify_event(
             tool = next((b for b in response.content if getattr(b, "name", None) == "condition_assessment"), None)
             text = json.dumps(tool.input) if tool else response.content[0].text.strip()
             parsed = _parse_classification_response(text, conditions=conditions, event=event,
+                                                    calculation_rules=calculation_rules,
                                                     ticker=ticker, company_name=company_name)
             if diagnostics and openai_failed:
                 diagnostics.fallback += 1
@@ -568,15 +589,14 @@ async def classify_event(
                     parsed.severity,
                     parsed.direction or "neutral",
                 )
-            return ClassificationResult(
-                severity=parsed.severity,
+            return replace(
+                parsed,
                 analysis=_normalize_analysis_text(
                     event_description=event,
                     analysis=parsed.analysis,
                     severity="info" if parsed.direction == "supports" else parsed.severity,
                     investor_profile=investor_profile,
                 ),
-                direction=parsed.direction,
             )
         except Exception as e:
             if diagnostics and _provider_failure_kind(e) == "credits_exhausted":

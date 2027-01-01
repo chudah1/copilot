@@ -80,6 +80,7 @@ async def _classify_candidates(
         classification_failed = False
         try:
             result = await classify_event(
+                calculation_rules=getattr(thesis, "calculation_rules", None),
                 why_own_it=thesis.why_own_it,
                 must_remain_true=thesis.must_remain_true,
                 what_would_change_my_mind=thesis.what_would_change_my_mind,

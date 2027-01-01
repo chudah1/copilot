@@ -21,7 +21,21 @@ const thesis = {
 };
 const warning = {
   id: "event", thesis_id: thesis.id, holding_id: holding.id, claim_id: "growth", event_type: "metric_threshold",
-  title: "Slower revenue growth", summary: "Revenue grew 16%.", severity: "thesis_breaking", verdict: "threatens",
+  title: "Slower revenue growth", summary: "Organic revenue fell 6%.", severity: "thesis_breaking", verdict: "threatens",
+  source_url: "https://example.com/results",
+  calculation: {
+    version: 1, condition: "I would exit if organic revenue falls more than 5%.",
+    threshold: "5%", operator: ">", unit: "%", kind: "decrease", results: ["6"],
+    inputs: [
+      { metric: "revenue", period: "2026", quantity: "$98 million", quote: "2026 revenue was $98 million, including $4 million from acquisitions." },
+      { metric: "acquisitions", period: "2026", quantity: "$4 million", quote: "2026 revenue was $98 million, including $4 million from acquisitions." },
+      { metric: "revenue", period: "2025", quantity: "$100 million", quote: "2025 revenue was $100 million." },
+    ],
+    plan: {
+      steps: [{ operation: "subtract", inputs: ["r1", "r2"] }, { operation: "change", inputs: ["s1", "r3"] }],
+      outputs: ["s2"],
+    },
+  },
   created_at: now, review_action: null,
 };
 
@@ -31,6 +45,8 @@ test("mobile review shows only challenged assumptions, offers a dismissal check,
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   t.after(() => browser.close());
   const page = await browser.newPage({ baseURL, viewport: { width: 375, height: 812 } });
+  await page.route("**/*", route => new URL(route.request().url()).origin === new URL(baseURL).origin
+    ? route.continue() : route.abort());
   await page.context().addCookies([{ name: "access_token", value: "test-session", url: baseURL }]);
   await page.addInitScript(() => localStorage.setItem("penkeep_access_token", "test-session"));
   const submissions = [];
@@ -63,6 +79,8 @@ test("mobile review shows only challenged assumptions, offers a dismissal check,
     if (path === "/api/theses/holding/one") return reply([thesis]);
     if (path === "/api/onboarding/state") return reply({ investor_profile: "thesis_driven", completed: true });
     if (path === "/api/monitoring/holdings/one/events") return reply([warning]);
+    if (path === "/api/monitoring/events/event") return reply({ ...warning, review_action: "weakened" });
+    if (path === "/api/monitoring/events/unverified") return reply({ ...warning, id: "unverified", severity: "warning" });
     if (path === "/api/theses/case/decomposition") return reply({ status: "pending", decomposition: null });
     if (path === "/api/portfolio/pulse") return reply({ pulses: [{
       holding_id: holding.id, ticker: holding.ticker, pulse_basis: "evidence", pulse_status: submissions.length ? "intact" : "review",
@@ -104,6 +122,14 @@ test("mobile review shows only challenged assumptions, offers a dismissal check,
   await page.getByText("SEC company filings (8-K)").waitFor();
   const button = name => page.getByRole("button", { name });
   await button(/Review evidence/).click();
+  const disclosure = page.getByText("How we calculated this", { exact: true });
+  await disclosure.focus();
+  await disclosure.press("Enter");
+  await page.getByText("Change from $100 million to ($98 million − $4 million)").waitFor();
+  await page.getByText("Decrease: 6% · above 5%").waitFor();
+  assert.equal(await page.getByText(warning.calculation.inputs[0].quote, { exact: true }).count(), 1);
+  assert.equal(await page.locator('a[href="https://example.com/results"]:visible').count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.getByText(/revenue growth was 21%/).waitFor();
   assert.equal(await page.getByText(/separate assumption/).count(), 0);
   await button("Mark as not relevant").click();
@@ -134,5 +160,13 @@ test("mobile review shows only challenged assumptions, offers a dismissal check,
   await page.reload();
   await page.getByText(/We couldn’t open this position/).waitFor();
   assert.equal(await page.getByRole("textbox").count(), 0);
+  await page.goto("/dashboard/positions/NOW?tab=monitoring&event=event");
+  await page.getByText("You have already reviewed this evidence.").waitFor();
+  await disclosure.click();
+  await page.getByText("Decrease: 6% · above 5%").waitFor();
+  assert.equal(await page.locator('a[href="https://example.com/results"]:visible').count(), 1);
+  await page.goto("/dashboard/positions/NOW?tab=monitoring&event=unverified");
+  await page.getByText(/No decision is required for this item/).waitFor();
+  assert.equal(await disclosure.count(), 0);
   assert.deepEqual(errors, []);
 });

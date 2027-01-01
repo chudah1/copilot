@@ -33,6 +33,7 @@ class ThesisSnapshot:
     must_remain_true: str | None
     what_would_change_my_mind: str | None
     ai_summary: str | None
+    calculation_rules: dict | None = None
 
     @classmethod
     def capture(cls, thesis: Thesis) -> "ThesisSnapshot":
@@ -40,12 +41,14 @@ class ThesisSnapshot:
         changed_at = thesis.case_changed_at
         if changed_at is not None and changed_at.tzinfo is None:
             changed_at = changed_at.replace(tzinfo=timezone.utc)
+        rules = getattr(thesis, "calculation_rules", None)
         return cls(
             id=thesis.id, user_id=thesis.user_id, holding_id=thesis.holding_id,
             created_at=thesis.created_at, case_changed_at=changed_at, thesis_kind=thesis.thesis_kind,
             interpretation=deepcopy(thesis.interpretation) if isinstance(thesis.interpretation, dict) else None,
             why_own_it=thesis.why_own_it, must_remain_true=thesis.must_remain_true,
             what_would_change_my_mind=thesis.what_would_change_my_mind, ai_summary=thesis.ai_summary,
+            calculation_rules=deepcopy(rules) if isinstance(rules, dict) else None,
         )
 
     def current_conditions(self, statuses=MONITORABLE_THESIS_STATUSES):

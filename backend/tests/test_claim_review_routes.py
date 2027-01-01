@@ -62,6 +62,42 @@ async def test_check_in_returns_general_bucket_needing_review(client, db, test_u
     assert general["case_section"] is None
     assert general["needs_review"] is True
     assert len(general["threatens"]) == 1
+    assert general["threatens"][0]["calculation"] is None
+
+
+async def test_calculation_is_consistent_across_check_in_and_monitoring(client, db, test_user, auth_headers):
+    from app.services.calculation_engine import Plan, Step
+    from app.services.calculation_grounding import verify_plan
+
+    holding, thesis, event = await _seed(db, test_user)
+    receipt = verify_plan(
+        Plan(steps=[Step(operation="percentage", inputs=["r1", "r2"])], outputs=["s1"]),
+        dict(condition_id="break1", metric="profit as a share of sales", threshold="10%",
+             operator="<", kind="level", cadence="year", count=1, calculation="ratio",
+             readings=[dict(fact_id="fact1", metric="profit", quantity="$8", period="2026", status="actual"),
+                       dict(fact_id="fact2", metric="sales", quantity="$100", period="2026", status="actual")]),
+        conditions={"break1": "I exit if annual profit as a share of sales is below 10%."},
+        facts={"fact1": "Profit was $8 in 2026.", "fact2": "Sales were $100 in 2026."},
+    )
+    nested = {"evidence": {"calculation": receipt}, "private": "internal-only"}
+    for severity, stored, expected in [
+        ("thesis_breaking", {**nested, "calculation": receipt}, receipt),
+        ("thesis_breaking", nested, None),
+        ("thesis_breaking", {"calculation": {**receipt, "results": ["NaN"]}}, None),
+        ("thesis_breaking", {"calculation": {**receipt, "version": 2}}, None),
+        ("thesis_breaking", {"calculation": {**receipt, "plan": {"steps": [], "outputs": ["s99"]}}}, None),
+        ("warning", {"calculation": receipt}, None),
+    ]:
+        event.severity = severity
+        event.raw_data = stored
+        await db.commit()
+        check = await client.get(f"/api/theses/{thesis.id}/check-in", headers=auth_headers)
+        events = await client.get(f"/api/monitoring/holdings/{holding.id}/events", headers=auth_headers)
+        detail = await client.get(f"/api/monitoring/events/{event.id}", headers=auth_headers)
+        assert check.status_code == events.status_code == detail.status_code == 200
+        for item in (check.json()["claims"][0]["threatens"][0], events.json()[0], detail.json()):
+            assert item["calculation"] == expected
+            assert "raw_data" not in item and "internal-only" not in str(item)
 
 
 @pytest.mark.asyncio

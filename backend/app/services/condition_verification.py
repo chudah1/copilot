@@ -23,7 +23,7 @@ _COMPARISONS = {
     "or more": ">=", "or higher": ">=", "or better": ">=", "or above": ">=",
     "or less": "<=", "or lower": "<=", "or below": "<=",
 }
-_BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=True)) + r")|([<>]=?))\s*$")
+_BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=True)) + r")|([<>]=?))\s*(?:that\s+)?$")
 _AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
 _QUANTITY = re.compile(
     r"(?<![\w.])(?P<currency>[$£€]?)\s*(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
@@ -47,7 +47,7 @@ _CONSEQUENCE = re.compile(
     r"|\b(?:would|will)\s+(?:change|end|break|invalidate)\s+(?:my|the|our)\b"
 )
 _QUARTER = re.compile(r"\b(?:q[1-4]|quarters?|quarterly)\b")
-_COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*) (?:consecutive |successive |straight |back-to-back )?(quarters?|months?|years?|periods?)\b")
+_COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*)[ -](?:(?:consecutive|successive|straight|back-to-back|adjacent|reported|completed) ){0,2}(quarters?|months?|years?|periods?)\b")
 _COUNTS = {word: i for i, word in enumerate("one two three four five six".split(), 1)}
 _DOWN = re.compile(r"\b(?:fall|falls|fell|fallen|down|drop(?:s|ped)?|declin(?:e|ed|es)|decrease[ds]?|shrank)\b")
 _UP = re.compile(r"\b(?:rise|rises|rose|up|grow|grew|increase[ds]?|gain(?:ed|s)?)\b")
@@ -138,7 +138,8 @@ def _test(text: str, *, stop: bool) -> _Test | None:
         change = text[:number.start()]
         direction = 0
         if not re.search(r"\b(?:to|below|above|under|over)\s*$", change):
-            direction = -1 if _DOWN.search(change) else 1 if _UP.search(change) else 0
+            direction = -1 if (_DOWN.search(change) or (unit == "points" and
+                              re.search(r"\b(?:trails?|lags?|behind|underperforms?)\b", change))) else 1 if _UP.search(change) else 0
         metric = _terms(re.split(r"\b(?:including|excluding)\b", text)[0])
         year = _YEAR.search(text)
         month = _MONTH.search(text)
@@ -379,6 +380,7 @@ def _check_measurement(extracted: "Extracted", tests: dict[str, _Test | None],
 def verify_condition(
     *, references: dict[str, str], cited: list[str], facts: list[str], trigger: str,
     issuer_names: tuple[str | None, ...] = (),
+    compiled: dict[str, _Test] | None = None,
     extracted: "Extracted | None" = None,
 ) -> Verification | None:
     """Return None for qualitative cases; use the stricter rule for the same metric.
@@ -388,11 +390,13 @@ def verify_condition(
     """
     # Only the supplied issuer's possessive is redundant. Never strip
     # arbitrary proper nouns: they can identify a geography or business line.
+    original = references
     for name in issuer_names:
         if name and name.strip():
             issuer = re.compile(rf"\b{re.escape(name.strip())}['’]s\s+", re.I)
             references = {key: issuer.sub("", text) for key, text in references.items()}
-    tests = {key: _test(text, stop=key.startswith("break")) for key, text in references.items()}
+    tests = {key: compiled.get(key) if compiled is not None and text == original[key]
+             else _test(text, stop=key.startswith("break")) for key, text in references.items()}
     if extracted is not None:
         result = _check_measurement(extracted, tests, references, trigger)
         if result.status == "verified" and not result.decisive and trigger == "decisive":
