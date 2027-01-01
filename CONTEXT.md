@@ -20,11 +20,16 @@ _Avoid_: Decision state, stock quality
 A case-quality condition indicating that the written case has not been revisited within its review policy.
 _Avoid_: Changed, broken
 
+**Calculation receipt**:
+The source quotes, figures, arithmetic and written limit behind a verified numerical breach.
+_Avoid_: Model estimate, confidence score
+
 ## Relationships
 
 - A position has at most one active **Written case**.
 - A **Written case** has one **Decision state** and one **Case quality**.
 - New relevant evidence may move the **Decision state** from Calm to Changed or Needs a decision.
+- A **Calculation receipt** ties reported figures to a **Written case**. If an unfamiliar calculation cannot be independently reproduced, the evidence can still be reviewed without claiming the limit was crossed.
 - **Review overdue** affects **Case quality** but does not imply that evidence changed.
 
 ## Example dialogue

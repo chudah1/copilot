@@ -98,7 +98,54 @@ def _apply(op: str, args: list[Amount]) -> Amount:
     return Amount(value, unit, period)
 
 
-def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[str], set[str]]:
+def expression_nodes(steps: list[Step], reading_count: int) -> dict[str, tuple]:
+    """Canonical expressions for a previously bounded, acyclic list of steps."""
+    nodes = {f"r{i}": (f"r{i}", ()) for i in range(1, reading_count + 1)}
+    for i, step in enumerate(steps, 1):
+        op = step.operation
+        args = [nodes[ref] for ref in step.inputs]
+        if op in {"add", "subtract"}:
+            # A - (B + C) and (A - B) - C have the same signed terms.
+            # Never cancel terms or distribute products across a sum.
+            terms = []
+            for index, node in enumerate(args):
+                sign = -1 if index and op == "subtract" else 1
+                if node[0] == "sum":
+                    terms.extend((sign * s, child) for s, child in node[1])
+                else:
+                    terms.append((sign, node))
+            nodes[f"s{i}"] = ("sum", tuple(sorted(terms)))
+            continue
+        if op == "multiply":
+            args = [child for node in args for child in (node[1] if node[0] == op else (node,))]
+        if op in {"multiply", "average"}:
+            args.sort()  # Preserve multiplicities; a set would erase repeated factors.
+        nodes[f"s{i}"] = (op, tuple(args))
+    return nodes
+
+
+def _check_shared_terms(steps: list[Step], reading_count: int) -> None:
+    """Reject duplicate factors within a product and duplicate terms within a sum."""
+    nodes = expression_nodes(steps, reading_count)
+    terms = {ref: {node} for ref, node in nodes.items() if ref.startswith("r")}
+    for i, step in enumerate(steps, 1):
+        ref = f"s{i}"
+        # Inspect the whole product: (A × B) × B also uses B twice.
+        args = nodes[ref][1] if step.operation == "multiply" else [nodes[r] for r in step.inputs]
+        if len(set(args)) != len(args):
+            raise PlanError("reused_reference", step.inputs)
+        if step.operation in {"multiply", "divide", "percentage", "change"}:
+            # Distinct products can share a factor, and ratios can reuse a base.
+            terms[ref] = {nodes[ref]}
+        else:
+            parts = [terms[r] for r in step.inputs]
+            terms[ref] = set().union(*parts)
+            if len(terms[ref]) != sum(map(len, parts)):
+                raise PlanError("reused_reference", step.inputs)
+
+
+def _validate(plan: Plan, reading_count: int, allow_shared: bool,
+              independent: bool) -> tuple[set[str], set[str]]:
     """Check backward references and identify rates and weights requiring bounds checks."""
     if not 1 <= reading_count <= 32 or not 1 <= len(plan.steps) <= 24 or not 1 <= len(plan.outputs) <= 32:
         raise ValueError("Invalid calculation size")
@@ -127,7 +174,9 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
     shared = {ref for ref, count in uses.items() if count > 1}
     if not shared:
         return set(), set()
-    if not allow_shared or any(uses[ref] != 2 for ref in shared):
+    if independent:
+        _check_shared_terms(plan.steps, reading_count)
+    elif not allow_shared or any(uses[ref] != 2 for ref in shared):
         raise PlanError("reused_reference", shared)
 
     # A deduction of x times a percentage requires exactly two uses of x.
@@ -138,7 +187,7 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
         base, deduction = step.inputs
         product = steps.get(deduction)
         if product and product.operation == "multiply" and base in product.inputs:
-            shared.remove(base)
+            shared.discard(base)
             rates.update(set(product.inputs) - {base})
             gross[ref] = base
         elif deduction.startswith("r") and uses[deduction] == uses[base] == 1:
@@ -160,25 +209,29 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
         if not group <= shared or len(numerator.inputs) != len(group):
             continue
         # Each weight has just one use left after the denominator.
-        for item in numerator.inputs:
-            product = steps.get(item)
-            if not product or product.operation != "multiply" or len(group.intersection(product.inputs)) != 1:
-                raise ValueError("Unpaired weight")
+        products = [steps.get(item) for item in numerator.inputs]
+        if not all(p and p.operation == "multiply" and len(group.intersection(p.inputs)) == 1
+                   for p in products):
+            if independent:
+                continue
+            raise ValueError("Unpaired weight")
         weights.update(group)
         shared.difference_update(group)
-    if shared:
+    if shared and not independent:
         raise ValueError("Unproven reference reuse")
     return rates, weights
 
 
-def validate_shape(plan: Plan, reading_count: int, *, allow_shared: bool = False) -> None:
-    """Validate a single-use forest unless the caller has verified shared roles."""
-    _validate(plan, reading_count, allow_shared)
+def validate_shape(plan: Plan, reading_count: int, *, allow_shared: bool = False,
+                   independent: bool = False) -> None:
+    """General reuse requires separate reconstruction, never a flag in model JSON."""
+    _validate(plan, reading_count, allow_shared, independent)
 
 
-def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False) -> dict[str, Amount]:
+def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False,
+            independent: bool = False) -> dict[str, Amount]:
     """Return the audit trail, retaining exact ratios until after threshold checks."""
-    rates, weights = _validate(plan, len(readings), allow_shared)
+    rates, weights = _validate(plan, len(readings), allow_shared, independent)
     values = {f"r{i}": v for i, v in enumerate(readings, 1)}
     for i, step in enumerate(plan.steps, 1):
         values[f"s{i}"] = _apply(step.operation, [values[r] for r in step.inputs])
@@ -193,12 +246,13 @@ def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False) -
 
 def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"],
                   facts: dict[str, str], condition: str, operator: str, threshold: str,
-                  limit: Decimal, unit: str, kind: str = "level", allow_shared: bool = False) -> dict:
+                  limit: Decimal, unit: str, kind: str = "level", allow_shared: bool = False,
+                  independent: bool = False) -> dict:
     """One final comparison and public trace for every source-binding strategy."""
     from app.services.alert_measurements import _span
     from app.services.monitoring import OPERATORS
 
-    values = execute(plan, amounts, allow_shared=allow_shared)
+    values = execute(plan, amounts, allow_shared=allow_shared, independent=independent)
     if operator not in OPERATORS or len(readings) != len(amounts):
         raise ValueError("Invalid calculation inputs")
     inputs = []

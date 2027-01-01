@@ -1,28 +1,12 @@
 """Compare two plans by source identity, never by their numerical coincidence."""
 from collections import Counter
 
-from app.services.calculation_engine import Plan, validate_shape
-
-
-class NeedsReconstruction(ValueError):
-    """A new composition, not a failed check under a known formula."""
+from app.services.calculation_engine import Plan, expression_nodes, validate_shape
 
 
 def needs_reconstruction(plan: Plan) -> bool:
-    """Route only expressions outside the existing single-formula proofs."""
-    if len(plan.steps) < 3 or plan.outputs != [f"s{len(plan.steps)}"]:
-        return False
-    steps = {f"s{i}": step for i, step in enumerate(plan.steps, 1)}
-    root = plan.steps[-1]
-    if root.operation == "points":
-        return all(r in steps and steps[r].operation in {"percentage", "divide"} for r in root.inputs)
-    if root.operation == "multiply":
-        return any(s.operation in {"add", "subtract"} for s in plan.steps)
-    if root.operation == "divide" and len(root.inputs) == 2:
-        top = steps.get(root.inputs[0])
-        return bool(top and top.operation == "subtract" and len(top.inputs) == 2
-                    and top.inputs[1].startswith("r") and any(s.operation == "multiply" for s in plan.steps))
-    return False
+    """One calculated result, never a sequence of independent misses."""
+    return 2 <= len(plan.steps) <= 24 and plan.outputs == [f"s{len(plan.steps)}"]
 
 
 def normalize_rates(plan: Plan) -> Plan:
@@ -43,16 +27,8 @@ def normalize_rates(plan: Plan) -> Plan:
 
 def _expressions(plan: Plan, reading_count: int) -> tuple:
     # Resolve only a bounded, acyclic graph that accounts for every source.
-    validate_shape(plan, reading_count, allow_shared=True)
-    nodes = {f"r{i}": (f"r{i}", ()) for i in range(1, reading_count + 1)}
-    for i, step in enumerate(normalize_rates(plan).steps, 1):
-        op = step.operation
-        args = [nodes[ref] for ref in step.inputs]
-        if op in {"add", "multiply"}:
-            args = [child for node in args for child in (node[1] if node[0] == op else (node,))]
-        if op in {"add", "multiply", "average"}:
-            args.sort()  # Preserve multiplicities; a set would erase repeated factors.
-        nodes[f"s{i}"] = (op, tuple(args))
+    validate_shape(plan, reading_count, independent=True)
+    nodes = expression_nodes(normalize_rates(plan).steps, reading_count)
     return tuple(nodes[ref] for ref in plan.outputs)
 
 

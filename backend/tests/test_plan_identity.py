@@ -52,6 +52,22 @@ def test_shared_readings_keep_their_multiplicity_and_weight_pairings():
     assert not same_expression(mean, swapped, 4)
 
 
+def test_signed_grouping_is_shared_by_expression_and_duplicate_checks():
+    left = plan("add r2 r3", "subtract r1 s1", "multiply s2 r4")
+    right = plan("subtract r1 r2", "subtract s1 r3", "multiply r4 s2")
+    assert same_expression(left, right, 4)
+    assert not same_expression(left, plan("subtract r2 r3", "subtract r1 s1", "multiply s2 r4"), 4)
+    both = plan("add r2 r3", "subtract r1 s1", "multiply s2 r4",
+                "subtract r1 r2", "subtract s4 r3", "multiply r4 s5", "add s3 s6")
+    assert not same_expression(both, both, 4)
+
+
+def test_matching_repeated_factors_are_not_independent_proof():
+    left = plan("multiply r1 r2", "multiply s1 r2")
+    right = plan("multiply r2 r1", "multiply r2 s1")
+    assert not same_expression(left, right, 2)
+
+
 @pytest.mark.parametrize("bad", [
     plan("add r1 2"), plan("add r1 r1"), plan("add r1 s1"), plan("add r1 s2", "add r2 s1"),
     plan("subtract r1 r2 r3"), plan("add r1 r2"), plan("add r1 r2", outputs=["r3"]),

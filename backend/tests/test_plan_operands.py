@@ -6,12 +6,12 @@ from app.services.alert_measurements import Measurement, Reading
 from app.services.plan_operands import bind_operands, normalize_numbers, period_key
 
 
-def _bind(source, *pairs):
+def _bind(source, *pairs, independent=False):
     readings = [Reading(fact_id="fact1", metric=metric, quantity=quote, period="", status="actual")
                 for metric, quote in pairs]
     test = Measurement(condition_id="break1", metric="cost", threshold="$1", operator=">",
                        kind="level", cadence="year", count=1, calculation="ratio", readings=readings)
-    return bind_operands(test, {"fact1": source})
+    return bind_operands(test, {"fact1": source}, independent=independent)
 
 
 def test_shared_series_is_bound_in_source_order_not_model_order():
@@ -37,6 +37,21 @@ def test_price_and_volume_have_disjoint_spans_despite_overlapping_quotes():
 def test_metric_can_straddle_its_value():
     result, = _bind("The airline operated 331 domestic flights.", ("operated domestic flights", "331"))
     assert result.value == 331
+
+
+@pytest.mark.parametrize("tail,valid", [
+    ("£80 for the remaining seven", True), ("£80 for the remaining seven months", True),
+    ("£80 for the remaining six", False), ("£80 for the remaining seven days", False),
+    ("interest of £80 for the remaining seven", False), ("£80 for the remaining seven contracts", False),
+])
+def test_only_a_complete_time_series_inherits_the_metric(tail, valid):
+    source = f"Annual loan balance was £30 for the first five months and {tail}."
+    if valid:
+        rows = _bind(source, ("loan balance", "£30"), ("loan balance", "£80"), independent=True)
+        assert [row.value for row in rows] == [30, 80]
+    else:
+        with pytest.raises(ValueError):
+            _bind(source, ("loan balance", "£30"), ("loan balance", "£80"), independent=True)
 
 
 @pytest.mark.parametrize("source,quote", [

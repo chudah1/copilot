@@ -6,7 +6,7 @@ import re
 
 from app.services.alert_measurements import Measurement, Reading, _span
 from app.services.condition_verification import (
-    _MONTH, _NAMED_QUARTER, _QUANTITY, _UNCONFIRMED, _YEAR, _quarter_number, _value,
+    _ANNUAL, _MONTH, _NAMED_QUARTER, _QUANTITY, _UNCONFIRMED, _YEAR, _quarter_number, _value,
 )
 
 
@@ -96,7 +96,23 @@ def _locate(source, quote):
     raise ValueError("Not a complete source quantity")
 
 
-def _clause(source, start, end, metric):
+def _time_continuation(previous, trailing, metric):
+    """A bare second amount can inherit a metric over complementary parts of a year."""
+    previous = normalize_numbers(previous.lower())
+    first = re.search(r"\bfor the first (\d+) (months?|quarters?)\s*$", previous)
+    rest = re.fullmatch(r"for the remaining (\d+)(?: (months?|quarters?))?",
+                        normalize_numbers(trailing.lower().strip(" .")))
+    if not first or not rest or not _ANNUAL.search(previous.replace("fiscal-year", "fiscal year")):
+        return False
+    unit = first[2].rstrip("s")
+    size = 12 if unit == "month" else 4
+    return (0 < int(first[1]) < size and int(first[1]) + int(rest[1]) == size
+            and (not rest[2] or rest[2].rstrip("s") == unit)
+            and len(list(_QUANTITY.finditer(previous[:first.start()]))) == 1
+            and _span(normalize_numbers(metric), previous[:first.start()]))
+
+
+def _clause(source, start, end, metric, *, independent=False):
     # Separate competing metrics, but allow a bare continuation of a series to
     # inherit its heading. Never assign a number across a new subject.
     left = _CUT.split(source[:start])
@@ -107,6 +123,16 @@ def _clause(source, start, end, metric):
     # A row label may be separated from its units by a colon and the value.
     plain = " ".join((leading.rstrip().removesuffix(":") + " " + trailing).split())
     label = metric.replace(source[start:end], "").strip()
+    if independent:
+        # The cited quantity may interrupt the noun phrase ("x% of the ...").
+        joined = leading.rstrip() + " " + re.sub(r"^\s*of\s+", "", trailing).strip()
+        if _span(label, joined):
+            return local
+        if len(left) > 1 and not left[-1].strip() and _time_continuation(left[-2], trailing, label):
+            return local
+        if (len(left) > 1 and re.fullmatch(r"\s*(?:closed|ended|finished) (?:at|with)\s*", left[-1], re.I)
+                and not trailing.strip(". ") and _span(label, left[-2])):
+            return local
     if not metric or not (_span(metric, leading + source[start:end] + trailing) or _span(metric, plain)):
         suffix = trailing.strip(" .")
         if (not label or len(left) < 2 or not _SERIES.fullmatch(left[-1])
@@ -116,7 +142,15 @@ def _clause(source, start, end, metric):
     return local
 
 
-def bind_operands(test: Measurement, facts: dict[str, str]) -> list[Operand]:
+def require_reported(source: str) -> None:
+    reported = re.sub(r"\b(?:in|for|during|through|of)\s+may\b", "", source.lower())
+    reported = re.sub(r"\b(?:groups|cohorts) do not overlap\b", "", reported)
+    if (_UNCONFIRMED.search(reported)
+            or re.search(r"\b(?:preliminary|projected|provisional|forecast\w*)\b", reported)):
+        raise ValueError("Expected a reported source quantity")
+
+
+def bind_operands(test: Measurement, facts: dict[str, str], *, independent=False) -> list[Operand]:
     """Match source spans only. Cadence, roles and comparisons are checked separately."""
     if not 1 <= len(test.readings) <= 32:
         raise ValueError("Invalid number of operands")
@@ -124,16 +158,15 @@ def bind_operands(test: Measurement, facts: dict[str, str]) -> list[Operand]:
     for reading in test.readings:
         source = facts.get(reading.fact_id, "")
         quote = reading.quantity.strip()
-        reported = re.sub(r"\b(?:in|for|during|through|of)\s+may\b", "", source.lower())
         if (not source or len(source) > 4000 or not quote or len(quote) > 120 or len(reading.metric) > 200
-                or reading.status != "actual" or _UNCONFIRMED.search(reported)
-                or re.search(r"\b(?:preliminary|projected|provisional|forecast\w*)\b", source, re.I)):
+                or reading.status != "actual"):
             raise ValueError("Expected a reported source quantity")
+        require_reported(source)
         start, end, value, unit = _locate(source, quote)
         if (source, start) in used:
             raise ValueError("Repeated source quantity")
         used.add((source, start))
-        clause = _clause(source, start, end, reading.metric)
+        clause = _clause(source, start, end, reading.metric, independent=independent)
         result.append(Operand(value, unit, clause, start, end))
     return result
 

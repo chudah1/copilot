@@ -17,7 +17,7 @@ from app.services.calculation_rules import (
 )
 from app.services.condition_verification import Verification, verify_condition
 from app.services.model_usage import measured_call
-from app.services.plan_identity import NeedsReconstruction
+from app.services.plan_identity import needs_reconstruction
 from app.services.plan_reconstruction import IndependentCheck, RECONSTRUCTION_SYSTEM, Reconstruction, prepare_check
 from app.services.monitoring_pressure import pressure_observation
 from app.services.qualitative_exit import requires_review
@@ -168,15 +168,17 @@ breach. Copy short exact spans, not paraphrases. Cite every sentence used. In me
   for a duration test, not unrelated comparators. Do not invent dates or convert units.
 
 For a decisive numeric exit requiring arithmetic, supply plan alongside measurement.
-Use null for direct observations, simple reported changes, benchmarks, fixed calendar
-halves/years, or if no calculation is needed. Cite every operand's exact source metric
+Use null for direct observations, simple reported changes, benchmarks, or if no
+calculation is needed. Cite every operand's exact source metric
 and period; include the year when given. Cite both the definition and the exit if split.
 Only use a formula supported by the written test. Never supply your own numbers.
 Plan = {"steps":[{"operation":"subtract","inputs":["r1","r2"]},
 {"operation":"percentage","inputs":["s1","r3"]}],"outputs":["s2"]}.
 This example means (first reading minus second) as a percentage of third. References
 r1, r2, ... follow measurement.readings in order; s1, s2, ... follow earlier steps.
-Every reference must be used once, as an input or a final output. Available operations:
+List each source quantity once. Use every reading and step; reuse its reference if the
+definition requires the same base or factor more than once. Do not double count.
+Available operations:
 add, subtract, multiply, divide, percentage (part then whole), change (current then
 prior, signed percent), points (first percent minus second), average, rolling_sum,
 rolling_average. A rolling total has one output covering all adjacent periods, whereas
@@ -490,16 +492,17 @@ def _parse_classification_response(
                 trigger=trigger, issuer_names=(ticker, company_name), compiled=compiled,
             )
         if plan is not None:
+            if (not isinstance(data.get("measurement"), dict) or trigger != "decisive" or direction != "threatens"
+                    or (check and check.status == "contradicted")):
+                return ClassificationResult("warning", observation, direction)
             try:
-                if (not isinstance(data.get("measurement"), dict) or trigger != "decisive" or direction != "threatens"
-                        or (check and check.status == "contradicted")):
-                    raise ValueError("No decisive measurement")
                 receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
                                       compiled=compiled, conditions=cited)
             except ValueError as exc:
-                if isinstance(exc, PlanError) and repairable is not None:
+                if (isinstance(exc, PlanError) and exc.code != "reused_reference"
+                        and repairable is not None):
                     repairable.append(exc)
-                elif isinstance(exc, NeedsReconstruction) and repairable is not None:
+                elif repairable is not None and needs_reconstruction(plan):
                     try:
                         repairable.append(prepare_check(
                             plan, data["measurement"], conditions=references, cited=cited,

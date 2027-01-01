@@ -33,8 +33,9 @@ class CalculationReceipt(BaseModel):
 
     @model_validator(mode="after")
     def _check_references(self):
-        # Don't publish broken links or cyclic formulas to a client rendering the steps.
-        validate_shape(self.plan, len(self.inputs), allow_shared=True)
+        # Stored receipts may have independently verified shared terms. Check
+        # render safety here; this projection never authorizes execution.
+        validate_shape(self.plan, len(self.inputs), independent=True)
         if len(self.plan.outputs) != len(self.results):
             raise ValueError("Missing calculation result")
         return self
