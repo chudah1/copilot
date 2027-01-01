@@ -19,11 +19,11 @@ def _check(stop, metric, threshold, op, calculation, operation, rows, *, reverse
                        facts={k: row[-1] for k, row in rows.items()})
 
 
-def _share(*, reverse=False, threshold="6%", quoted="$8 million", actual="were", currency="$",
+def _share(*, reverse=False, threshold="6%", quoted="$8 million", actual="were", currency="$", operation="percentage",
            period="2026", date="2026", cost="warranty costs"):
     return _check(
         "I exit if annual warranty costs as a share of product sales exceed 6%.",
-        "warranty costs as a share of product sales", threshold, ">", "ratio", "percentage",
+        "warranty costs as a share of product sales", threshold, ">", "ratio", operation,
         {"fact1": (cost, quoted, period, f"{cost} {actual} $8 million in {date}."),
          "fact2": ("product sales", f"{currency}100 million", "2026",
                    f"Product sales were {currency}100 million in 2026.")}, reverse=reverse,
@@ -68,20 +68,51 @@ def test_combining_two_misses_cannot_create_a_breach():
                 "fact2": ("total losses", "$27 million", "Q3 2026", "Total losses were $27 million in Q3 2026.")})
 
 
+def test_written_percentage_determines_the_scale_of_a_quotient():
+    receipt = _share(operation="divide")
+    assert receipt["results"] == ["8"] and receipt["plan"]["steps"][0]["operation"] == "percentage"
+    with pytest.raises(ValueError):
+        _share(operation="divide", reverse=True)
+
+
+@pytest.mark.parametrize("company,benchmark,subject,expected", [
+    ("2%", "8%", "exports", True),
+    ("8%", "2%", "exports", False),
+    ("2%", "8%", "imports", False),
+    ("2%", "7%", "exports", False),
+])
+def test_shortfall_order_comes_from_the_written_comparison_not_model_order(company, benchmark, subject, expected):
+    conditions = {"must1": "Quarterly export growth must track the regional peer index.",
+                  "break1": "I exit if Atlas trails that index by more than 5 percentage points in a quarter."}
+    facts = {"fact1": f"Q4 2026 growth in {subject} was {company} for Atlas and {benchmark} for the regional peer index."}
+    readings = [dict(fact_id="fact1", metric=label, quantity=q, period="Q4 2026", status="actual")
+                for label, q in [("regional peer index", benchmark), ("Atlas", company)]]
+    measurement = dict(condition_id="break1", metric="Atlas trails that index", threshold="5 percentage points",
+                       operator=">", kind="decrease", cadence="quarter", count=1, calculation="direct", readings=readings)
+    plan = Plan(steps=[Step(operation="points", inputs=["r1", "r2"])], outputs=["s1"])
+    if expected:
+        receipt = verify_plan(plan, measurement, conditions=conditions, facts=facts)
+        assert receipt["results"] == ["6"] and receipt["plan"]["steps"][0]["inputs"] == ["r2", "r1"]
+    else:
+        with pytest.raises(ValueError):
+            verify_plan(plan, measurement, conditions=conditions, facts=facts)
+
+
+@pytest.mark.parametrize("operation", ["average", "add"])
 @pytest.mark.parametrize("exit_text,verified", [
     ("I exit on a two-quarter average below 12%.", True),
     ("I exit on a two-quarter average below 10%.", False),
     ("I exit if average refunds fall below 12% for two consecutive quarters.", False),
     ("I exit if the rate is 12%.", False),
 ])
-def test_rolling_mean_can_bind_a_separately_cited_limit(exit_text, verified):
+def test_rolling_mean_can_bind_a_separately_cited_limit(exit_text, verified, operation):
     conditions = {"must1": "Average repeat orders must stay at least 12%.", "break1": exit_text}
     facts = {"fact1": "Repeat orders were 9% in Q4 2026.", "fact2": "Repeat orders were 13% in Q1 2027."}
     readings = [dict(fact_id=key, metric="Repeat orders", quantity=value, period=date, status="actual")
                 for key, value, date in [("fact1", "9%", "Q4 2026"), ("fact2", "13%", "Q1 2027")]]
     measurement = dict(condition_id="must1", metric="average repeat orders", threshold="12%", operator=">=",
                        kind="level", cadence="quarter", count=2, calculation="direct", readings=readings)
-    plan = Plan(steps=[Step(operation="average", inputs=["r1", "r2"])], outputs=["s1"])
+    plan = Plan(steps=[Step(operation=operation, inputs=["r1", "r2"])], outputs=["s1"])
     if verified:
         receipt = verify_plan(plan, measurement, conditions=conditions, facts=facts)
         assert receipt["condition"] == exit_text and receipt["operator"] == "<"

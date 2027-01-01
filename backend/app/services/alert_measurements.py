@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from app.services.calculation_engine import Plan
 
 from app.services.condition_verification import (
-    _BEFORE, _MONTH, _QUANTITY, _SCALE, _UNCONFIRMED, _YEAR, _quarter_number, _terms, _value,
+    _BEFORE, _CONSEQUENCE, _MONTH, _QUANTITY, _SCALE, _UNCONFIRMED, _YEAR, _quarter_number, _terms, _value,
 )
 
 
@@ -95,6 +95,37 @@ _ROW_DATE = re.compile(
 )
 
 
+def _series_matches(name: str, condition: str) -> bool:
+    # Preserve scope. Normalisation is for comparison only, never the receipt.
+    def canonical(value):
+        return re.sub(r"\boperating activities\b", "operations", value.lower())
+
+    body = _CONSEQUENCE.split(canonical(condition), maxsplit=1)[0]
+    metric = canonical(name)
+    context = {"exit", "sell", "latest", "recent", "most", "combined", "total", "sum", "rolling", "trailing"}
+    return _span(metric, body) and _terms(body) - context <= _terms(metric)
+
+
+def _series_metric(source: str, test: Measurement, conditions: dict[str, str]) -> str:
+    """A date is a row label, not a metric. Recover only a named, cited series."""
+    heading, _, body = source.partition(":")
+    if len(source) > 4000 or not _ROW_DATE.match(body.strip()):
+        raise ValueError("Expected a dated table")
+    heading = _TABLE_UNITS.sub("", heading).strip(" ,()")
+    label = re.split(r"\b(?:lists?|listed|reports?|reported|shows?|showed|presents?|presented)\s+",
+                     heading, flags=re.I)[-1].strip()
+    name = re.sub(r"^(?:standalone |individual )?(?:quarterly )?", "", label, flags=re.I)
+    if not _terms(name) or re.search(r"[,;/&]|\b(?:and|or|vs|versus|cumulative|ytd|year.to.date)\b", name, re.I):
+        raise ValueError("Ambiguous series")
+    condition = conditions[test.condition_id]
+    if not _series_matches(name, condition):
+        definitions = [v for k, v in conditions.items() if k.startswith("must")]
+        if (len(definitions) != 1 or not re.search(r"\b(?:that|this|same)\b", condition, re.I)
+                or not _series_matches(name, definitions[0])):
+            raise ValueError("Uncited series")
+    return label
+
+
 def _dated_rows(source: str, metrics: set[str]) -> dict[int, tuple[str, str]] | None:
     """Bind one shared metric/scale to date-first rows. Never inherit a second series."""
     heading, sep, body = source.partition(":")
@@ -114,9 +145,13 @@ def _dated_rows(source: str, metrics: set[str]) -> dict[int, tuple[str, str]] | 
             or _UNCONFIRMED.search(heading.lower())):
         raise ValueError("Unconfirmed table heading")
     result = {}
+    units = set()
     for row in rows:
         date = _ROW_DATE.match(row)
         period = _period(date[0], "quarter")
+        day = re.search(r"(" + _MONTH.pattern + r") (\d{1,2})\b", date[0].lower())
+        if day and _period(day[0], "quarter") is None:
+            raise ValueError("Expected a quarter end")
         value = re.sub(r"^\s*[,=:]?\s*", "", row[date.end():]).strip()
         # No additional words: a second metric, forecast or unit change is not
         # part of a single series. A naked year or month is not a quarter.
@@ -124,7 +159,10 @@ def _dated_rows(source: str, metrics: set[str]) -> dict[int, tuple[str, str]] | 
         if (period is None or period in result or not match
                 or (_TABLE_UNITS.search(heading) and (match["unit"] or match["currency"]))):
             raise ValueError("Ambiguous dated series")
+        units.add(_value(match)[1])
         result[period] = (heading + ": " + row, value)
+    if len(units) > 1 or min(result) <= 4 < max(result):
+        raise ValueError("Mixed units or missing years in dated series")
     return result
 
 
@@ -277,7 +315,18 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
             names = labels.setdefault(r.fact_id, set())
             if r.metric:
                 names.add(r.metric.lower())
+    date_labels = (test.calculation == "sum" and test.cadence == "quarter" and len(labels) == 1
+                   and all(_ROW_DATE.fullmatch(r.metric) and r.metric.lower() == r.period.lower()
+                           for r in test.readings))
+    if date_labels:
+        key = next(iter(labels))
+        label = _series_metric(facts.get(key, ""), test, conditions)
+        labels[key] = {label.lower()}
+        for reading in test.readings:
+            reading.metric = label
     tables = {key: _dated_rows(facts.get(key, ""), names) for key, names in labels.items()}
+    if date_labels and not any(tables.values()):
+        raise ValueError("Expected a single dated series")
     selected_rows: set[tuple[str, int]] = set()
     # Anchor the full metric first, even when a model returns an abbreviated
     # historical clause before the current one. Restore input pairing below.
@@ -347,4 +396,11 @@ def extract_measurement(raw: object, *, conditions: dict[str, str], facts: dict[
         observations.append((index, Observation(value, observed_unit, _period(period, cadence, clause),
                                                 actual, clause)))
     ordered = tuple(obs for _, obs in sorted(observations))
+    if test.calculation == "sum" and any(tables.values()):
+        # Consecutive quarters are not enough: an older run can breach when
+        # the most recent window does not. The source need not be sorted.
+        rows = next(iter(tables.values()))
+        if (len(tables) != 1 or not rows
+                or {o.period for o in ordered} != set(range(max(rows) - len(ordered) + 1, max(rows) + 1))):
+            raise ValueError("Incomplete or stale table window")
     return Extracted(test, limit, unit or ordered[0].unit, ordered)

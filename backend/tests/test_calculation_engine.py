@@ -1,8 +1,38 @@
 from fractions import Fraction
+from decimal import Decimal
 
 import pytest
 
 from app.services.calculation_engine import Amount, Plan, Step, execute
+
+
+@pytest.mark.parametrize("prior,accepted", [(5, True), (4, False), (7, False)])
+def test_percentage_point_change_tracks_adjacent_periods(prior, accepted):
+    args = [(22, "%", 6), (30, "%", prior)]
+    if accepted:
+        assert calculate(args, ("points", "r1 r2"))["s1"] == Amount(-8, "points", 6)
+    else:
+        with pytest.raises(ValueError):
+            calculate(args, ("points", "r1 r2"))
+
+
+def test_receipt_requires_each_exact_input_and_the_unrounded_breach():
+    from app.services.calculation_engine import build_receipt
+    from app.services.alert_measurements import Reading
+
+    plan = Plan(steps=[Step(operation="percentage", inputs=["r1", "r2"])], outputs=["s1"])
+    amounts = [Amount(Fraction(n), "$", 1) for n in (1, 3)]
+    readings = [Reading(fact_id=f"fact{i}", metric=name, quantity=f"${n}", period="Q1", status="actual")
+                for i, name, n in [(1, "Returns", 1), (2, "Sales", 3)]]
+    args = dict(readings=readings, facts={"fact1": "Returns were $1 in Q1.", "fact2": "Sales were $3 in Q1."},
+                condition="I exit if returns exceed a third.", operator=">", unit="%", threshold="33.33%",
+                limit=Decimal("33.33"))
+    assert build_receipt(plan, amounts, **args)["results"][0].startswith("33.33333")
+    with pytest.raises(ValueError):
+        build_receipt(plan, amounts, **dict(args, limit=Decimal("33.334")))
+    args["facts"]["fact1"] = "Returns were $10 in Q1."
+    with pytest.raises(ValueError):
+        build_receipt(plan, amounts, **args)
 
 
 def calculate(args, *steps, outputs=None):

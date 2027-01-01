@@ -844,6 +844,49 @@ def test_minimum_relevance_drops_unlinked_news():
     assert len(result) == 0
 
 
+@pytest.mark.asyncio
+async def test_no_watch_can_still_classify_a_direct_hit_on_the_written_condition():
+    thesis = MagicMock(
+        must_remain_true="Patients should be able to fill prescriptions at independent pharmacies.",
+        what_would_change_my_mind="I would sell if the regional pharmacy network loses its main supplier.",
+        case_changed_at=None,
+    )
+    news = {"event_type": "news_or_earnings_candidate", "evidence": {},
+            "description": "A new supplier won the contract for the pharmacy network."}
+    with patch("app.services.noise_filter._load_recent_evidence_keys", return_value=set()):
+        assert await filter_candidates([news], uuid.uuid4(), {}, AsyncMock(), thesis=thesis) == [news]
+        assert not await filter_candidates([news], uuid.uuid4(), {"s": _make_signal(str(uuid.uuid4()))},
+                                           AsyncMock(), thesis=thesis)
+    assert news["evidence"] == {}  # Permission to classify, not an invented signal match.
+
+
+@pytest.mark.parametrize("description,expected", [
+    ("Residents raised objections to the redesigned nursery.", True),
+    ("Local Residents Objected to the Redesigned Nursery", True),
+    ("The local nursery extended its opening times.", False),
+    ("Residents raised objections to the firm's parking lot.", False),
+    ("Stock forecast: complaints about the nursery are growing.", False),
+])
+def test_no_watch_requires_more_than_shared_vocabulary(description, expected):
+    thesis = MagicMock(must_remain_true="The nurseries have to feel welcoming.",
+                       what_would_change_my_mind=None)
+    item = {"event_type": "news_or_earnings_candidate", "description": description, "evidence": {}}
+    assert bool(_apply_minimum_relevance([item], unbound_thesis=thesis)) == expected
+
+
+@pytest.mark.parametrize("description,evidence", [
+    ("Customers filed complaints about ExampleCorp's billing.", {}),
+    ("Customers filed complaints about billing.", {"topic_context": "nursery"}),
+    ("Customers filed complaints about a nursery.", {"proxy_ticker": "OTHER"}),
+    ("No complaints about the nursery were reported this month.", {}),
+])
+def test_no_watch_does_not_treat_issuer_or_proxy_context_as_feedback(description, evidence):
+    thesis = MagicMock(must_remain_true="ExampleCorp needs to run a welcoming nursery.",
+                       what_would_change_my_mind=None)
+    item = {"event_type": "news_or_earnings_candidate", "description": description, "evidence": evidence}
+    assert not _apply_minimum_relevance([item], unbound_thesis=thesis)
+
+
 def test_minimum_relevance_keeps_news_with_signal():
     signal_id = str(uuid.uuid4())
     candidates = [

@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
-from app.services.monitoring_guard import ThesisSnapshot
 from app.models.thesis_signal import ThesisSignal
+from app.services.condition_verification import _terms
+from app.services.monitoring_guard import ThesisSnapshot
 from app.services.same_event_judge import (
     MAX_BUCKET_CANDIDATES,
     SameEventCandidate,
@@ -703,17 +704,59 @@ def _apply_sibling_specificity_suppression(
     return filtered
 
 
+_ADVERSE_FEEDBACK = re.compile(
+    r"\b(?:complain(?:ed|ing|ts?)?|criticis(?:m|ed|ing)|criticiz(?:ed|ing)|objections?|"
+    r"objected|backlash|boycott(?:ed|s)?|protest(?:ed|s)?|dissatisfaction|grievances?)\b", re.I,
+)
+
+
+def _topic_words(text: str) -> set[str]:
+    words = _terms(re.sub(r"([a-z])ies\b", r"\1y", text.lower()))
+    return {w for w in words if len(w) >= 5} - {
+        "business", "customer", "company", "market", "stock", "price", "brand", "share",
+        "people", "product", "still", "start", "started", "think", "change", "feel", "feeling",
+    }
+
+
+def _touches_condition(candidate: dict[str, Any], topics: list[set[str]]) -> bool:
+    # Read only what classification will see, never provider topic or proxy hints.
+    text = candidate.get("description") or ""
+    if not text or (candidate.get("evidence") or {}).get("proxy_ticker") or _is_editorial_noise_candidate(candidate):
+        return False
+    words = _topic_words(text)
+    if any(len(words & topic) >= 3 for topic in topics):
+        return True
+    # A single distinctive subject can be enough for qualitative concerns,
+    # but only next to reported feedback. The classifier still decides relevance.
+    for feedback in _ADVERSE_FEEDBACK.finditer(text):
+        before = text[max(0, feedback.start() - 40):feedback.start()]
+        if re.search(r"\b(?:no|not|never|without)\s+(?:\w+\s+)?$", before, re.I):
+            continue
+        nearby = _topic_words(text[max(0, feedback.start() - 180):feedback.end() + 180])
+        if any(nearby & topic for topic in topics):
+            return True
+    return False
+
+
 def _apply_minimum_relevance(
     candidates: list[dict[str, Any]],
+    *,
+    unbound_thesis: Thesis | ThesisSnapshot | None = None,
 ) -> list[dict[str, Any]]:
-    """Rule 4: Drop news candidates with no signal or claim match."""
+    """Rule 4: No match normally means no classification. With no watch to
+    match, allow strong direct evidence against a written condition instead."""
+    topics = []
+    if unbound_thesis is not None:
+        # Exclude likely names on the thesis side only: headlines often use title case.
+        fields = (unbound_thesis.must_remain_true, unbound_thesis.what_would_change_my_mind)
+        topics = [_topic_words(re.sub(r"\b[A-Z]\w*", "", text)) for text in fields if text]
     filtered = []
     for candidate in candidates:
         if candidate.get("event_type") == "news_or_earnings_candidate":
             evidence = candidate.get("evidence", {})
             has_signal = bool(evidence.get("signal_id"))
             has_claim = bool(evidence.get("claim_id"))
-            if not has_signal and not has_claim:
+            if not has_signal and not has_claim and not (topics and _touches_condition(candidate, topics)):
                 logger.debug(
                     "Minimum relevance: dropping unlinked news candidate: %s",
                     evidence.get("headline", "")[:80],
@@ -1141,7 +1184,8 @@ async def filter_candidates(
 
     # Rule 4: Minimum relevance
     before_rule4 = list(candidates)
-    candidates = _apply_minimum_relevance(candidates)
+    candidates = (_apply_minimum_relevance(candidates) if signal_map
+                  else _apply_minimum_relevance(candidates, unbound_thesis=thesis))
     _log_filter_rule_drops("rule4_minimum_relevance", holding_id=holding_id, before=before_rule4, after=candidates)
 
     return candidates

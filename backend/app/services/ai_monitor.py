@@ -1,19 +1,22 @@
 import json
 import logging
 from dataclasses import dataclass, replace
+from decimal import Decimal
 import re
 import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
 from app.services.calculation_engine import Plan
-from app.services.calculation_grounding import verify_plan
+from app.services.calculation_grounding import bind_shared_rates, verify_plan
 from app.services.calculation_rules import (
     condition_references as _condition_references, references as _references,
     sentences as _sentences, load_rules,
 )
 from app.services.condition_verification import Verification, verify_condition
 from app.services.model_usage import measured_call
+from app.services.monitoring_pressure import pressure_observation
+from app.services.qualitative_exit import requires_review
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +391,25 @@ def _resolve_citation(ids: object, references: dict[str, str]) -> str:
     return selected if len(re.findall(r"\w+", selected)) >= 2 else ""
 
 
+def _verified_result_text(receipt: dict) -> str:
+    """Do not repeat arithmetic from model prose after correcting the proposed plan."""
+    def display(raw):
+        value = Decimal(raw)
+        digits = f"{value:,.4f}".rstrip("0").rstrip(".")
+        prefix = "about " if value != Decimal(digits.replace(",", "")) else ""
+        unit = receipt["unit"]
+        if unit in {"£", "$", "€"}:
+            return prefix + unit + digits
+        return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, "")
+
+    results = [display(v) for v in receipt["results"]]
+    op = receipt["plan"]["steps"][-1]["operation"]
+    label = {"rolling_average": "average", "rolling_sum": "total"}.get(op, "result")
+    summary = (f"The {label} was {results[0]}." if len(results) == 1
+               else f"The results were {', '.join(results[:-1])} and {results[-1]}.")
+    return f'{summary} Your condition: {receipt["condition"]}'
+
+
 def _parse_classification_response(
     text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
     ticker: str | None = None, company_name: str | None = None, calculation_rules: dict | None = None,
@@ -404,6 +426,13 @@ def _parse_classification_response(
     scope, stage = data.get("scope"), data.get("stage")
     if scope == "unrelated":
         return ClassificationResult("skip", "", "neutral")
+    if (data.get("basis") == "context" and stage == "completed" and scope == "direct"
+            and direction in {"supports", "threatens"}):
+        movement = pressure_observation(conditions, event)
+        if movement:
+            return ClassificationResult(
+                "warning", f"{movement} The result moved closer to your limit without crossing it.", "threatens",
+            )
     if severity in {"warning", "thesis_breaking"} and (
         direction in {"neutral", ""} or scope == "peer_results"
         or (stage == "none" and (direction != "supports" or severity == "thesis_breaking"))
@@ -412,7 +441,7 @@ def _parse_classification_response(
     if severity != "thesis_breaking":
         return ClassificationResult(severity, analysis, direction)
 
-    structured = any(key in data for key in ("condition_ids", "observation_ids", "trigger", "measurement"))
+    structured = any(key in data for key in ("condition_ids", "observation_ids", "trigger", "measurement", "plan"))
     if structured:
         trigger = data.get("trigger")
         condition = _resolve_citation(data.get("condition_ids"), _condition_references(conditions))
@@ -432,34 +461,44 @@ def _parse_classification_response(
     if structured and stage == "completed" and scope == "direct" and trigger != "review":
         references = _condition_references(conditions)
         facts = {k: v for k, v in _references(fact=event).items() if k in data["observation_ids"]}
-        extracted = None
-        if data.get("measurement") is not None:
-            try:
-                extracted = extract_measurement(
-                    data["measurement"], facts=facts,
-                    conditions={k: v for k, v in references.items() if k in data["condition_ids"]},
-                )
-            except ValueError:
-                return ClassificationResult("warning", observation, direction)
+        cited = {k: v for k, v in references.items() if k in data["condition_ids"]}
         compiled = load_rules(conditions, calculation_rules)
-        check = verify_condition(
-            references=references, cited=data["condition_ids"], facts=list(facts.values()), extracted=extracted,
-            trigger=trigger, issuer_names=(ticker, company_name), compiled=compiled,
-        )
+        extracted = None
+        plan = None
         if data.get("plan") is not None:
             try:
-                if (not extracted or trigger != "decisive" or direction != "threatens"
+                plan = Plan.model_validate(data["plan"])
+            except ValueError:
+                return ClassificationResult("warning", observation, direction)
+        if data.get("measurement") is not None:
+            try:
+                extracted = extract_measurement(data["measurement"], facts=facts, conditions=cited)
+                if plan is not None:
+                    extracted = bind_shared_rates(extracted, plan, cited, facts)
+            except ValueError:
+                if data.get("plan") is None:
+                    return ClassificationResult("warning", observation, direction)
+        if extracted or data.get("measurement") is None:
+            check = verify_condition(
+                references=references, cited=data["condition_ids"], facts=list(facts.values()), extracted=extracted,
+                trigger=trigger, issuer_names=(ticker, company_name), compiled=compiled,
+            )
+        if plan is not None:
+            try:
+                if (not isinstance(data.get("measurement"), dict) or trigger != "decisive" or direction != "threatens"
                         or (check and check.status == "contradicted")):
                     raise ValueError("No decisive measurement")
-                receipt = verify_plan(
-                    Plan.model_validate(data["plan"]), extracted, facts=facts, compiled=compiled,
-                    conditions={k: references[k] for k in data["condition_ids"]},
-                )
+                receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
+                                      compiled=compiled, conditions=cited)
             except ValueError:
                 logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
                 return ClassificationResult("warning", observation, direction)
             logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
+            if receipt["plan"] != data["plan"] or receipt["kind"] != data["measurement"].get("kind"):
+                analysis = _verified_result_text(receipt)
             check = Verification("verified", True)
+        elif check is None and requires_review(cited, event):
+            return ClassificationResult("warning", observation, direction)
     if (
         stage != "completed" or scope != "direct" or trigger == "review"
         or (check is not None and check.blocks_breach)

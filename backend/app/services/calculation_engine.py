@@ -2,9 +2,12 @@
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from app.services.alert_measurements import Reading
 
 
 class Step(BaseModel):
@@ -45,6 +48,9 @@ def _apply(op: str, args: list[Amount]) -> Amount:
     if op == "change":
         if period is None or b.period is None or period <= b.period:
             raise ValueError("Change requires current then prior")
+    elif op == "points" and period != b.period:
+        if period is None or b.period is None or period != b.period + 1:
+            raise ValueError("A rate change requires adjacent periods")
     elif rolled:
         if not consecutive(args):
             raise ValueError("Window must contain unique adjacent periods")
@@ -113,3 +119,31 @@ def execute(plan: Plan, readings: list[Amount]) -> dict[str, Amount]:
     if len(plan.outputs) > 1 and not consecutive([values[r] for r in plan.outputs]):
         raise ValueError("Incomplete sequence")
     return values
+
+
+def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"],
+                  facts: dict[str, str], condition: str, operator: str, threshold: str,
+                  limit: Decimal, unit: str, kind: str = "level") -> dict:
+    """One final comparison and public trace for every source-binding strategy."""
+    from app.services.alert_measurements import _span
+    from app.services.monitoring import OPERATORS
+
+    values = execute(plan, amounts)
+    if operator not in OPERATORS or len(readings) != len(amounts):
+        raise ValueError("Invalid calculation inputs")
+    inputs = []
+    for r in readings:
+        quote = facts.get(r.fact_id, "")
+        if (r.status != "actual" or not _span(r.quantity, quote) or len(quote) > 4000
+                or len(r.metric) > 200 or len(r.quantity) > 120 or len(r.period) > 4000):
+            raise ValueError("Unverified source operand")
+        inputs.append(dict(quote=quote, quantity=r.quantity, metric=r.metric, period=r.period))
+    results = []
+    for ref in plan.outputs:
+        value = values[ref]
+        signed = -value.value if kind == "decrease" else value.value
+        if value.unit != unit or not OPERATORS[operator](signed, Fraction(limit)):
+            raise ValueError("Exit condition not met")
+        results.append(str(Amount(signed, unit, value.period).decimal()))
+    return dict(version=1, condition=condition, threshold=threshold, operator=operator,
+                unit=unit, kind=kind, results=results, inputs=inputs, plan=plan.model_dump())

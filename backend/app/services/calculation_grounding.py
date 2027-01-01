@@ -1,13 +1,14 @@
 """Validate a proposed calculation against source spans and an independently parsed stop."""
+from dataclasses import replace
 from fractions import Fraction
 from calendar import month_name
 import re
 
-from app.services.alert_measurements import Extracted, _span, extract_measurement
-from app.services.calculation_engine import Amount, Plan, execute
+from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
+from app.services.calculation_engine import Amount, Plan, build_receipt, execute
 from app.services.calculation_rules import window_size
 from app.services.condition_verification import _ANNUAL, _QUARTER, _QUANTITY, _terms, _test
-from app.services.monitoring import OPERATORS
+from app.services.paired_measurements import resolve_pairs
 
 
 def _require(valid):
@@ -109,6 +110,7 @@ def _shape(plan, data, values, text, window):
             _require(a == b or (first.startswith("s") and b <= a))
             _require(data.test.kind != "level" or re.search(r"\b(?:growth|change)\b", text))
         elif op == "points":
+            _require(values[first].period == values[second].period)
             positive = r"\b(?:exceeds?|above|minus|ahead of|more than)\b"
             negative = r"\b(?:trails?|lags?|behind|underperforms?)\b"
             _require(data.unit == "points" and any(
@@ -123,16 +125,93 @@ def _shape(plan, data, values, text, window):
         names[f"s{i}"] = set.union(*subjects)
 
 
-def _canonical_window(plan, window):
+def _canonical_window(plan, window, text):
     # Model may choose ordinary addition. Only the written condition can authorize
     # adding across dates. execute() still checks continuity and units.
     if not window or len(plan.outputs) != 1:
         return plan
     aliases = {"add": "rolling_sum", "average": "rolling_average"}
+    if (re.search(r"\b(?:average|mean)\b", text)
+            and not re.search(r"\b(?:weighted|cumulative|sum|combined|total|aggregate)\b", text)):
+        # The written window determines how its individual observations
+        # are aggregated. Never add percentages and present them as a mean.
+        aliases["add"] = "rolling_average"
     steps = [step.model_copy(update={"operation": aliases[step.operation]})
              if f"s{i}" == plan.outputs[0] and step.operation in aliases else step
              for i, step in enumerate(plan.steps, 1)]
     return plan.model_copy(update={"steps": steps})
+
+
+def _percentage_outputs(plan, test):
+    """A quotient is dimensionless. Only a cited percent target authorizes scaling it."""
+    if test.calculation != "ratio" or not re.search(r"%|\bpercent\b", test.threshold, re.I):
+        return plan
+    steps = [step.model_copy(update={"operation": "percentage"})
+             if f"s{i}" in plan.outputs and step.operation == "divide" else step
+             for i, step in enumerate(plan.steps, 1)]
+    return plan.model_copy(update={"steps": steps})
+
+
+def bind_shared_rates(data: Extracted, plan: Plan, conditions: dict[str, str], facts: dict[str, str]) -> Extracted:
+    """A shared measure can have distinct owners: 'X% for A and Y% for B'.
+
+    Bind both owners before the direct-level check. A pair of percentages
+    is never directly comparable with a limit in percentage points.
+    """
+    test = data.test
+    if (data.unit != "points" or test.calculation not in {"direct", "change"} or test.kind == "increase"
+            or test.count != 1 or len(test.readings) != 2 or not test.condition_id.startswith("break")
+            or len(plan.steps) != 1 or plan.steps[0].operation not in {"points", "subtract"}
+            or sorted(plan.steps[0].inputs) != ["r1", "r2"] or plan.outputs != ["s1"]):
+        return data
+    a, b = test.readings
+    if (a.fact_id != b.fact_id or not a.metric or not b.metric or a.period != b.period
+            or not all(o.actual and o.unit == "%" for o in data.observations)):
+        return data
+    stop = conditions[test.condition_id].lower()
+    rule = _test(stop, stop=True)
+    definitions = [v.lower() for k, v in conditions.items() if k.startswith("must")]
+    if (len(definitions) != 1 or not rule or rule.unit != "points" or rule.direction != -1
+            or rule.threshold != data.limit or rule.op not in {">", ">="}
+            or re.search(r"\b(?:not|never|unless|except|and|or)\b", stop)):
+        return data
+    source = facts[a.fact_id]
+    if source.lower().find(a.quantity.lower()) > source.lower().find(b.quantity.lower()):
+        a, b = b, a
+    match = re.search(re.escape(a.quantity) + r"\s+for\s+([^,;.]+?)\s+and\s+" + re.escape(b.quantity)
+                      + r"\s+for\s+(?:its |the )?([^,;.]+)[.]?$", source, re.I)
+    if (not match or not _span(a.metric, source[:match.start()]) or not _span(match[2], definitions[0])
+            or b.metric.lower() not in {a.metric.lower(), match[2].lower()}):
+        return data
+    if not re.search(r"(?<!\w)" + re.escape(match[1].lower()) + r"\s+(?:trails?|lags?|underperforms?)\b", stop):
+        return data
+    readings = [r.model_copy(update={"metric": match[1] if r is a else match[2]}) for r in test.readings]
+    return replace(data, test=test.model_copy(update={"readings": readings, "kind": "decrease",
+                                                     "operator": rule.op, "calculation": "change"}))
+
+
+def _shortfall_order(plan, data, stop, links):
+    """Resolve issuer vs benchmark from the exit and signed source labels, never the larger number."""
+    if not (len(plan.steps) == 1 and plan.steps[0].operation in {"points", "subtract"} and data.unit == "points"
+            and data.test.kind == "decrease" and len(data.test.readings) == 2 and len(links) == 1):
+        return plan
+    cue = re.search(r"\b(?:trails?|lags?|behind|underperforms?)\b", stop, re.I)
+    if not cue:
+        return plan
+    subjects = [_terms(r.metric) for r in data.test.readings]
+    for i in (0, 1):
+        issuer, reference = subjects[i], subjects[1-i]
+        if (not issuer or not issuer <= _terms(stop[:cue.start()]) or not reference <= _terms(links[0])
+                or not reference & _terms(stop[cue.end():])):
+            continue
+        # A named firm alone doesn't say which measure was compared.
+        metric = _terms(links[0]) - reference - {"within", "track", "beat", "its"}
+        _require(metric and metric <= _terms(data.observations[i].clause))
+        refs = [f"r{i+1}", f"r{2-i}"]
+        _require(sorted(plan.steps[0].inputs) == sorted(refs))
+        return plan.model_copy(update={"steps": [plan.steps[0].model_copy(update={"operation": "points", "inputs": refs})]})
+    return plan
+
 
 def _exit_rule(data, conditions, compiled):
     """Bind a cited target to one explicit, equivalent break. Never infer the exit limit."""
@@ -162,8 +241,39 @@ def _exit_rule(data, conditions, compiled):
 
 def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[str, str],
                 facts: dict[str, str], compiled=None) -> dict:
-    data = (measurement if isinstance(measurement, Extracted) else
-            extract_measurement(measurement, conditions=conditions, facts=facts))
+    data = measurement if isinstance(measurement, Extracted) else None
+    try:
+        if data is None:
+            data = extract_measurement(measurement, conditions=conditions, facts=facts)
+        plan = _percentage_outputs(plan, data.test)
+        return _verify_standard(plan, data, conditions, facts, compiled)
+    except ValueError:
+        # A numerical result alone never proves the roles. An alternative
+        # proof must independently ground both the inputs and the exit.
+        if not plan.steps:
+            raise
+        test = data.test if data else Measurement.model_validate(measurement)
+        if test.cadence == "quarter" and len(test.readings) == 4 and (
+                test.count == 2 or (test.count == 1 and plan.steps[-1].operation == "points")):
+            # Two rows can share one heading. Check them together even if
+            # an isolated cell had no extractable metric of its own.
+            receipt = resolve_pairs(test.model_dump(), _percentage_outputs(plan, test), conditions=conditions, facts=facts)
+            if receipt is not None:
+                return receipt
+        if data is not None and plan.steps[-1].operation == "percentage":
+            from app.services.ratio_grounding import resolve_ratio
+            receipt = resolve_ratio(data, plan, conditions=conditions, facts=facts)
+        elif plan.steps[-1].operation in {"change", "points"}:
+            from app.services.change_grounding import resolve_change
+            receipt = resolve_change(data or measurement, plan, conditions=conditions, facts=facts)
+        else:
+            raise
+        if receipt is None:
+            raise
+        return receipt
+
+
+def _verify_standard(plan: Plan, data: Extracted, conditions, facts, compiled) -> dict:
     test = data.test
     if compiled is None:
         compiled = {k: _test(v, stop=k.startswith("break")) for k, v in conditions.items()}
@@ -184,14 +294,14 @@ def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[s
     _require(_terms(test.metric) & _terms(text))
     amounts = _amounts(data, facts)
     window = window_size(rule, stop)
-    plan = _canonical_window(plan, window)
+    plan = _canonical_window(plan, window, text)
+    plan = _shortfall_order(plan, data, stop, links)
     values = execute(plan, amounts)
     _require(all(v.period is not None for v in amounts))
     _require(test.count in {rule.count, 1 if window else rule.count})
     _require(len(plan.outputs) == (1 if window else rule.count))
     _require(bool(window) == any(s.operation.startswith("rolling_") for s in plan.steps))
     _shape(plan, data, values, text, window)
-    results = []
     for ref in plan.outputs:
         value = values[ref]
         if window:
@@ -204,16 +314,8 @@ def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[s
                          (not rule.month or rule.month in o.clause) and
                          (not rule.quarter or (o.period and (o.period - 1) % 4 + 1 == rule.quarter))
                          for o in data.observations))
-        signed = -value.value if test.kind == "decrease" else value.value
-        _require(OPERATORS[rule.op](signed, Fraction(rule.threshold)))
-        results.append(str(Amount(signed, value.unit, value.period).decimal()))
     threshold = _QUANTITY.search(test.threshold.lower())
     _require(threshold)
-    return {
-        "version": 1, "condition": stop, "threshold": test.threshold[slice(*threshold.span())].strip(),
-        "operator": rule.op,
-        "unit": data.unit, "kind": test.kind, "results": results,
-        "inputs": [{"quote": facts[r.fact_id], "quantity": r.quantity, "metric": r.metric,
-                    "period": r.period} for r in test.readings],
-        "plan": plan.model_dump(),
-    }
+    return build_receipt(plan, amounts, readings=test.readings, facts=facts, condition=stop,
+                         threshold=test.threshold[slice(*threshold.span())].strip(),
+                         operator=rule.op, limit=rule.threshold, unit=data.unit, kind=test.kind)
