@@ -9,6 +9,8 @@ from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
 from app.services.calculation_engine import Plan, PlanError
+from app.services.calculation_contract import ReadingPlan, prepare_contract, reader_system
+from app.services.calculation_proposal import PROPOSAL_SYSTEM, Proposal, check_proposal, claims_result, missing_plan
 from app.services.calculation_recovery import REPAIR_SCHEMA, REPAIR_SYSTEM, apply_repair, repair_prompt
 from app.services.calculation_grounding import bind_shared_rates, planned_measurement, verify_plan
 from app.services.calculation_rules import (
@@ -21,7 +23,7 @@ from app.services.model_usage import measured_call
 from app.services.plan_identity import needs_reconstruction
 from app.services.plan_reconstruction import IndependentCheck, RECONSTRUCTION_SYSTEM, Reconstruction, prepare_check
 from app.services.monitoring_pressure import pressure_observation
-from app.services.qualitative_exit import requires_review
+from app.services.qualitative_exit import REVIEW_SYSTEM, ReviewMatch, requires_review, review_check
 
 logger = logging.getLogger(__name__)
 
@@ -408,10 +410,11 @@ def _verified_result_text(receipt: dict) -> str:
         digits = f"{value:,.{places}f}".rstrip("0").rstrip(".")
         prefix = "about " if value != Decimal(digits.replace(",", "")) else ""
         unit = receipt["unit"]
+        suffix = " " + receipt["unit_label"] if receipt.get("unit_label") else ""
         if unit in {"£", "$", "€"}:
             basis = receipt.get("basis")
-            return prefix + unit + digits + (f" per {unit}{basis:,}" if basis else "")
-        return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, "")
+            return prefix + unit + digits + (f" per {unit}{basis:,}" if basis else suffix)
+        return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, suffix)
 
     results = [display(v) for v in receipt["results"]]
     op = receipt["plan"]["steps"][-1]["operation"]
@@ -557,15 +560,25 @@ def _normalize_classification_result(result: ClassificationResult) -> Classifica
     return result
 
 
-async def _assessment(client, provider, prompt, *, repair=False, reconstruct=False):
+async def _assessment(client, provider, prompt, *, repair=False, reconstruct=False, propose=False, contract=None,
+                      review=False):
     name = "calculation_repair" if repair else "condition_assessment"
     schema = REPAIR_SCHEMA if repair else CLASSIFICATION_SCHEMA
     system = REPAIR_SYSTEM if repair else _CLASSIFY_SYSTEM
     operation = name if repair else "classify_event"
     timeout = 25.0 if repair else 30.0
-    if reconstruct:
+    if review:
+        name = operation = "confirm_review_cue"
+        system, schema, timeout = REVIEW_SYSTEM, ReviewMatch.model_json_schema(), 15.0
+    elif contract:
+        name = operation = f"calculation_{contract}"
+        system, schema, timeout = reader_system(contract), ReadingPlan.model_json_schema(), 25.0
+    elif reconstruct:
         name = operation = "calculation_reconstruction"
         system, schema, timeout = RECONSTRUCTION_SYSTEM, Reconstruction.model_json_schema(), 25.0
+    elif propose:
+        name = operation = "calculation_proposal"
+        system, schema, timeout = PROPOSAL_SYSTEM, Proposal.model_json_schema(), 25.0
     if provider == "openai":
         model = settings.openai_reasoning_model
         call = client.chat.completions.create(
@@ -581,7 +594,7 @@ async def _assessment(client, provider, prompt, *, repair=False, reconstruct=Fal
     model = settings.anthropic_model
     call = client.messages.create(
         model=model, max_tokens=2048, system=system,
-        tools=[{"name": name, "description": "Derive the calculation." if reconstruct else
+        tools=[{"name": name, "description": "Derive the calculation." if reconstruct or propose or contract else
                 "Repair references." if repair else "Classify the reported evidence.",
                 "input_schema": schema}],
         tool_choice={"type": "tool", "name": name},
@@ -595,11 +608,48 @@ async def _assessment(client, provider, prompt, *, repair=False, reconstruct=Fal
 async def _verify_assessment(client, provider, text, context):
     errors = []
     original = _parse_classification_response(text, repairable=errors, **context)
-    if not errors:
+    data = json.loads(strip_code_fences(text))
+    if original.severity == "info" and (cue := review_check(data, context)):
+        try:
+            reply = await asyncio.wait_for(_assessment(client, provider, cue.prompt, review=True), timeout=15)
+            if cue.confirmed(strip_code_fences(reply)):
+                return ClassificationResult("warning", context["event"], "threatens")
+        except Exception as exc:
+            logger.info("Review cue unconfirmed: %s", type(exc).__name__)
         return original
-    # One bounded attempt on the same provider. An unavailable repair must never
-    # discard a usable warning or launch another provider's classification.
-    error = errors[0]
+    if original.severity in {"info", "warning"} and not (errors and isinstance(errors[0], IndependentCheck)):
+        contract = prepare_contract(data, context)
+        if contract:
+            if claims_result(original.analysis, context["event"]):
+                original = replace(original, analysis=context["event"],
+                                   direction="neutral" if original.severity == "info" else original.direction)
+            try:
+                replies = await asyncio.wait_for(asyncio.gather(*(
+                    _assessment(client, provider, contract.prompt, contract=role) for role in ("compile", "audit")
+                )), timeout=25)
+                receipt = contract.confirm(*(strip_code_fences(r) for r in replies))
+                if receipt:
+                    return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
+            except Exception as exc:
+                logger.info("Calculation contract unverified: %s", type(exc).__name__)
+            return original
+    if not errors:
+        prompt = missing_plan(data, context)
+        if not prompt:
+            return original
+        # Neither the proposed expression nor the classifier's prose is a
+        # verdict. If unverified, preserve attention but don't claim a result.
+        if claims_result(original.analysis, context["event"]):
+            original = replace(original, analysis=context["event"],
+                               direction="neutral" if original.severity == "info" else original.direction)
+        try:
+            reply = await asyncio.wait_for(_assessment(client, provider, prompt, propose=True), timeout=25)
+            error = check_proposal(prompt, strip_code_fences(reply))
+        except Exception as exc:
+            logger.info("No verified calculation proposal: %s", type(exc).__name__)
+            return original
+    else:
+        error = errors[0]
     if isinstance(error, IndependentCheck):
         try:
             reply = await asyncio.wait_for(_assessment(client, provider, error.prompt, reconstruct=True), timeout=25)
@@ -609,7 +659,6 @@ async def _verify_assessment(client, provider, text, context):
             logger.info("Independent formula unverified: %s", type(exc).__name__)
             return original
     try:
-        data = json.loads(strip_code_fences(text))
         prompt = repair_prompt(data, error, context["conditions"], context["event"])
         reply = await asyncio.wait_for(_assessment(client, provider, prompt, repair=True), timeout=25)
         candidate = apply_repair(data, error, strip_code_fences(reply))

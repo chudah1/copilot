@@ -18,16 +18,30 @@ function expression(operation: Operation, args: string[]) {
   }
 }
 
-function amount(value: string, unit: CalculationReceipt["unit"], scaled: boolean) {
-  // Show the backend's answer, never evaluate the model's plan in the browser.
-  const [whole, fraction] = value.split(".");
-  const approximate = (fraction?.length ?? 0) > 4 && !value.includes("E") && Number.isFinite(Number(value));
-  const number = approximate
-    ? Number(value).toLocaleString("en-GB", { maximumSignificantDigits: scaled ? 10 : 6 })
-    : value.includes("E") ? value : whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
-  const formatted = unit === "%" ? `${number}%` : unit === "points" ? `${number} percentage points`
-    : unit === "number" ? number : unit + number;
-  return approximate ? `≈ ${formatted}` : formatted;
+function amount(value: string, { unit, unit_label, threshold, basis }: CalculationReceipt) {
+  // Match the written unit, but never evaluate the plan or decide the comparison here.
+  const bps = (unit === "%" || unit === "points") && /\b(?:bps?|basis points?)\b/i.test(threshold);
+  const raw = Number(value);
+  const magnitude = bps ? raw * 100 : raw;
+  const limit = Number(threshold.replaceAll(",", "").match(/-?\d+(?:\.\d+)?/)?.[0]);
+  const suffix = basis ? ` per ${unit}${basis.toLocaleString("en-GB")}` : unit_label ? ` ${unit_label}` : "";
+  const format = (number: string, asBps: boolean) => asBps ? `${number} bps`
+    : unit === "%" ? `${number}%` : unit === "points" ? `${number} percentage points`
+    : (unit === "number" ? number : unit + number) + suffix;
+  if (magnitude === 0 && /^-?0+(?:\.0+)?(?:E[+-]?\d+)?$/.test(value)) return format("0", bps);
+  if (!Number.isFinite(magnitude) || Math.abs(magnitude) > Number.MAX_SAFE_INTEGER || magnitude === 0) {
+    return format(value, false);
+  }
+  // Don't round a narrow miss back to the limit, or a small fee to zero.
+  let decimals = Math.max(2, 3 - Math.floor(Math.log10(Math.abs(magnitude))));
+  if (Number.isFinite(limit) && magnitude !== limit) {
+    decimals = Math.max(decimals, 1 - Math.floor(Math.log10(Math.abs(magnitude - limit))));
+  }
+  if (decimals > 15) return format(value, false);
+  const number = magnitude.toLocaleString("en-GB", { maximumFractionDigits: decimals });
+  const rounded = Number(number.replaceAll(",", ""));
+  const approximate = Math.abs(rounded - magnitude) > Number.EPSILON * Math.abs(magnitude);
+  return (approximate ? "≈ " : "") + format(number, bps);
 }
 
 const comparison = { "<": "below", "<=": "at or below", ">": "above", ">=": "at or above", "==": "equal to" };
@@ -37,8 +51,10 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
   const receipt = event.calculation;
   if (event.severity !== "thesis_breaking" || receipt?.version !== 1) return null;
 
-  const { inputs, results, plan, threshold, operator, unit, kind, basis } = receipt;
+  const { inputs, results, plan, threshold, operator, kind, basis } = receipt;
   const scale = basis ? basis.toLocaleString("en-GB") : "";
+  const factors = inputs.filter(input => input.metric === "Written factor");
+  const reported = inputs.filter(input => input.metric !== "Written factor");
   const terms = new Map(inputs.map((input, i) => {
     const scale = input.quote.match(/\bin (?:thousands|millions|billions) of (?:dollars|euros|pounds)\b/i);
     const raw = input.quantity.replace(/^\+/, "");
@@ -62,13 +78,21 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
         {plan.outputs.map((ref, i) => (
           <div key={ref} className="tabular-nums">
             <p>{basis ? `${terms.get(ref)} × ${scale}` : terms.get(ref)?.replace(/^\((.*)\)$/, "$1")}</p>
-            <p className="font-medium">{resultLabel[kind]}: {amount(results[i], unit, !!basis)}{basis ? ` per ${unit}${scale}` : ""} · {comparison[operator]} {threshold}</p>
+            <p className="font-medium">{resultLabel[kind]}: {amount(results[i], receipt)} · {comparison[operator]} {threshold}</p>
           </div>
         ))}
-        <div className="space-y-1 text-muted-foreground">
-          <p className="ui-label">Figures from the source</p>
-          {[...new Set(inputs.map(input => input.quote))].map(quote => <blockquote key={quote}>{quote}</blockquote>)}
-        </div>
+        {factors.length > 0 && (
+          <div className="space-y-1 text-muted-foreground">
+            <p className="ui-label">From your written rule</p>
+            {factors.map((factor, i) => <blockquote key={i}><strong>{factor.quantity}</strong> · {factor.quote}</blockquote>)}
+          </div>
+        )}
+        {reported.length > 0 && (
+          <div className="space-y-1 text-muted-foreground">
+            <p className="ui-label">Figures from the source</p>
+            {[...new Set(reported.map(input => input.quote))].map(quote => <blockquote key={quote}>{quote}</blockquote>)}
+          </div>
+        )}
       </div>
     </details>
   );

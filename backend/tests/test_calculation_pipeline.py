@@ -42,6 +42,72 @@ async def test_unfamiliar_formula_uses_source_identity_and_both_plans(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["confirmed", "warning", "pressure", "stale", "safe", "abstain",
+                                  "disagree", "unavailable", "forecast", "peer", "unrelated", "no_exit"])
+async def test_a_missing_plan_is_not_a_verdict_about_a_written_formula(monkeypatch, mode):
+    raw, ctx = margin()
+    proposal = {k: raw[k] for k in ("measurement", "plan", "observation_ids", "condition_ids")}
+    raw.update(basis="context", direction="supports", condition_ids=[], observation_ids=[],
+               measurement=None, plan=None, analysis="The margin stayed above the limit at 99%.")
+    witness = formula("subtract r1 r2", "subtract s1 r3", "percentage s2 r1")
+    if mode in {"warning", "pressure"}:
+        raw.update(basis="pressure", direction="threatens")
+        if mode == "warning":
+            witness = None
+    elif mode == "stale":
+        proposal["measurement"]["readings"][0]["period"] = "2025"
+    elif mode == "safe":
+        ctx["event"] = ctx["event"].replace("$310", "$210")
+        proposal["measurement"]["readings"][2]["quantity"] = "$210"
+    elif mode == "abstain":
+        proposal = dict(measurement=None, plan=None, observation_ids=[], condition_ids=[])
+    elif mode == "disagree":
+        witness = formula("add r1 r2", "subtract s1 r3", "percentage s2 r1")
+    elif mode == "forecast":
+        ctx["event"] = ctx["event"].replace("Annual fees were", "Annual fees are forecast at")
+    elif mode == "peer":
+        raw["scope"] = "peer_results"
+    elif mode == "unrelated":
+        ctx["event"] = "Two factories opened, with 450 jobs across 3 buildings."
+    elif mode == "no_exit":
+        ctx["conditions"] = (*ctx["conditions"][:2], "I'll check again later.")
+    call = AsyncMock(side_effect=[TimeoutError() if mode == "unavailable" else json.dumps(proposal),
+                                  json.dumps({"plan": witness})])
+    monkeypatch.setattr(ai_monitor, "_assessment", call)
+    result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
+    if mode in {"forecast", "peer", "unrelated", "no_exit"}:
+        call.assert_not_called()
+    else:
+        assert call.await_count == (2 if mode in {"confirmed", "disagree", "warning", "pressure"} else 1)
+        prompt = call.await_args_list[0].args[2]
+        assert "99%" not in prompt and "supports" not in prompt and "fact1" in prompt
+        if call.await_count == 2:
+            assert call.await_args.kwargs == {"reconstruct": True}
+            assert "500" not in call.await_args.args[2]
+        assert "99%" not in result.analysis
+    if mode in {"confirmed", "pressure"}:
+        assert result.severity == "thesis_breaking" and result.calculation["results"] == ["23"]
+    else:
+        assert result.severity == ("warning" if mode == "warning" else "info") and result.calculation is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("analysis,keep", [
+    ("Annual fees grew to $500. More customers paid on time.", True),
+    ("Annual fees were $500, above the limit.", False),
+    ("The margin reached 98%.", False),
+])
+async def test_unverified_comparisons_do_not_erase_independent_facts(monkeypatch, analysis, keep):
+    raw, ctx = margin()
+    raw.update(basis="context", direction="supports", condition_ids=[], observation_ids=[],
+               measurement=None, plan=None, analysis=analysis)
+    monkeypatch.setattr(ai_monitor, "_assessment", AsyncMock(side_effect=TimeoutError()))
+    result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
+    assert result.severity == "info" and result.direction == ("supports" if keep else "neutral")
+    assert result.analysis == (analysis if keep else ctx["event"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("problem", ["period", "currency", "exit", "forecast", "omitted", "uncited", "threshold"])
 async def test_invalid_compositions_do_not_reach_the_witness(problem, monkeypatch):
     raw, ctx = margin()

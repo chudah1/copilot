@@ -63,11 +63,43 @@ def _included_credit(source, entries, plan, cited):
     _require(len(uses) == 1 and uses[0].operation == "subtract" and uses[0].inputs == pair)
 
 
+def _reported_label(reading, readings, observed, cited):
+    """Bind a repeated subtotal shortened in a later period to its local label."""
+    label = reading.metric.strip().lower()
+    short = label.partition(" ")[0]
+    if (short == label or not re.fullmatch(r"[a-z]+(?:-[a-z]+)+", short) or not reading.period
+            or not any(_span(label, s) for k, s in cited.items() if k.startswith("must"))):
+        return reading
+    source = observed[reading.fact_id]
+    if _span(label, source) or not _span(short, source):
+        return reading
+    # The shortened modifier must stand alone after the amount, not
+    # introduce a different noun. Require the same parent subtotal.
+    def parent(r, name):
+        return re.search(r"\bof ([a-z-]+(?: [a-z-]+){0,5}),? including " + re.escape(r.quantity.strip()) +
+                         r" (?:of )?" + re.escape(name) + r"(?=[,.;]|$)", observed[r.fact_id], re.I)
+
+    local = parent(reading, short)
+    others = [r for r in readings if r.fact_id != reading.fact_id and r.fact_id in observed
+              and _span(short, r.metric)]
+    _require(local and len(others) == 1)
+    other = others[0]
+    _require(other.metric.strip().lower() == label and other.period and
+             other.period.lower() != reading.period.lower())
+    full = parent(other, label)
+    _require(full and (full[1].lower() == local[1].lower()
+                       or (full[1].lower().endswith(" " + local[1].lower())
+                           and any(_span(full[1], s) for k, s in cited.items() if k.startswith("must")))))
+    # Keep the actual words from this citation on the public receipt.
+    return reading.model_copy(update={"metric": short})
+
+
 def _prose(test, cited, facts, observed, plan):
     by_fact, seen, operands, readings = {}, set(), [], list(test.readings)
     for i, reading in enumerate(readings, 1):
         key = reading.fact_id
         _require(key in observed and observed[key] == facts.get(key))
+        reading = readings[i - 1] = _reported_label(reading, test.readings, observed, cited)
         op = locate_operand(reading, facts[key], independent=True)
         # A reported period may head a clause with separate opening and closing
         # amounts. Keep only the literal date after proving both pieces locally.

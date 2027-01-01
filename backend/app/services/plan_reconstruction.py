@@ -12,7 +12,7 @@ from app.services.calculation_grounding import _canonical_change
 from app.services.condition_verification import _QUANTITY
 from app.services.financial_basis import scaled_basis, verify_basis_sources
 from app.services.financial_report import extract_report
-from app.services.plan_identity import normalize_rates, same_expression, single_result
+from app.services.plan_identity import normalize_applied_rates, normalize_rates, same_expression, single_result
 from app.services.plan_operands import normalize_numbers
 
 
@@ -133,11 +133,12 @@ def prepare_check(plan: Plan, raw: dict, *, conditions, cited, facts, observed) 
     plan = single_result(plan, test.count)
     validate_shape(plan, len(test.readings), independent=True)
     test, plan = _unique_readings(test, plan)
-    rule = bind_exit(test, conditions, cited)
+    rule = bind_exit(test, conditions, cited, plan=plan)
     _require(rule.count == 1 and sum(map(len, facts.values())) <= 12000)
     plan = _canonical_change(normalize_rates(plan), test)
     report = extract_report(test, rule, facts, observed, plan, cited)
     amounts = report.amounts
+    plan = normalize_applied_rates(plan, amounts)
     values = execute(plan, amounts, independent=True)
     basis = scaled_basis(rule, plan, values)
     if basis is not None:

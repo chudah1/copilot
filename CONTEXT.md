@@ -28,12 +28,17 @@ _Avoid_: Model estimate, derived result
 The source quotes, figures, arithmetic and written limit behind a verified numerical breach.
 _Avoid_: Model estimate, confidence score
 
+**Calculation contract**:
+The written limit, permitted factors and source figures for one calculation. Readers can describe how the figures fit together, but cannot supply their own numbers or choose the limit.
+_Avoid_: Predicted outcome, investment recommendation
+
 ## Relationships
 
 - A position has at most one active **Written case**.
 - A **Written case** has one **Decision state** and one **Case quality**.
 - New relevant evidence may move the **Decision state** from Calm to Changed or Needs a decision.
 - A **Calculation receipt** ties each **Reported figure** to a **Written case**. If an unfamiliar calculation cannot be independently reproduced, the evidence can still be reviewed without claiming the limit was crossed.
+- A **Calculation contract** can produce a **Calculation receipt** only when both readings agree on the sources and arithmetic and the calculated result crosses the written limit.
 - **Review overdue** affects **Case quality** but does not imply that evidence changed.
 
 ## Example dialogue

@@ -9,6 +9,9 @@ from app.services.qualitative_exit import requires_review
     "I'd sell if I ever felt the service was impersonal.",
     "I'm done if the new service strikes me as impersonal.",
     "I'd let go if I lost my personal connection.",
+    "I would leave if I lost confidence in how they treat staff.",
+    "I'd be done if I stopped trusting the founders.",
+    "I would pull out if I lost faith in the people running it.",
 ])
 def test_public_opinions_cannot_establish_a_private_exit(exit_condition):
     event = "Passengers say the new service feels impersonal."
@@ -16,6 +19,8 @@ def test_public_opinions_cannot_establish_a_private_exit(exit_condition):
 
 
 def test_subjective_motivation_does_not_override_observable_exit():
+    assert not requires_review({"break1": "I sell if customers lose trust and cancel their contracts."},
+                               "Customers lost trust and cancelled their contracts.")
     assert not requires_review(
         {"why1": "The people feel like family to me.", "break1": "The last route closing is enough for me to exit."},
         "The airline has closed its last route.")

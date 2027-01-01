@@ -2,6 +2,7 @@
 import re
 
 from app.services.alert_measurements import Measurement, _metric_span, _span
+from app.services.calculation_engine import Plan, expression_nodes
 from app.services.condition_verification import (
     _AFTER, _BEFORE, _COUNT, _QUANTITY, _comparison, _terms, _test, _value,
 )
@@ -104,7 +105,53 @@ def _comparison_in(text: str, *, stop: bool):
     return rule, n
 
 
-def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, str]) -> Predicate:
+def _names_formula(test, plan, definition, stop, limit, cited, text):
+    """The measurement may quote the formula rather than its name in the exit."""
+    if not plan or not limit or test.kind != "level":
+        return False
+    if stop[limit.start():].strip(" .") != _normalize(test.threshold.strip()):
+        return False  # A further condition is not part of the quoted limit.
+    before = _BEFORE.sub("", stop[:limit.start()]).strip()
+    metric = _sentence(test.metric.strip())
+    alias = re.fullmatch(r"(?:my|the|our) ([a-z][a-z -]{0,60}) (?:is|means|equals) "
+                         + re.escape(metric) + r"[.]?", definition)
+    if alias:
+        # Keep the alias literal; don't let added scope words change the
+        # population. The period verifier separately proves the whole window.
+        name = re.compile(r"\b" + re.escape(alias[1]) + r" (?:is|means|equals)\b")
+        _require(sum(bool(name.search(v)) for k, v in text.items() if k.startswith("must")) == 1)
+        match = re.fullmatch(r"(?:i |we )?(?:will )?(?:sell|exit) (?:if|when|once|as soon as) "
+                             r"(?:(?:the|my|our) )?(?:(\d+)-(month|quarter|year) )?"
+                             + re.escape(alias[1]) + r" (?:is|falls|rises)", before)
+        if not match or not match[1]:
+            return bool(match)
+        window = rf"\b{match[1]} (?:latest |most recent )?{match[2]}s\b"
+        return any(re.search(window, _sentence(v)) for k, v in cited.items() if k.startswith("must"))
+
+    # A named pooled rate has to be the numerator of the cited ratio in
+    # each group, not a neighbouring column or a deduction.
+    pointer = re.search(r"\b(?:that|this) pooled ([a-z-]+) (?:rate|share) (?:is|falls|rises)$", before)
+    pools = [v for k, v in cited.items() if k.startswith("must") and re.search(r"\bpool\b", v, re.I)]
+    if not (pointer and plan.steps[-1].operation == "percentage" and len(pools) == 1
+            and re.fullmatch(r"(?:i |we )?divide (?:the )?" + re.escape(metric) + r"[.]?", definition)
+            and " by " in metric):
+        return False
+    scope = _terms(_ACTION.sub("", before[:pointer.start()])) - {"published", "where"}
+    if not scope <= _terms(pools[0]):
+        return False
+    subject = pointer[1]
+    plural = subject[:-1] + "ies" if subject.endswith("y") else subject + "s"
+    top = expression_nodes(plan.steps, len(test.readings))[plan.steps[-1].inputs[0]]
+    if top[0] != "sum":
+        return False
+    positive = [ref for sign, (ref, _) in top[1] if sign > 0]
+    return len(positive) >= 2 and all(
+        ref.startswith("r") and any(_span(word, test.readings[int(ref[1:]) - 1].metric)
+                                    for word in (subject, plural)) for ref in positive)
+
+
+def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, str],
+              *, plan: Plan | None = None) -> Predicate:
     """Return the investor's operator, direction and limit, never a model-supplied inverse."""
     _require(test.condition_id in cited and test.condition_id.startswith(("must", "break")))
     _require(all(conditions.get(k) == v for k, v in cited.items()))
@@ -186,15 +233,17 @@ def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, st
     offset = number.start("number") - amounts[0].start("number")
     _require(offset >= 0 and source.startswith(quote, offset) and offset + len(quote) >= number.end())
     if target or exit_id not in metric_ids:
-        _require(target or re.search(r"\b(?:that|this|same)\b", stop))
         if not targets:
             # A pointer must refer to one definition, not the union of
             # different metrics that happen to share a unit.
             _require(len(metric_ids) == 1)
-            _require(not any(re.search(r"\b(?:measure|define|calculate|means|equals|divided by|ratio of)\b", v)
+            _require(not any(re.search(r"\b(?:measure|define|calculate|means|equals|divide|divided by|ratio of)\b", v)
                              for k, v in text.items() if k.startswith("must") and k not in metric_ids))
             definitions = metric_ids
-        _link(" ".join(text[k] for k in definitions), stop, operator, quote)
+        definition = " ".join(text[k] for k in definitions)
+        if targets or not _names_formula(test, plan, definition, stop, number, cited, text):
+            _require(target or re.search(r"\b(?:that|this|same)\b", stop))
+            _link(definition, stop, operator, quote)
     kind = {-1: "decrease", 0: "level", 1: "increase"}[rule.direction]
     _require(test.kind == kind and test.count in {1, width})
     unit = rule.unit

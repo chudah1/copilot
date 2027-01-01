@@ -27,6 +27,8 @@ class CalculationReceipt(BaseModel):
     operator: Literal["<", "<=", ">", ">=", "=="]
     unit: Literal["$", "£", "€", "number", "%", "points"]
     basis: int | None = Field(default=None, gt=0, le=10**12, exclude_if=lambda value: value is None)
+    unit_label: str | None = Field(default=None, max_length=48, pattern=r"^[A-Za-z]+(?:[ -][A-Za-z]+)*$",
+                                   exclude_if=lambda value: value is None)
     kind: Literal["level", "increase", "decrease"]
     results: list[Result] = Field(min_length=1, max_length=32)
     inputs: list[CalculationInput] = Field(min_length=1, max_length=32)
@@ -43,6 +45,11 @@ class CalculationReceipt(BaseModel):
                                        or self.plan.outputs != [f"s{len(self.plan.steps)}"]
                                        or self.plan.steps[-1].operation != "divide"):
             raise ValueError("Invalid result basis")
+        if self.unit_label is not None:
+            denominator = self.unit_label.lower().startswith("per ")
+            if (self.basis is not None or self.unit in {"%", "points"} or self.unit_label.lower() == "per"
+                    or denominator != (self.unit in {"$", "£", "€"})):
+                raise ValueError("Invalid result unit label")
         return self
 
     @classmethod

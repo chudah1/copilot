@@ -1,7 +1,7 @@
 """Compare two plans by source identity, never by their numerical coincidence."""
 from collections import Counter
 
-from app.services.calculation_engine import Plan, expression_nodes, validate_shape
+from app.services.calculation_engine import Amount, Plan, expression_nodes, validate_shape
 
 
 def needs_reconstruction(plan: Plan) -> bool:
@@ -17,6 +17,30 @@ def single_result(plan: Plan, count: int) -> Plan:
         # validate_shape on the reduced graph rejects any disconnected step.
         return plan.model_copy(update={"outputs": plan.outputs[-1:]})
     return plan
+
+
+def normalize_applied_rates(plan: Plan, amounts: list[Amount]) -> Plan:
+    """Repair an ill-typed proposal only; the blind reader must independently multiply.
+
+    percentage(a, b) is a ratio of like units. A directly quoted rate
+    in the second slot cannot be a divisor for an amount. Never infer
+    rates from a bare number or propagate an inferred ratio as a base.
+    """
+    rates = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit == "%" and 0 <= a.value <= 100}
+    if not rates:
+        return plan
+    bases = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit in {"number", "$", "£", "€"}}
+    steps = []
+    for i, step in enumerate(plan.steps, 1):
+        if (step.operation in {"percentage", "multiply"} and len(step.inputs) == 2
+                and step.inputs[0] in bases and step.inputs[1] in rates):
+            if step.operation == "percentage":
+                step = step.model_copy(update={"operation": "multiply"})
+            bases.add(f"s{i}")
+        elif step.operation in {"add", "subtract", "average"} and bases.issuperset(step.inputs):
+            bases.add(f"s{i}")
+        steps.append(step)
+    return plan.model_copy(update={"steps": steps}) if steps != plan.steps else plan
 
 
 def normalize_rates(plan: Plan) -> Plan:
