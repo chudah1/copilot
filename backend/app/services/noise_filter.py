@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.monitoring_event import MonitoringEvent
 from app.models.thesis import Thesis
 from app.models.thesis_signal import ThesisSignal
+from app.services.calculation_rules import sentences
 from app.services.condition_verification import _terms
 from app.services.monitoring_guard import ThesisSnapshot
 from app.services.same_event_judge import (
@@ -718,7 +719,8 @@ def _topic_words(text: str) -> set[str]:
     }
 
 
-def _touches_condition(candidate: dict[str, Any], topics: list[set[str]]) -> bool:
+def _touches_condition(candidate: dict[str, Any], topics: list[set[str]], reason: set[str],
+                       initials: set[str]) -> bool:
     # Read only what classification will see, never provider topic or proxy hints.
     text = candidate.get("description") or ""
     if not text or (candidate.get("evidence") or {}).get("proxy_ticker") or _is_editorial_noise_candidate(candidate):
@@ -726,6 +728,19 @@ def _touches_condition(candidate: dict[str, Any], topics: list[set[str]]) -> boo
     words = _topic_words(text)
     if any(len(words & topic) >= 3 for topic in topics):
         return True
+    # With no signal, the subject and the condition may be in different fields.
+    # Require distinct terms together, not an issuer mention or two distant hits.
+    conditions = set().union(*topics)
+    previous = set()
+    for sentence in sentences(text):
+        local = _topic_words(re.split(r"\b(?:unrelated to|separate from|rather than)\b", sentence, flags=re.I)[0])
+        hit = local & conditions
+        nearby = previous | local
+        matched = nearby & (conditions | initials)
+        if (len(matched) >= 3 or (len(matched) >= 2 and nearby & (reason - matched))
+                or (hit and local & (reason - conditions))):
+            return True
+        previous = local
     # A single distinctive subject can be enough for qualitative concerns,
     # but only next to reported feedback. The classifier still decides relevance.
     for feedback in _ADVERSE_FEEDBACK.finditer(text):
@@ -746,17 +761,30 @@ def _apply_minimum_relevance(
     """Rule 4: No match normally means no classification. With no watch to
     match, allow strong direct evidence against a written condition instead."""
     topics = []
+    reason = set()
+    initials = set()
     if unbound_thesis is not None:
         # Exclude likely names on the thesis side only: headlines often use title case.
         fields = (unbound_thesis.must_remain_true, unbound_thesis.what_would_change_my_mind)
-        topics = [_topic_words(re.sub(r"\b[A-Z]\w*", "", text)) for text in fields if text]
+        for text in fields:
+            if isinstance(text, str) and text:
+                topics.append(_topic_words(re.sub(r"\b[A-Z]\w*", "", text)))
+                # Sentence initials count only in a three-term match, never
+                # as the sole subject of a complaint or issuer mention.
+                if word := re.match(r"[A-Z][a-z]+\b", text):
+                    initials.update(_topic_words(word[0]))
+        why = getattr(unbound_thesis, "why_own_it", None)
+        if isinstance(why, str):
+            reason = _topic_words(re.sub(r"\b[A-Z]\w*", "", why))
     filtered = []
     for candidate in candidates:
         if candidate.get("event_type") == "news_or_earnings_candidate":
             evidence = candidate.get("evidence", {})
             has_signal = bool(evidence.get("signal_id"))
             has_claim = bool(evidence.get("claim_id"))
-            if not has_signal and not has_claim and not (topics and _touches_condition(candidate, topics)):
+            if not has_signal and not has_claim and not (
+                topics and _touches_condition(candidate, topics, reason, initials)
+            ):
                 logger.debug(
                     "Minimum relevance: dropping unlinked news candidate: %s",
                     evidence.get("headline", "")[:80],

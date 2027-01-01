@@ -78,3 +78,68 @@ def test_personal_exit_needs_review_even_if_model_claims_a_completed_breach():
         event="Returning customers criticised the service as ordinary.",
     )
     assert result.severity == "warning" and "You no longer" not in result.analysis
+
+
+@pytest.mark.parametrize("event,expected", [
+    ("Regional gross margin fell from 27% last quarter to 21% in the latest quarter.", True),
+    ("Regional gross margin fell from 27% in Q2 2026 to 21% in Q3 2026.", True),
+    ("Regional gross margin fell from 27% in Q1 2026 to 21% in Q3 2026.", False),
+    ("Regional gross margin fell from 27% last year to 21% in the latest quarter.", False),
+    ("Regional gross margin rose from 27% last quarter to 21% this quarter.", False),
+    ("Regional gross margin fell from 27% last quarter to 21% next quarter.", False),
+    ("Regional gross margin fell from 27% last quarter to 19% this quarter.", False),
+    ("Regional gross margin fell from 24% last quarter to 23% this quarter.", False),
+    ("Regional gross margin fell from 27% last quarter to 21% of the forecast.", False),
+    ("Regional gross margin fell from 27% last quarter to 21% for another division this quarter.", False),
+    ("Domestic gross margin fell from 27% last quarter to 21% this quarter.", False),
+])
+def test_chronological_comparison_and_implicit_exit(event, expected):
+    result = assess("Regional gross margin must stay at or above 20%.",
+                    "Below 20% for one quarter means I sell.", event)
+    assert (result.severity == "warning") == expected
+
+
+@pytest.mark.parametrize("stop", [
+    "Below 20% for one quarter and revenue drops.", "Below 20% for two quarters and I sell.",
+    "I exit if operating margin falls below 20%.", "Below 20% for one quarter unless costs recover.",
+])
+def test_implicit_exit_cannot_drop_an_extra_condition(stop):
+    result = assess("Regional gross margin must stay at or above 20%.", stop,
+                    "Regional gross margin was 21% this quarter, down from 27% last quarter.")
+    assert result.severity == "info"
+
+
+@pytest.mark.parametrize("measure,comparison,expected", [
+    ("Paid retention", "the preceding cohort", True),
+    ("Paid retention", "a different cohort", False),
+    ("Paid retention", "the preceding year", False),
+    ("Paid retention", "the preceding retail cohort", False),
+    ("Paid retention", "the preceding cohort predicted by analysts", False),
+    ("Refund rate", "the preceding cohort", False),
+    ("Unpaid retention", "the preceding cohort", False),
+    ("Paid retention held steady, with refunds", "the preceding cohort", False),
+])
+def test_bare_limit_requires_same_measure_and_successive_groups(measure, comparison, expected):
+    result = assess("I track the percentage of each monthly cohort of premium members still paying.",
+                    "Below 60% for one cohort and I exit.",
+                    f"{measure} among premium members fell to 62% for the latest monthly cohort, "
+                    f"down from 71% for {comparison}.")
+    assert (result.severity == "warning") == expected
+
+
+@pytest.mark.parametrize("must,stop,event", [
+    ("Quarterly gross margin growth must stay at or above 20%.", "Below 20% means I sell.",
+     "Gross margin fell from 27% last quarter to 21% this quarter."),
+    ("Annual gross margin must stay at or above 20%.", "Below 20% means I sell.",
+     "Gross margin fell from 27% last quarter to 21% this quarter."),
+    ("Gross margin must stay at or above 20% for two consecutive quarters.", "Below 20% means I sell.",
+     "Gross margin fell from 27% last quarter to 21% this quarter."),
+    ("I watch the percentage of each monthly cohort still paying.", "Below 60% for five cohorts and I exit.",
+     "Paid retention fell to 62% for the latest monthly cohort, down from 71% for the preceding cohort."),
+    ("I watch the percentage of each monthly cohort still paying.", "Below 60% for one cohort and I exit.",
+     "Paid retention rose to 62% for the latest monthly cohort, down from 71% for the preceding cohort."),
+    ("I watch the percentage of each monthly cohort still paying.", "Below 60% for one cohort and I exit.",
+     "Paid retention held steady, with refund rate at 62% for the latest monthly cohort, down from 71% for the preceding cohort."),
+])
+def test_no_implicit_pressure_for_conflicting_scope_or_time(must, stop, event):
+    assert assess(must, stop, event).severity == "info"

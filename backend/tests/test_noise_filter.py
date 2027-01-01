@@ -874,6 +874,41 @@ def test_no_watch_requires_more_than_shared_vocabulary(description, expected):
     assert bool(_apply_minimum_relevance([item], unbound_thesis=thesis)) == expected
 
 
+@pytest.mark.parametrize("description,expected", [
+    ("Families at the centre described pressure to upgrade.", True),
+    ("A new programme for families at the centre.", False),
+    ("New uniforms for families. Another supplier offered an upgrade.", False),
+    ("Families watched a performance. A security upgrade is planned.", False),
+    ("Stock forecast: families facing pressure to upgrade.", False),
+])
+def test_no_watch_uses_distinct_subject_and_condition_together(description, expected):
+    thesis = MagicMock(why_own_it="The centre is a weekend ritual for my family.",
+                       must_remain_true="The experience stays welcoming.",
+                       what_would_change_my_mind="I would leave if staff asked everyone to upgrade.")
+    item = {"event_type": "news_or_earnings_candidate", "description": description, "evidence": {}}
+    assert bool(_apply_minimum_relevance([item], unbound_thesis=thesis)) == expected
+    assert not item["evidence"]
+
+
+def test_no_watch_can_correlate_a_subject_and_two_conditions_across_a_short_report():
+    thesis = MagicMock(why_own_it="They produce durable furniture.",
+                       must_remain_true="Repeat sales should follow renovation projects.",
+                       what_would_change_my_mind="A competitor wins the furniture orders.")
+    item = {"event_type": "news_or_earnings_candidate", "description":
+            "Management reported repeat business. A furniture buyer commissioned the renovation.", "evidence": {}}
+    assert _apply_minimum_relevance([item], unbound_thesis=thesis) == [item]
+
+
+def test_cross_sentence_match_needs_two_condition_terms_not_just_rationale():
+    thesis = MagicMock(why_own_it="A pilot project can lead to a regional rollout.",
+                       must_remain_true="Designers should choose their equipment.", what_would_change_my_mind=None)
+    item = {"event_type": "news_or_earnings_candidate", "description":
+            "The designers approved a new pilot. It uses the company's equipment.", "evidence": {}}
+    assert _apply_minimum_relevance([item], unbound_thesis=thesis) == [item]
+    item["description"] = "The designers approved a new pilot. It will lead to a regional rollout."
+    assert not _apply_minimum_relevance([item], unbound_thesis=thesis)
+
+
 @pytest.mark.parametrize("description,evidence", [
     ("Customers filed complaints about ExampleCorp's billing.", {}),
     ("Customers filed complaints about billing.", {"topic_context": "nursery"}),

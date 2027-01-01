@@ -24,6 +24,15 @@ class Plan(BaseModel):
     outputs: list[str]  # one per tested period; r1..rN = readings, s1..sN = steps
 
 
+class PlanError(ValueError):
+    """A wiring error, not a failed investment test or an unproven fact."""
+
+    def __init__(self, code: str, refs=()):
+        super().__init__(code)
+        self.code = code
+        self.refs = sorted(refs)
+
+
 @dataclass(frozen=True)
 class Amount:
     value: Fraction
@@ -98,20 +107,20 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
 
     def take(refs: list[str]) -> None:
         if len(refs) != len(set(refs)) or any(ref not in leaves for ref in refs):
-            raise ValueError("Invalid reference")
+            raise PlanError("invalid_reference", {r for r in refs if r not in leaves or refs.count(r) > 1})
         uses.update(refs)
 
     steps = {}
     for i, step in enumerate(plan.steps, 1):
         many = step.operation in {"add", "average", "rolling_sum", "rolling_average"}
         if not 2 <= len(step.inputs) <= (32 if many else 2):
-            raise ValueError("Invalid arity")
+            raise PlanError("invalid_arity", [f"s{i}"])
         take(step.inputs)
         steps[f"s{i}"] = step
         leaves[f"s{i}"] = sum(leaves[r] for r in step.inputs)
     take(plan.outputs)
     if leaves.keys() != uses.keys():
-        raise ValueError("Unused evidence")
+        raise PlanError("unused_reference", leaves.keys() - uses.keys())
     # Clients render each nested formula in full, not as a reference graph.
     if sum(leaves[r] for r in plan.outputs) > 128:
         raise ValueError("Expanded formula too large")
@@ -119,7 +128,7 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
     if not shared:
         return set(), set()
     if not allow_shared or any(uses[ref] != 2 for ref in shared):
-        raise ValueError("Reused reference")
+        raise PlanError("reused_reference", shared)
 
     # A deduction of x times a percentage requires exactly two uses of x.
     rates, weights, gross = set(), set(), {}

@@ -14,7 +14,7 @@ def _date_or_unit(text):
     """Do not transfer a comparator belonging to a different product or segment."""
     rest = _MONTH.sub("", text)
     rest = re.sub(r"\b(?:q[1-4]|at|as|of|in|on|times?|for|the|previous|prior|last|preceding|"
-                  r"quarter|month|year|earlier|first|second|third|fourth)\b", "", rest)
+                  r"latest|current|this|end|quarter|month|year|earlier|first|second|third|fourth)\b", "", rest)
     return not re.search(r"[a-z]", rest)
 
 
@@ -44,7 +44,43 @@ def _metric_end(prefix, metric):
     return max((m.end() for m in re.finditer(r"[a-z]+", prefix) if _terms(m[0]) & metric), default=0)
 
 
-def _pair(source, rule, metric, stop):
+_GROUPS = {"cohort", "batch", "vintage", "intake"}
+
+
+def _group_metric(text):
+    # A subject match alone (e.g. the same subscribers) doesn't identify
+    # the measured outcome. Keep the full population and outcome together.
+    if re.search(r"\b(?:still|continue|remain)\s+(?:to pay|paying)\b", text):
+        text = re.sub(r"\b(?:still|continue|remain)\s+(?:to pay|paying)\b", "paid retention", text)
+        text = re.sub(r"\bfor (?:a |their )?subscriptions?\b", "", text)
+    text = re.sub(r"\b(?:i (?:track|watch|monitor)|on its)\b", "", text)
+    return _terms(text) - _GROUPS
+
+
+def _successive_groups(prefix, gap, tail, metric, must, direction):
+    group, = metric
+    current = re.fullmatch(
+        rf"\s*for the (?:latest|current) (?:(monthly|quarterly|annual) )?{group}"
+        r"(?: to reach that date)?\s*,?\s*", gap,
+    )
+    if (not current or not re.fullmatch(rf"\s*(?:for )?the (?:previous|prior|preceding) {group}[.!]?", tail)
+            or re.findall(r"\b(?:monthly|quarterly|annual)\b", must) != ([current[1]] if current[1] else [])):
+        return False
+    subject = _group_metric(must)
+    if re.search(r"[,;]|\b(?:with|despite|excluding|except|including|although)\b", prefix):
+        return False
+    link = prefix[_metric_end(prefix, subject):].strip()
+    if link not in {"", "was", "is", "stood at", "at", "came in at"}:
+        verbs = {"down": {"fell to", "declined to", "slipped to", "dropped to"},
+                 "up": {"rose to", "grew to", "increased to", "climbed to"}}
+        if link not in verbs[direction]:
+            return False
+    ordinal = r"\b(?:first|second|third|fourth|\d+)\b"
+    return (len(subject) >= 2 and subject <= _group_metric(prefix)
+            and re.findall(ordinal, must) == re.findall(ordinal, prefix))
+
+
+def _pair(source, rule, metric, stop, must):
     """Accept a single same-series comparison, never the first two numbers in a story."""
     # Reasons following the comparison can contain unrelated dates and amounts.
     text = re.split(r"\s+(?:as|because|due to|amid)\s+", source.lower(), maxsplit=1)[0]
@@ -57,13 +93,29 @@ def _pair(source, rule, metric, stop):
         return
     a, b = numbers
     prefix, between, tail = text[:a.start()], text[a.end():b.start()], text[b.end():]
-    if (not metric <= _terms(text) or not metric & _terms(prefix)
+    grouped = len(metric) == 1 and metric <= _GROUPS
+    if (not metric <= _terms(text) or (not grouped and not metric & _terms(prefix))
             or re.search(r"\b(?:but|and|whereas|while|versus|instead|by)\b|;", prefix)
             or any(text[:m.start()].endswith(("−", "(", "-", "+", "$", "€", "£")) for m in numbers)):
         return
     now, prior = _value(a)[0], _value(b)[0]
     change = re.search(r"\b(down|up) from\s*$", between)
-    if change:
+    forward = re.fullmatch(r"(fell|declined|dropped|slipped|rose|grew|increased|climbed) from",
+                           prefix[_metric_end(prefix, metric):].strip())
+    if grouped:
+        if (not change or (change[1] == "down") != (now < prior)
+                or not _successive_groups(prefix, between[:change.start()], tail, metric, must, change[1])):
+            return
+    elif forward:
+        gap, to, rest = between.rpartition("to")
+        if (not to or rest.strip() or not metric <= _terms(prefix)
+                or not _date_or_unit(gap) or not _date_or_unit(tail)
+                or not _adjacent(tail, gap, rule.period)):
+            return
+        now, prior = prior, now
+        if (forward[1] in {"fell", "declined", "dropped", "slipped"}) != (now < prior):
+            return
+    elif change:
         # Only a unit and date may interrupt the level and its comparison.
         gap = between[:change.start()]
         link = prefix[_metric_end(prefix, metric):].strip()
@@ -104,7 +156,9 @@ def pressure_observation(conditions, event):
     exits = sentences(conditions[2])
     if len(exits) != 1:
         return
-    stop = exits[0].lower()
+    # A trailing investor action is not a second condition.
+    stop = re.sub(r"\s+(?:and|means?)\s+i(?:['’]m out| (?:will |would )?(?:sell|exit))\.?$", "",
+                  exits[0].lower())
     if (len(list(_QUANTITY.finditer(stop))) != 1 or
             re.search(r"\b(?:and|unless|not|except|never|consecutive|rolling|only if)\b|n['’]t\b", stop)):
         return
@@ -112,9 +166,30 @@ def pressure_observation(conditions, event):
     if (not rule or rule.count != 1 or rule.year or rule.month or rule.quarter or rule.direction
             or rule.op not in {"<", "<=", ">", ">="}):
         return
-    metric = rule.metric & _terms(conditions[1])
-    if len(metric) < 2:
-        return
+    must = conditions[1].lower()
+    metric = rule.metric & _terms(must)
+    if len(metric) == 1 and metric <= _GROUPS:
+        group, = metric
+        if (rule.metric != metric or rule.unit != "%"
+                or len(sentences(must)) != 1 or _QUANTITY.search(must)
+                or re.search(r"\b(?:or|and|unless)\b", must)
+                or not re.search(r"\b(?:rate|percentage|share|fraction|percent)\b", must)
+                or not re.search(rf"\b(?:for|in) (?:any |any one |one |a |a single )?{group}\.?$", stop)):
+            return
+    elif len(metric) < 2:
+        # A bare limit may refer back to one explicitly named target. Never
+        # guess between series or silently bind to a different threshold.
+        target = _test(must, stop=False)
+        if (rule.metric or not target or len(sentences(must)) != 1 or len(target.metric) < 2
+                or len(_QUANTITY.findall(must)) != 1 or re.search(r"\b(?:and|or|unless)\b", must.replace("at or ", ""))
+                or target.count != 1 or target.year or target.month or target.quarter or target.direction
+                or re.search(r"\b(?:growth|change|rolling|consecutive|average)\b", must)
+                or (target.period and rule.period and target.period != rule.period)
+                or target.threshold != rule.threshold or target.unit != rule.unit
+                or target.op != {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}[rule.op]):
+            return
+        metric = target.metric
+        rule = replace(rule, period=rule.period or target.period)
     # Preserve a scope modifier even when only one field names the segment.
     required = metric.copy()
     for text in (conditions[1].lower(), stop):
@@ -125,4 +200,4 @@ def pressure_observation(conditions, event):
     # A correction or a newer reading makes this two-value shortcut ambiguous.
     matches = [s for s in sentences(event) if metric <= _terms(s) and _QUANTITY.search(s.lower())]
     if len(matches) == 1 and len(matches[0]) <= 4000 and required <= _terms(matches[0]):
-        return _pair(matches[0], rule, metric, stop)
+        return _pair(matches[0], rule, metric, stop, must)

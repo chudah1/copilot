@@ -7,7 +7,10 @@ import re
 from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
 from app.services.calculation_engine import Amount, Plan, Step, build_receipt, execute
 from app.services.calculation_rules import window_size
-from app.services.condition_verification import _ANNUAL, _QUARTER, _QUANTITY, _terms, _test
+from app.services.condition_verification import (
+    _ANNUAL, _MONTH, _QUARTER, _QUANTITY, _UNCONFIRMED, _YEAR, _terms, _test,
+)
+from app.services.plan_operands import _date
 from app.services.paired_measurements import resolve_pairs
 
 
@@ -34,11 +37,78 @@ def _period(reading, obs, cadence):
     return None
 
 
-def _amounts(data: Extracted, facts: dict[str, str]) -> list[Amount]:
+_TIME_MARKER = re.compile(
+    r"\b(?:years?|months?|quarters?|q[1-4]|h[12]|previous|prior|earlier|last|next|later|"
+    r"annual|monthly|quarterly|period|ytd|half|weeks?|days?|historical|future|"
+    r"(?:[1-4]q|q[1-4])(?:fy)?\d*|(?:fy|cy)\s*['’]?\d+)\b"
+)
+_NOT_ACTUAL = re.compile(r"\b(?:targets?|budget(?:ed)?|plans?|planned|aims?|preliminary|provisional)\b")
+
+
+def _shared_period(data: Extracted, facts, rule) -> str:
+    """Resolve a single level only. A heading proves identity, never ordering or adjacency."""
+    test = data.test
+    if rule.count != 1 or test.count != 1 or test.kind != "level" or len(test.readings) < 2:
+        return ""
+    keys = {r.fact_id for r in test.readings}
+    if len(keys) > 2:
+        return ""
+    first = min(keys, key=lambda k: int(k[4:]))
+    source = facts[first].lower()
+    if len(source) > 4000 or _UNCONFIRMED.search(source) or _NOT_ACTUAL.search(source):
+        return ""
+    if len(keys) == 1:
+        # Do not assign a fictitious calendar index to an undated statement.
+        heading = re.match(r"(?:for|during|in|over) the ((?:(?:full|fiscal|calendar|reporting)[ -])?"
+                           r"(year|quarter|month))\s*[:,]", source)
+        if not heading or heading[2] != test.cadence or rule.year or rule.month or rule.quarter:
+            return ""
+        after = source[heading.end():]
+        if (_TIME_MARKER.search(after) or _YEAR.search(after) or _MONTH.search(after)
+                or len(_QUANTITY.findall(after)) != len(test.readings)
+                or any(r.period and not _span(r.period, heading[0]) for r in test.readings)):
+            return ""
+        return heading[1]
+
+    # An amount "for those units" may refer back to the immediately preceding
+    # count, but only when that count and its reporting date are unambiguous.
+    if len(test.readings) != 2 or test.calculation != "ratio":
+        return ""
+    second = f"fact{int(first[4:]) + 1}"
+    if second not in keys:
+        return ""
+    previous, following = sorted(test.readings, key=lambda r: r.fact_id != first)
+    label = previous.period.strip().lower()
+    linked = facts[second].lower()
+    if (not _span(label, source) or following.period.strip().lower() not in ("", label)
+            or len(linked) > 4000 or _UNCONFIRMED.search(linked) or _NOT_ACTUAL.search(linked)
+            or _TIME_MARKER.search(linked) or _YEAR.search(linked) or _MONTH.search(linked)
+            or _date(label) != _date(source) or len(_YEAR.findall(source)) > 1):
+        return ""
+    other = source.replace(label, "", 1)
+    if (_TIME_MARKER.search(other) or _YEAR.search(other) or _MONTH.search(other)
+            or len(_QUANTITY.findall(other)) != 1 or len(_QUANTITY.findall(linked)) != 1):
+        return ""
+    # Require the link to modify this amount, not another clause in the sentence.
+    value = re.escape(following.quantity.strip().lower())
+    metric = re.escape(following.metric.strip().lower())
+    link = re.fullmatch(
+        rf"(?:{metric} (?:was|were|totalled|totaled|reached) {value}|"
+        rf"(?:[\w'-]+ ){{0,8}}(?:reported|recorded|listed|showed) {value} (?:of |in )?{metric})"
+        r" (?:for|on|from|across) (?:those|these|the same) ([a-z-]+)"
+        r"(?:, excluding [a-z -]+)?[.!]?", linked,
+    )
+    if not link or not _terms(link[1]) & (_terms(previous.metric.split()[-1]) | {"transaction", "unit"}):
+        return ""
+    anchor = next(o for r, o in zip(test.readings, data.observations) if r.fact_id == first)
+    return label if anchor.unit == "number" and anchor.period is not None else ""
+
+
+def _amounts(data: Extracted, facts: dict[str, str], shared: str = "") -> list[Amount]:
     amounts = []
     for reading, obs in zip(data.test.readings, data.observations, strict=True):
         source = facts[reading.fact_id]
-        _require(obs.actual and (not reading.period or _span(reading.period, source)))
+        _require(obs.actual and (shared or not reading.period or _span(reading.period, source)))
         _require(not re.search(r"\b(?:forecast\w*|guidance|expected|projected|estimates?)\b", source, re.I))
         _require(len(source) <= 4000 and len(reading.metric) <= 200 and len(reading.quantity) <= 120)
         _require(not re.search(r"\b(?:projected|estimated|preliminary|expected|forecast|guidance)\b",
@@ -52,12 +122,36 @@ def _amounts(data: Extracted, facts: dict[str, str]) -> list[Amount]:
         if data.test.cadence == "quarter":
             _require(not _ANNUAL.search(obs.clause) or _QUARTER.search(obs.clause))
         amounts.append(Amount(Fraction(obs.value), obs.unit, period))
+    if shared:
+        dates = {v.period for v in amounts if v.period is not None}
+        _require(len(dates) <= 1)
+        if dates:
+            amounts = [replace(v, period=next(iter(dates))) for v in amounts]
     return amounts
 
 
 _RATIO = re.compile(r"\b(?:as a (?:share|percentage|fraction) of|divided by|over|per)\b|/")
 _NET = re.compile(r"\b(?:net|less|minus|subtract\w*|exclud\w*|after|without|adjust\w*|deduct\w*|organic)\b")
 _NON_ADDITIVE = re.compile(r"\b(?:rates?|ratios?|margins?|balances?|stock|averages?|period.end|year.end)\b")
+
+
+def planned_measurement(raw, plan: Plan | None, conditions):
+    """A net level is derived, not two independent observations of the exit metric."""
+    if (not plan or not isinstance(raw, dict) or raw.get("calculation") != "direct"
+            or raw.get("kind") != "level" or raw.get("count") != 1
+            or len(plan.steps) != 1 or plan.steps[0].operation != "subtract"
+            or set(plan.steps[0].inputs) != {"r1", "r2"} or plan.outputs != ["s1"]):
+        return raw
+    test = Measurement.model_validate(raw)
+    if len(test.readings) != 2:
+        return raw
+    first, second = (test.readings[int(ref[1:]) - 1].metric for ref in plan.steps[0].inputs)
+    if _terms(first) != _terms(second) and all(_terms(test.metric) != _terms(m) for m in (first, second)):
+        for definition in conditions.values():
+            if any(_span(first, definition[:m.start()]) and _span(second, definition[m.end():])
+                   for m in _NET.finditer(definition.lower())):
+                return {**raw, "calculation": "change"}
+    return raw
 
 
 def _shape(plan, data, values, text, window):
@@ -320,12 +414,13 @@ def _verify_standard(plan: Plan, data: Extracted, conditions, facts, compiled) -
                             or _terms(links[0]) & _terms(stop)):
         text = links[0].lower() + ". " + text
     _require(_terms(test.metric) & _terms(text))
-    amounts = _amounts(data, facts)
+    shared = _shared_period(data, facts, rule)
+    amounts = _amounts(data, facts, shared)
     window = window_size(rule, stop)
     plan = _canonical_window(plan, window, text)
     plan = _shortfall_order(plan, data, stop, links)
     values = execute(plan, amounts)
-    _require(all(v.period is not None for v in amounts))
+    _require(shared or all(v.period is not None for v in amounts))
     _require(test.count in {rule.count, 1 if window else rule.count})
     _require(len(plan.outputs) == (1 if window else rule.count))
     _require(bool(window) == any(s.operation.startswith("rolling_") for s in plan.steps))
@@ -338,10 +433,10 @@ def _verify_standard(plan: Plan, data: Extracted, conditions, facts, compiled) -
             _require(ref.startswith("s") and plan.steps[int(ref[1:]) - 1].operation in {"change", "points"})
         _require(value.unit == rule.unit)
         if rule.year or rule.month or rule.quarter:
-            _require(all((not rule.year or rule.year in o.clause) and
-                         (not rule.month or rule.month in o.clause) and
-                         (not rule.quarter or (o.period and (o.period - 1) % 4 + 1 == rule.quarter))
-                         for o in data.observations))
+            _require(all((not rule.year or rule.year in (shared or o.clause)) and
+                         (not rule.month or rule.month in (shared or o.clause)) and
+                         (not rule.quarter or (v.period and (v.period - 1) % 4 + 1 == rule.quarter))
+                         for o, v in zip(data.observations, amounts, strict=True)))
     threshold = _QUANTITY.search(test.threshold.lower())
     _require(threshold)
     return build_receipt(plan, amounts, readings=test.readings, facts=facts, condition=stop,

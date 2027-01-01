@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -7,8 +8,9 @@ import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
 from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
-from app.services.calculation_engine import Plan
-from app.services.calculation_grounding import bind_shared_rates, verify_plan
+from app.services.calculation_engine import Plan, PlanError
+from app.services.calculation_recovery import REPAIR_SCHEMA, REPAIR_SYSTEM, apply_repair, repair_prompt
+from app.services.calculation_grounding import bind_shared_rates, planned_measurement, verify_plan
 from app.services.calculation_rules import (
     condition_references as _condition_references, references as _references,
     sentences as _sentences, load_rules,
@@ -413,6 +415,7 @@ def _verified_result_text(receipt: dict) -> str:
 def _parse_classification_response(
     text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
     ticker: str | None = None, company_name: str | None = None, calculation_rules: dict | None = None,
+    repairable: list[PlanError] | None = None,
 ) -> ClassificationResult:
     data = json.loads(strip_code_fences(text))
     # Accept legacy replies during rollout, but never grandfather in an
@@ -472,7 +475,8 @@ def _parse_classification_response(
                 return ClassificationResult("warning", observation, direction)
         if data.get("measurement") is not None:
             try:
-                extracted = extract_measurement(data["measurement"], facts=facts, conditions=cited)
+                measurement = planned_measurement(data["measurement"], plan, cited)
+                extracted = extract_measurement(measurement, facts=facts, conditions=cited)
                 if plan is not None:
                     extracted = bind_shared_rates(extracted, plan, cited, facts)
             except ValueError:
@@ -490,7 +494,9 @@ def _parse_classification_response(
                     raise ValueError("No decisive measurement")
                 receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
                                       compiled=compiled, conditions=cited)
-            except ValueError:
+            except ValueError as exc:
+                if isinstance(exc, PlanError) and repairable is not None:
+                    repairable.append(exc)
                 logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
                 return ClassificationResult("warning", observation, direction)
             logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
@@ -521,6 +527,59 @@ def _normalize_classification_result(result: ClassificationResult) -> Classifica
     return result
 
 
+async def _assessment(client, provider, prompt, *, repair=False):
+    name = "calculation_repair" if repair else "condition_assessment"
+    schema = REPAIR_SCHEMA if repair else CLASSIFICATION_SCHEMA
+    system = REPAIR_SYSTEM if repair else _CLASSIFY_SYSTEM
+    operation = name if repair else "classify_event"
+    timeout = 25.0 if repair else 30.0
+    if provider == "openai":
+        model = settings.openai_reasoning_model
+        call = client.chat.completions.create(
+            model=model, max_completion_tokens=2048 if repair else 4096,
+            response_format={"type": "json_schema", "json_schema": {
+                "name": name, "strict": True, "schema": schema,
+            }},
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            extra_body={"reasoning_effort": "low"}, timeout=timeout,
+        )
+        response = await measured_call(provider, operation, model, call)
+        return (response.choices[0].message.content or "").strip()
+    model = settings.anthropic_model
+    call = client.messages.create(
+        model=model, max_tokens=2048, system=system,
+        tools=[{"name": name, "description": "Repair references." if repair else "Classify the reported evidence.",
+                "input_schema": schema}],
+        tool_choice={"type": "tool", "name": name},
+        messages=[{"role": "user", "content": prompt}], timeout=timeout, temperature=0.0,
+    )
+    response = await measured_call(provider, operation, model, call)
+    tool = next((b for b in response.content if getattr(b, "name", None) == name), None)
+    return json.dumps(tool.input) if tool else response.content[0].text.strip()
+
+
+async def _verify_assessment(client, provider, text, context):
+    errors = []
+    original = _parse_classification_response(text, repairable=errors, **context)
+    if not errors:
+        return original
+    # One bounded attempt on the same provider. An unavailable repair must never
+    # discard a usable warning or launch another provider's classification.
+    error = errors[0]
+    try:
+        data = json.loads(strip_code_fences(text))
+        prompt = repair_prompt(data, error, context["conditions"], context["event"])
+        reply = await asyncio.wait_for(_assessment(client, provider, prompt, repair=True), timeout=25)
+        candidate = apply_repair(data, error, strip_code_fences(reply))
+        verified = _parse_classification_response(json.dumps(candidate), **context)
+        if verified.calculation and verified.severity == "thesis_breaking":
+            logger.info("Calculation recovered: %s", error.code)
+            return verified
+    except Exception as exc:
+        logger.info("Calculation repair declined: %s (%s)", error.code, type(exc).__name__)
+    return original
+
+
 async def classify_event(
     why_own_it: str,
     must_remain_true: str | None,
@@ -549,73 +608,20 @@ async def classify_event(
     )
     conditions = (why_own_it, must_remain_true, what_would_change_my_mind)
     event = event_description if source_text is None else source_text
+    context = dict(conditions=conditions, event=event, calculation_rules=calculation_rules,
+                   ticker=ticker, company_name=company_name)
     openai_failed = False
-    if settings.openai_api_key:
+    for provider, key in (("openai", settings.openai_api_key), ("anthropic", settings.anthropic_api_key)):
+        if not key:
+            continue
         try:
-            from openai import AsyncOpenAI
-
-            client = AsyncOpenAI(api_key=settings.openai_api_key)
-            call = client.chat.completions.create(
-                model=settings.openai_reasoning_model,
-                max_completion_tokens=4096,
-                response_format={"type": "json_schema", "json_schema": {
-                    "name": "condition_assessment", "strict": True, "schema": CLASSIFICATION_SCHEMA,
-                }},
-                messages=[
-                    {"role": "system", "content": _CLASSIFY_SYSTEM},
-                    {"role": "user", "content": prompt},
-                ],
-                extra_body={"reasoning_effort": "low"},
-                timeout=30.0,
-            )
-            response = await measured_call("openai", "classify_event", settings.openai_reasoning_model, call)
-            text = (response.choices[0].message.content or "").strip()
-            parsed = _parse_classification_response(text, conditions=conditions, event=event,
-                                                    calculation_rules=calculation_rules,
-                                                    ticker=ticker, company_name=company_name)
-            if parsed.severity == "skip":
-                return None
-            return replace(
-                parsed,
-                analysis=_normalize_analysis_text(
-                    event_description=event,
-                    analysis=parsed.analysis,
-                    severity="info" if parsed.direction == "supports" else parsed.severity,
-                    investor_profile=investor_profile,
-                ),
-            )
-        except Exception as e:
-            openai_failed = True
-            if diagnostics and _provider_failure_kind(e) == "credits_exhausted":
-                diagnostics.credits_exhausted = True
-            logger.warning(
-                "[MONITOR-DIAG] classification provider failed provider=openai model=%s kind=%s ticker=%s company=%s",
-                settings.openai_reasoning_model,
-                _provider_failure_kind(e),
-                ticker or "",
-                company_name or "",
-            )
-
-    if settings.anthropic_api_key:
-        try:
-            client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            call = client.messages.create(
-                model=settings.anthropic_model,
-                max_tokens=2048,
-                system=_CLASSIFY_SYSTEM,
-                tools=[{"name": "condition_assessment", "description": "Classify the reported evidence.",
-                        "input_schema": CLASSIFICATION_SCHEMA}],
-                tool_choice={"type": "tool", "name": "condition_assessment"},
-                messages=[{"role": "user", "content": prompt}],
-                timeout=30.0,
-                temperature=0.0,
-            )
-            response = await measured_call("anthropic", "classify_event", settings.anthropic_model, call)
-            tool = next((b for b in response.content if getattr(b, "name", None) == "condition_assessment"), None)
-            text = json.dumps(tool.input) if tool else response.content[0].text.strip()
-            parsed = _parse_classification_response(text, conditions=conditions, event=event,
-                                                    calculation_rules=calculation_rules,
-                                                    ticker=ticker, company_name=company_name)
+            if provider == "openai":
+                from openai import AsyncOpenAI
+                client = AsyncOpenAI(api_key=key)
+            else:
+                client = anthropic.AsyncAnthropic(api_key=key)
+            text = await _assessment(client, provider, prompt)
+            parsed = await _verify_assessment(client, provider, text, context)
             if diagnostics and openai_failed:
                 diagnostics.fallback += 1
             if parsed.severity == "skip":
@@ -623,10 +629,7 @@ async def classify_event(
             if openai_failed:
                 logger.info(
                     "[MONITOR-DIAG] classification provider fallback_succeeded provider=anthropic ticker=%s company=%s severity=%s direction=%s",
-                    ticker or "",
-                    company_name or "",
-                    parsed.severity,
-                    parsed.direction or "neutral",
+                    ticker or "", company_name or "", parsed.severity, parsed.direction or "neutral",
                 )
             return replace(
                 parsed,
@@ -638,13 +641,12 @@ async def classify_event(
                 ),
             )
         except Exception as e:
+            openai_failed = provider == "openai"
             if diagnostics and _provider_failure_kind(e) == "credits_exhausted":
                 diagnostics.credits_exhausted = True
-            logger.error(
-                "[MONITOR-DIAG] classification provider failed provider=anthropic kind=%s ticker=%s company=%s",
-                _provider_failure_kind(e),
-                ticker or "",
-                company_name or "",
+            logger.warning(
+                "[MONITOR-DIAG] classification provider failed provider=%s kind=%s ticker=%s company=%s",
+                provider, _provider_failure_kind(e), ticker or "", company_name or "",
             )
 
     # Qualitative evidence needs an actual thesis judgment. Manufacturing a
