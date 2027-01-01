@@ -127,3 +127,68 @@ def equivalent(a: Plan, b: Plan, readings: list[Quantity]) -> bool:
         return False
     return (left.expression == right.expression and left.dimensions == right.dimensions
             and (left.scale == "points") == (right.scale == "points") and left.value == right.value)
+
+
+def _regroup(kind: str, terms: list[tuple]) -> tuple:
+    """Rebuild signed children using the same duplicate checks as compilation."""
+    ordered = sorted(terms, reverse=True)
+    if not ordered or ordered[0][0] != 1:
+        raise ValueError("Allocation would create a constant or reciprocal")
+    node = ordered[0][1]
+    for sign, child in ordered[1:]:
+        node = _combine(kind, node, child, sign)
+    return node
+
+
+def _mentions(node: tuple, source: tuple) -> bool:
+    if node[0] == "source":
+        return node == source
+    if node[0] == "average":
+        return _mentions(node[2], source)
+    return any(_mentions(child, source) for _, child in node[1])
+
+
+def _allocation_key(node: tuple, positive: set[tuple]) -> tuple:
+    if node[0] not in {"sum", "product"}:
+        return node  # Sources and averages are indivisible.
+    kind, terms = node
+    node = _regroup(kind, [(s, _allocation_key(child, positive)) for s, child in terms])
+    if kind != "product" or len(node[1]) != 2:
+        return node
+    (bottom, base), (top, total) = node[1]
+    if bottom != -1 or top != 1 or base not in positive or total[0] != "sum":
+        return node
+    if any(term == base for _, term in total[1]):
+        # Keep (current - prior) / prior intact, with a distinct current side.
+        if any(_mentions(term, base) for _, term in total[1] if term != base):
+            raise ValueError("Repeated comparison base")
+        return node
+
+    # Only distribute a single positive source divisor. A matched factor
+    # may be removed locally, but the divisor must survive in the result.
+    allocated = []
+    retained = False
+    for sign, term in total[1]:
+        matched = term[0] == "product" and (1, base) in term[1]
+        part = _regroup("product", [f for f in term[1] if f != (1, base)]) if matched else term
+        if _mentions(part, base):
+            raise ValueError("Nested allocation base")
+        if not matched:
+            part = _combine("product", part, base, -1)
+            retained = True
+        allocated.append((sign, part))
+    if not retained:
+        raise ValueError("Allocation cancels the entire base")
+    return _regroup("sum", allocated)
+
+
+def equivalent_allocation(a: Plan, b: Plan, readings: list[Quantity]) -> bool:
+    """Compare independently verified allocations without general algebraic cancellation."""
+    try:
+        left, right = _compile(a, readings), _compile(b, readings)
+        if left.result() != right.result():
+            return False
+        positive = {("source", f"r{i}") for i, q in enumerate(readings, 1) if q.value > 0}
+        return _allocation_key(left.expression, positive) == _allocation_key(right.expression, positive)
+    except ValueError:
+        return False

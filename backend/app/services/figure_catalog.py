@@ -53,7 +53,7 @@ def _read(source: str, currency: str | None, mass: bool):
             value, unit = value / denominator, "fraction"
         if unit == "number" and currency == "$" and (minor := re.compile(r"\s+cents?\b", re.I).match(source, end)):
             end, value, unit = minor.end(), value / 100, "$"
-        weight = mass and unit == "number" and re.match(r"\s+pounds?\s+(?:per|of)\b", source[end:], re.I)
+        weight = mass and unit == "number" and re.match(r"\s+pounds?\s+(?:per|of|to the)\b", source[end:], re.I)
         if end - start > 120 or (_EXTRA.match(source, end) and not weight):
             raise ValueError("Incomplete or unsupported quantity")
         consumed = end
@@ -65,7 +65,7 @@ def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None
     if prefix not in ("c", "f") or len(sources) > 64 or sum(map(len, sources.values())) > 12000:
         raise ValueError("Invalid figure catalog")
     result = {}
-    mass = any(re.search(r"\bpounds?\s+per\b", s, re.I) for s in sources.values())
+    mass = any(re.search(r"\bpounds?\s+(?:per|to the)\s+[a-z]", s, re.I) for s in sources.values())
     for key, source in sources.items():
         if (len(source) > 4000 or len(source.lower()) != len(source) or _REFERENCE.search(source)
                 or re.search(r"(?<!\d)\.\d", source)

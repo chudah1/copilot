@@ -10,6 +10,22 @@ from app.services.condition_verification import (
 from app.services.monitoring import OPERATORS
 
 
+def unsupported_relative_change(analysis: str, event: str, conditions: tuple) -> bool:
+    """An uncited explanation is not a source for a percentage change."""
+    text = analysis.lower()
+    sources = " ".join([event, *(s for s in conditions if s)]).lower()
+    reported = {_value(m) for m in _QUANTITY.finditer(sources)}
+    movement = r"(?:declin(?:e|ed)|fell|fall|loss|drop(?:ped)?|decreas(?:e|ed)|down|shrank|contraction)"
+    for match in _QUANTITY.finditer(text):
+        value, unit = _value(match)
+        if unit != "%" or (value, unit) in reported:
+            continue
+        if (re.search(rf"\b{movement}\s+(?:of\s+|by\s+)?$", text[:match.start()])
+                or re.match(rf"\s+{movement}\b", text[match.end():])):
+            return True
+    return False
+
+
 def _date_or_unit(text):
     """Do not transfer a comparator belonging to a different product or segment."""
     rest = _MONTH.sub("", text)

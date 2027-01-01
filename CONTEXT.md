@@ -22,6 +22,10 @@ _Avoid_: Changed, broken
 
 **Reported figure**:
 A value tied to a source quote, its unit and its reporting period. In a table, the row and column headings are part of that evidence.
+
+**Semantic extraction**
+
+For a numerical exit described in prose, a reader identifies the written test, reporting period, population, source figures, exclusions and operations. It does not supply a calculated value or decide whether to alert.
 _Avoid_: Model estimate, derived result
 
 **Calculation receipt**:
@@ -39,6 +43,7 @@ _Avoid_: Predicted outcome, investment recommendation
 - New relevant evidence may move the **Decision state** from Calm to Changed or Needs a decision.
 - A **Calculation receipt** ties each **Reported figure** to a **Written case**. If an unfamiliar calculation cannot be independently reproduced, the evidence can still be reviewed without claiming the limit was crossed.
 - A **Calculation contract** can produce a **Calculation receipt** only when both readings agree on the sources and arithmetic and the calculated result crosses the written limit.
+- When **Semantic extraction** is needed, a second reader independently reconstructs the test from the original case and report. The calculator verifies both readings against the same source values. A failed or disputed proof stays a warning, without a claimed result.
 - **Review overdue** affects **Case quality** but does not imply that evidence changed.
 
 ## Example dialogue

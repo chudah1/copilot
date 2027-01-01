@@ -269,5 +269,8 @@ async def test_a_business_concern_does_not_override_a_written_limit(monkeypatch,
     ctx["event"] = "Support calls rose. The regulator revoked the licence."
     raw.update(condition_ids=[citation], observation_ids=["fact1" if citation == "why1" else "fact2"],
                plan=None, measurement=None, analysis="The business has changed.")
-    result, _ = await assess(monkeypatch, raw, ctx, None)
+    confirm = AsyncMock(return_value=json.dumps(dict(
+        met=True, condition_id="break2", fact_ids=["fact2"], exit_quote="I also sell if the licence is revoked.")))
+    monkeypatch.setattr(ai_monitor, "_assessment", confirm)
+    result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
     assert result.severity == expected

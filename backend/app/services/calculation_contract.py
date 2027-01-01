@@ -58,6 +58,13 @@ def compile_expression(expression: str, unit: str) -> Plan:
         while (sep := next(stream, "")) == ",":
             args.append(visit(depth + 1))
         _require(sep == ")" and 2 <= len(args) <= 32)
+        if name in {"multiply", "subtract"} and len(args) > 2:
+            # Receipts use binary steps. Preserve source order for a series
+            # of deductions: subtract(a,b,c) means (a - b) - c.
+            part = args[0]
+            for ref in args[1:]:
+                part = emit(name, [part, ref])
+            return part
         if name == "weighted":
             _require(len(args) >= 4 and len(args) % 2 == 0 and depth == 0 and unit == "%")
             _require(all(ref.startswith("f") for ref in args))
