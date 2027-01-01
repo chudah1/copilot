@@ -6,6 +6,7 @@ from app.services.condition_verification import (
     _AFTER, _BEFORE, _COUNT, _QUANTITY, _comparison, _terms, _test, _value,
 )
 from app.services.plan_operands import _HALF
+from app.services.financial_basis import has_scaled_basis
 from app.services.plan_predicate import (
     Predicate, _INVERSE, _linked_exit, _normalize, _require, _single_scope,
 )
@@ -109,6 +110,9 @@ def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, st
     _require(all(conditions.get(k) == v for k, v in cited.items()))
     _require(0 < len(test.threshold) <= 160)
     text = {k: _sentence(v) for k, v in conditions.items() if k.startswith(("must", "break"))}
+    _require(not any(re.search(r"\b(?:only if|only counts? if|unless|twice|in a row|"
+                               r"repeatedly|subject to|provided that)\b", sentence)
+                     for key, sentence in text.items() if key.startswith("must")))
     exits = []
     for key, sentence in text.items():
         if key.startswith("break"):
@@ -138,15 +142,24 @@ def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, st
     _require(number.end() <= len(stop) if number else _REFERENCE.search(stop))
     width = _one_result(stop, test)
 
-    source = text[test.condition_id]
     definitions = [k for k in cited if k.startswith("must")]
     sources = {exit_id: clause, **{k: cited[k] for k in definitions}}
     metric_ids = [k for k, v in sources.items() if _span(test.metric, v) or _metric_span(test, v)]
     _require(metric_ids)
     target = test.condition_id.startswith("must")
     targets = [k for k, v in text.items() if k.startswith("must") and _test(v, stop=False)]
+    # A metric and its limit can be quoted from different sentences. Only
+    # reconnect them when both were cited, the definition names this metric
+    # and the sole exit explicitly refers back to it. Never replace a target.
+    limit_id = test.condition_id
+    if target and not targets and test.condition_id in metric_ids and explicit:
+        _require(_span(test.threshold, clause) and not _span(test.threshold, cited[test.condition_id]))
+        _require(re.search(r"\b(?:that|this|same) (?:basis|measure|metric|rate|ratio|share)\b", stop))
+        limit_id = exit_id
+        target = False
+    source = text[limit_id]
     if not target:
-        _require(test.condition_id == exit_id and explicit and explicit.op == test.operator)
+        _require(limit_id == exit_id and explicit and explicit.op == test.operator)
     if target or (exit_id not in metric_ids and targets):
         _require(len(targets) == 1 and targets[0] in cited and (not target or targets[0] == test.condition_id))
         goal = text[targets[0]]
@@ -162,14 +175,25 @@ def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, st
                      (operator, rule.threshold, rule.unit, rule.direction))
     else:
         rule, operator = explicit, explicit.op
-    _require(_span(test.threshold, cited[test.condition_id]))
+    _require(_span(test.threshold, cited[limit_id]))
     quote = _normalize(test.threshold.strip())
     amounts = list(_QUANTITY.finditer(quote))
-    _require(len(amounts) == 1 and _value(amounts[0]) == (rule.threshold, rule.unit))
+    # A second figure is permitted only as a per-unit basis. The calculation
+    # must separately prove the denominator from the written definition.
+    _require(len(amounts) == 1 or (len(amounts) == 2 and has_scaled_basis(quote)
+             and quote[amounts[0].end():amounts[1].start()].strip() == "per"))
+    _require(_value(amounts[0]) == (rule.threshold, rule.unit))
     offset = number.start("number") - amounts[0].start("number")
     _require(offset >= 0 and source.startswith(quote, offset) and offset + len(quote) >= number.end())
     if target or exit_id not in metric_ids:
         _require(target or re.search(r"\b(?:that|this|same)\b", stop))
+        if not targets:
+            # A pointer must refer to one definition, not the union of
+            # different metrics that happen to share a unit.
+            _require(len(metric_ids) == 1)
+            _require(not any(re.search(r"\b(?:measure|define|calculate|means|equals|divided by|ratio of)\b", v)
+                             for k, v in text.items() if k.startswith("must") and k not in metric_ids))
+            definitions = metric_ids
         _link(" ".join(text[k] for k in definitions), stop, operator, quote)
     kind = {-1: "decrease", 0: "level", 1: "increase"}[rule.direction]
     _require(test.kind == kind and test.count in {1, width})

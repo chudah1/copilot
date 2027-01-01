@@ -26,6 +26,7 @@ class CalculationReceipt(BaseModel):
     threshold: str = Field(min_length=1)
     operator: Literal["<", "<=", ">", ">=", "=="]
     unit: Literal["$", "£", "€", "number", "%", "points"]
+    basis: int | None = Field(default=None, gt=0, le=10**12, exclude_if=lambda value: value is None)
     kind: Literal["level", "increase", "decrease"]
     results: list[Result] = Field(min_length=1, max_length=32)
     inputs: list[CalculationInput] = Field(min_length=1, max_length=32)
@@ -38,6 +39,10 @@ class CalculationReceipt(BaseModel):
         validate_shape(self.plan, len(self.inputs), independent=True)
         if len(self.plan.outputs) != len(self.results):
             raise ValueError("Missing calculation result")
+        if self.basis is not None and (self.unit not in {"$", "£", "€"} or self.kind != "level"
+                                       or self.plan.outputs != [f"s{len(self.plan.steps)}"]
+                                       or self.plan.steps[-1].operation != "divide"):
+            raise ValueError("Invalid result basis")
         return self
 
     @classmethod

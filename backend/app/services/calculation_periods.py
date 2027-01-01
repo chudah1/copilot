@@ -106,6 +106,12 @@ def _durations(text):
 
 def _single_window(definition, source, cadence):
     # Only the complete aggregates above can satisfy a multi-period definition.
+    if (cadence == "year" and re.search(r"\b(?:fiscal|calendar) year[ -]end\b", definition)
+            and re.search(r"\bfull[ -]year\b", source)
+            and not re.search(r"\b(?:calendar year|fiscal year)\b", source)):
+        # At the annual close the trailing annual flow is the just-reported
+        # full year. A numbered window, or a different calendar, needs proof.
+        definition = re.sub(r"\btrailing (?=[a-z])", "", normalize_numbers(definition))
     _require(not _HALF.search(definition) and not re.search(
         r"\b(?:quarters|years|periods|rolling|trailing|(?:[2-9]|\d{2,})[ -](?:year|quarter|month)s?)\b",
         normalize_numbers(definition)))

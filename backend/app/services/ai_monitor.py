@@ -16,6 +16,7 @@ from app.services.calculation_rules import (
     sentences as _sentences, load_rules,
 )
 from app.services.condition_verification import Verification, verify_condition
+from app.services.financial_report import needs_report
 from app.services.model_usage import measured_call
 from app.services.plan_identity import needs_reconstruction
 from app.services.plan_reconstruction import IndependentCheck, RECONSTRUCTION_SYSTEM, Reconstruction, prepare_check
@@ -401,11 +402,15 @@ def _verified_result_text(receipt: dict) -> str:
     """Do not repeat arithmetic from model prose after correcting the proposed plan."""
     def display(raw):
         value = Decimal(raw)
-        digits = f"{value:,.4f}".rstrip("0").rstrip(".")
+        # Quoted fees can be fractions of a cent. Never display a nonzero
+        # receipt as zero, even when the multiplier is very large.
+        places = max(4, (9 if receipt.get("basis") else 3) - value.adjusted())
+        digits = f"{value:,.{places}f}".rstrip("0").rstrip(".")
         prefix = "about " if value != Decimal(digits.replace(",", "")) else ""
         unit = receipt["unit"]
         if unit in {"£", "$", "€"}:
-            return prefix + unit + digits
+            basis = receipt.get("basis")
+            return prefix + unit + digits + (f" per {unit}{basis:,}" if basis else "")
         return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, "")
 
     results = [display(v) for v in receipt["results"]]
@@ -465,9 +470,12 @@ def _parse_classification_response(
         return ClassificationResult("info", "", "neutral")
     check = None
     receipt = None
+    if not structured and needs_report(_references(fact=observation), {"break": condition}):
+        return ClassificationResult("warning", observation, direction)
     if structured and stage == "completed" and scope == "direct" and trigger != "review":
         references = _condition_references(conditions)
-        facts = {k: v for k, v in _references(fact=event).items() if k in data["observation_ids"]}
+        report = _references(fact=event)
+        facts = {k: v for k, v in report.items() if k in data["observation_ids"]}
         cited = {k: v for k, v in references.items() if k in data["condition_ids"]}
         compiled = load_rules(conditions, calculation_rules)
         extracted = None
@@ -477,7 +485,13 @@ def _parse_classification_response(
                 plan = Plan.model_validate(data["plan"])
             except ValueError:
                 return ClassificationResult("warning", observation, direction)
-        if data.get("measurement") is not None:
+        # Do not let an unrelated financial statement veto a qualitative
+        # event. For arithmetic, however, inspect even uncited headers.
+        numeric = plan is not None or data.get("measurement") is not None or re.search(r"\d", condition + observation)
+        structured_report = needs_report(report, references) if numeric else needs_report(facts, cited)
+        if structured_report and plan is None:
+            return ClassificationResult("warning", observation, direction)
+        if not structured_report and data.get("measurement") is not None:
             try:
                 measurement = planned_measurement(data["measurement"], plan, cited)
                 extracted = extract_measurement(measurement, facts=facts, conditions=cited)
@@ -495,18 +509,21 @@ def _parse_classification_response(
             if (not isinstance(data.get("measurement"), dict) or trigger != "decisive" or direction != "threatens"
                     or (check and check.status == "contradicted")):
                 return ClassificationResult("warning", observation, direction)
-            try:
-                receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
-                                      compiled=compiled, conditions=cited)
-            except ValueError as exc:
-                if (isinstance(exc, PlanError) and exc.code != "reused_reference"
-                        and repairable is not None):
-                    repairable.append(exc)
-                elif repairable is not None and needs_reconstruction(plan):
+            error = None
+            if not structured_report:
+                try:
+                    receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
+                                          compiled=compiled, conditions=cited)
+                except ValueError as exc:
+                    error = exc
+            if receipt is None:
+                if isinstance(error, PlanError) and error.code != "reused_reference" and repairable is not None:
+                    repairable.append(error)
+                elif repairable is not None and (structured_report or needs_reconstruction(plan)):
                     try:
                         repairable.append(prepare_check(
                             plan, data["measurement"], conditions=references, cited=cited,
-                            facts=_references(fact=event), observed=facts,
+                            facts=report, observed=facts,
                         ))
                     except ValueError:
                         pass  # Unproven inputs or exit: keep the original warning.

@@ -96,7 +96,7 @@ def _locate(source, quote):
     raise ValueError("Not a complete source quantity")
 
 
-def _time_continuation(previous, trailing, metric):
+def _time_continuation(previous, trailing, metric, *, duration=False):
     """A bare second amount can inherit a metric over complementary parts of a year."""
     previous = normalize_numbers(previous.lower())
     first = re.search(r"\bfor the first (\d+) (months?|quarters?)\s*$", previous)
@@ -109,7 +109,8 @@ def _time_continuation(previous, trailing, metric):
     return (0 < int(first[1]) < size and int(first[1]) + int(rest[1]) == size
             and (not rest[2] or rest[2].rstrip("s") == unit)
             and len(list(_QUANTITY.finditer(previous[:first.start()]))) == 1
-            and _span(normalize_numbers(metric), previous[:first.start()]))
+            and (metric.lower().rstrip("s") == unit if duration else
+                 _span(normalize_numbers(metric), previous[:first.start()])))
 
 
 def _clause(source, start, end, metric, *, independent=False):
@@ -130,6 +131,12 @@ def _clause(source, start, end, metric, *, independent=False):
             return local
         if len(left) > 1 and not left[-1].strip() and _time_continuation(left[-2], trailing, label):
             return local
+        if len(left) > 1 and re.fullmatch(r"\s*[^\s]+(?: (?:thousand|million|billion))? for the remaining\s+",
+                                          left[-1], re.I):
+            amount, _, _ = left[-1].strip().lower().partition(" for the remaining")
+            if (_QUANTITY.fullmatch(amount) and _time_continuation(
+                    left[-2], local[len(amount):], label, duration=True)):
+                return local
         if (len(left) > 1 and re.fullmatch(r"\s*(?:closed|ended|finished) (?:at|with)\s*", left[-1], re.I)
                 and not trailing.strip(". ") and _span(label, left[-2])):
             return local
@@ -150,6 +157,16 @@ def require_reported(source: str) -> None:
         raise ValueError("Expected a reported source quantity")
 
 
+def locate_operand(reading: Reading, source: str, *, independent=False) -> Operand:
+    """Locate one complete cited quantity without inferring its accounting status."""
+    quote = reading.quantity.strip()
+    if not source or len(source) > 4000 or not quote or len(quote) > 120 or len(reading.metric) > 200:
+        raise ValueError("Expected a reported source quantity")
+    start, end, value, unit = _locate(source, quote)
+    clause = _clause(source, start, end, reading.metric, independent=independent)
+    return Operand(value, unit, clause, start, end)
+
+
 def bind_operands(test: Measurement, facts: dict[str, str], *, independent=False) -> list[Operand]:
     """Match source spans only. Cadence, roles and comparisons are checked separately."""
     if not 1 <= len(test.readings) <= 32:
@@ -157,17 +174,14 @@ def bind_operands(test: Measurement, facts: dict[str, str], *, independent=False
     result, used = [], set()
     for reading in test.readings:
         source = facts.get(reading.fact_id, "")
-        quote = reading.quantity.strip()
-        if (not source or len(source) > 4000 or not quote or len(quote) > 120 or len(reading.metric) > 200
-                or reading.status != "actual"):
+        if reading.status != "actual":
             raise ValueError("Expected a reported source quantity")
         require_reported(source)
-        start, end, value, unit = _locate(source, quote)
-        if (source, start) in used:
+        op = locate_operand(reading, source, independent=independent)
+        if (source, op.start) in used:
             raise ValueError("Repeated source quantity")
-        used.add((source, start))
-        clause = _clause(source, start, end, reading.metric, independent=independent)
-        result.append(Operand(value, unit, clause, start, end))
+        used.add((source, op.start))
+        result.append(op)
     return result
 
 

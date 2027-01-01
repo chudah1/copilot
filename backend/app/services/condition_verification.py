@@ -419,6 +419,11 @@ def verify_condition(
                     return Verification("verified", True)
         return result
     required = [key for key in cited if not key.startswith("break")]
+    # Background alone isn't an alternative exit test. A separately cited
+    # qualitative condition can still be decisive without a calculation.
+    if all(key.startswith("why") for key in cited) and any(
+            rule and rule.stop for rule in tests.values()):
+        return _INCOMPLETE
     subject = set().union(*(_terms(references[key]) for key in required))
     observed = _terms(" ".join(facts))
     for key, rule in tests.items():

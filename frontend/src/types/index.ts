@@ -149,6 +149,7 @@ export interface ConfirmDecompositionRequest {
 
 export interface CalculationReceipt {
   version: 1;
+  basis?: number | null;
   condition: string;
   threshold: string;
   operator: "<" | "<=" | ">" | ">=" | "==";

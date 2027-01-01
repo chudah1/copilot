@@ -6,7 +6,17 @@ from app.services.calculation_engine import Plan, expression_nodes, validate_sha
 
 def needs_reconstruction(plan: Plan) -> bool:
     """One calculated result, never a sequence of independent misses."""
-    return 2 <= len(plan.steps) <= 24 and plan.outputs == [f"s{len(plan.steps)}"]
+    size = len(plan.steps)
+    return 2 <= size <= 24 and (plan.outputs == [f"s{size}"]
+                               or plan.outputs == [f"s{i+1}" for i in range(size)])
+
+
+def single_result(plan: Plan, count: int) -> Plan:
+    """Discard an enumeration of intermediate steps, never multiple independent results."""
+    if count == 1 and len(plan.outputs) > 1 and needs_reconstruction(plan):
+        # validate_shape on the reduced graph rejects any disconnected step.
+        return plan.model_copy(update={"outputs": plan.outputs[-1:]})
+    return plan
 
 
 def normalize_rates(plan: Plan) -> Plan:

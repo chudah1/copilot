@@ -18,12 +18,12 @@ function expression(operation: Operation, args: string[]) {
   }
 }
 
-function amount(value: string, unit: CalculationReceipt["unit"]) {
+function amount(value: string, unit: CalculationReceipt["unit"], scaled: boolean) {
   // Show the backend's answer, never evaluate the model's plan in the browser.
   const [whole, fraction] = value.split(".");
   const approximate = (fraction?.length ?? 0) > 4 && !value.includes("E") && Number.isFinite(Number(value));
   const number = approximate
-    ? Number(value).toLocaleString("en-GB", { maximumSignificantDigits: 6 })
+    ? Number(value).toLocaleString("en-GB", { maximumSignificantDigits: scaled ? 10 : 6 })
     : value.includes("E") ? value : whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
   const formatted = unit === "%" ? `${number}%` : unit === "points" ? `${number} percentage points`
     : unit === "number" ? number : unit + number;
@@ -37,7 +37,8 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
   const receipt = event.calculation;
   if (event.severity !== "thesis_breaking" || receipt?.version !== 1) return null;
 
-  const { inputs, results, plan, threshold, operator, unit, kind } = receipt;
+  const { inputs, results, plan, threshold, operator, unit, kind, basis } = receipt;
+  const scale = basis ? basis.toLocaleString("en-GB") : "";
   const terms = new Map(inputs.map((input, i) => {
     const scale = input.quote.match(/\bin (?:thousands|millions|billions) of (?:dollars|euros|pounds)\b/i);
     const raw = input.quantity.replace(/^\+/, "");
@@ -60,8 +61,8 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
         <p>{receipt.condition}</p>
         {plan.outputs.map((ref, i) => (
           <div key={ref} className="tabular-nums">
-            <p>{terms.get(ref)?.replace(/^\((.*)\)$/, "$1")}</p>
-            <p className="font-medium">{resultLabel[kind]}: {amount(results[i], unit)} · {comparison[operator]} {threshold}</p>
+            <p>{basis ? `${terms.get(ref)} × ${scale}` : terms.get(ref)?.replace(/^\((.*)\)$/, "$1")}</p>
+            <p className="font-medium">{resultLabel[kind]}: {amount(results[i], unit, !!basis)}{basis ? ` per ${unit}${scale}` : ""} · {comparison[operator]} {threshold}</p>
           </div>
         ))}
         <div className="space-y-1 text-muted-foreground">

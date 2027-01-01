@@ -247,7 +247,7 @@ def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False,
 def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"],
                   facts: dict[str, str], condition: str, operator: str, threshold: str,
                   limit: Decimal, unit: str, kind: str = "level", allow_shared: bool = False,
-                  independent: bool = False) -> dict:
+                  independent: bool = False, basis: int | None = None) -> dict:
     """One final comparison and public trace for every source-binding strategy."""
     from app.services.alert_measurements import _span
     from app.services.monitoring import OPERATORS
@@ -265,9 +265,20 @@ def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"
     results = []
     for ref in plan.outputs:
         value = values[ref]
+        if basis is not None:
+            # The written quote basis is display/threshold metadata, never
+            # an operand the model can put into the arithmetic graph.
+            if (not independent or type(basis) is not int or not 0 < basis <= 10**12
+                    or kind != "level" or plan.outputs != [f"s{len(plan.steps)}"]
+                    or plan.steps[-1].operation != "divide" or value.unit != "number"
+                    or unit not in {"$", "£", "€"}
+                    or any(values[r].unit != unit for r in plan.steps[-1].inputs)):
+                raise ValueError("Invalid result basis")
+            value = Amount(value.value * basis, unit, value.period)
         signed = -value.value if kind == "decrease" else value.value
         if value.unit != unit or not OPERATORS[operator](signed, Fraction(limit)):
             raise ValueError("Exit condition not met")
         results.append(str(Amount(signed, unit, value.period).decimal()))
     return dict(version=1, condition=condition, threshold=threshold, operator=operator,
+                **({"basis": basis} if basis is not None else {}),
                 unit=unit, kind=kind, results=results, inputs=inputs, plan=plan.model_dump())

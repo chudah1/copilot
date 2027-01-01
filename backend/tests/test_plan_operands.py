@@ -54,6 +54,20 @@ def test_only_a_complete_time_series_inherits_the_metric(tail, valid):
             _bind(source, ("loan balance", "£30"), ("loan balance", "£80"), independent=True)
 
 
+@pytest.mark.parametrize("unit,quantity,label,valid", [
+    ("months", "seven", "months", True), ("months", "seven", "quarters", False),
+    ("months", "four", "months", False), ("quarters", "three", "quarters", True),
+])
+def test_remaining_duration_inherits_only_the_proven_time_unit(unit, quantity, label, valid):
+    first = "five" if unit == "months" else "one"
+    source = f"Annual balance was £30 for the first {first} {unit} and £80 for the remaining {quantity}."
+    if valid:
+        assert _bind(source, (label, quantity), independent=True)[0].unit == "number"
+    else:
+        with pytest.raises(ValueError):
+            _bind(source, (label, quantity), independent=True)
+
+
 @pytest.mark.parametrize("source,quote", [
     ("Costs were $9 million in May.", "$9"),
     ("Costs were -$9 million.", "$9 million"),
