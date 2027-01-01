@@ -183,6 +183,27 @@ async def test_repair_only_rewires_a_grounded_plan_once(monkeypatch, mode):
         assert result.severity != "thesis_breaking" and result.calculation is None
 
 
+@pytest.mark.parametrize("exit_metric,month,operator,expected", [
+    ("delivery fees", "June", "<", True), ("delivery fees", "March", "<", False),
+    ("net delivery fees", "June", "<", False), ("delivery fees", "June", "<=", False),
+])
+def test_explicit_exit_comparator_requires_equivalent_target(exit_metric, month, operator, expected):
+    terms = ("Pricing matters.", "June quarter delivery fees divided by completed parcels must be at least $3.",
+             f"I sell if {exit_metric} per completed parcel are below $3 in any {month} quarter.")
+    date = "quarter ended June 30"
+    event = f"We had 150 completed parcels in the {date}. Delivery fees were $300 for those parcels."
+    reply = dict(basis="breach", stage="completed", scope="direct", direction="threatens",
+                 trigger="decisive", condition_ids=["must1", "break1"], observation_ids=["fact1", "fact2"],
+                 analysis="Fees fell.", measurement=dict(
+                     condition_id="must1", metric="delivery fees divided by completed parcels",
+                     threshold="$3", operator=operator, cadence="quarter", kind="level", count=1, calculation="ratio",
+                     readings=[dict(fact_id=f"fact{i}", metric=m, quantity=q, period=date, status="actual")
+                               for i, m, q in [(2, "Delivery fees", "$300"), (1, "completed parcels", "150")]]),
+                 plan=dict(steps=[dict(operation="divide", inputs=["r1", "r2"])], outputs=["s1"]))
+    result = _parse_classification_response(json.dumps(reply), conditions=terms, event=event)
+    assert bool(result.calculation) == expected
+
+
 @pytest.mark.parametrize("operation", ["points", "subtract"])
 @pytest.mark.parametrize("peer,rate,expected", [
     ("regional peer index", "8%", True),

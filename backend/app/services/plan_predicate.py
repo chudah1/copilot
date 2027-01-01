@@ -67,6 +67,8 @@ def _linked_exit(target, stop, operator, limit_text, currency):
                   "fully", "settled", "settlement", "month", "ceiling", "floor", "limit",
                   "ending", "rate", "ratio", "share", "reading", "figure", "value"}
     subject = _terms(stop) - incidental
+    if re.search(r"\b(?:minus|less(?! (?:than|or|$))|deducting|net of) [a-z]", target):
+        subject.discard("net")
     if currency and re.search(r"\bper\b", stop) and re.search(r"\bper\b", target):
         subject -= {"cost", "amount"}
     _require(subject <= _terms(target))
@@ -101,7 +103,10 @@ def bind_predicate(test: Measurement, conditions: dict[str, str]) -> Predicate:
     rule = _rule(text[test.condition_id], stop=not target)
     amounts = list(_QUANTITY.finditer(_normalize(test.threshold)))
     _require(len(amounts) == 1 and _value(amounts[0]) == (rule.threshold, rule.unit))
-    _require((_INVERSE.get(rule.op) if exit_quote else rule.op) == test.operator)
+    # When the same threshold appears twice, a reading may quote the target
+    # but use the explicit exit operator. Both rules must agree below.
+    explicit_exit = target and _QUANTITY.search(stop) and test.operator == _INVERSE.get(rule.op)
+    _require(explicit_exit or (_INVERSE.get(rule.op) if exit_quote else rule.op) == test.operator)
     operator = rule.op
     if target:
         _single_scope(text[test.condition_id], test.cadence)
@@ -133,7 +138,7 @@ def bind_predicate(test: Measurement, conditions: dict[str, str]) -> Predicate:
         count = 1
     _require(test.count in {count, rule.count} or (count == 1 and test.count == 2 and kind != "level"))
     unit = rule.unit
-    if test.calculation == "ratio" and re.search(r"\b(?:basis points?|bps)\b", test.threshold, re.I):
+    if kind == "level" and test.calculation == "ratio" and re.search(r"\b(?:basis points?|bps)\b", test.threshold, re.I):
         # _value has scaled basis points by 100; this is a level, not a difference of rates.
         unit = "%"
     definition = " ".join(v for k, v in conditions.items() if k.startswith("must"))

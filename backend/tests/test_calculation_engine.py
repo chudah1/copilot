@@ -70,6 +70,19 @@ def test_weighted_mean_reuses_only_matched_positive_weights(net):
             calculate([*inputs[:3], bad_weight, *inputs[4:]], *steps, allow_shared=True)
 
 
+def test_weighted_mean_can_deduct_one_matching_fixed_amount_from_total():
+    readings = [(5, "€", 4), (3, "number", 4), (8, "€", 4), (2, "number", 4)]
+    steps = [("multiply", "r1 r2"), ("multiply", "r4 r3"), ("add", "s2 s1"),
+             ("subtract", "s3 r5"), ("add", "r2 r4"), ("divide", "s4 s5")]
+    amounts = [*readings, (6, "€", 4)]
+    with pytest.raises(ValueError):
+        calculate(amounts, *steps)
+    assert calculate(amounts, *steps, allow_shared=True)["s6"] == Amount(5, "€", 4)
+    for bad_offset in [(6, "$", 4), (6, "%", 4), (6, "number", 4), (6, "€", 3)]:
+        with pytest.raises(ValueError):
+            calculate([*readings, bad_offset], *steps, allow_shared=True)
+
+
 @pytest.mark.parametrize("steps", [
     [("multiply", "r1 r2"), ("add", "r1 s1")],
     [("multiply", "r1 r2"), ("subtract", "s1 r1")],
@@ -79,6 +92,14 @@ def test_weighted_mean_reuses_only_matched_positive_weights(net):
      ("add", "r1 r2"), ("divide", "s3 s4")],
     [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
      ("add", "r1 r3 r5"), ("divide", "s3 s4")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("subtract", "s3 r5"), ("add", "r1 r2"), ("divide", "s4 s5")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("subtract", "s3 r2"), ("add", "r2 r4"), ("divide", "s4 s5")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("subtract", "r5 s3"), ("add", "r2 r4"), ("divide", "s4 s5")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("add", "r5 r6"), ("subtract", "s3 s4"), ("add", "r2 r4"), ("divide", "s5 s6")],
 ])
 def test_opt_in_still_rejects_wrong_reuse_before_arithmetic(steps):
     from app.services.calculation_engine import validate_shape

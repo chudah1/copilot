@@ -21,6 +21,13 @@ def test_proportional_limit_and_named_reference_are_grounded_in_the_rule():
     assert target in rule.text
 
 
+def test_less_than_is_a_comparison_not_a_deduction():
+    with pytest.raises(ValueError):
+        _bind("Annual revenue must be less than $100.",
+              "I exit if annual net revenue is at least $100.", metric="revenue",
+              threshold="$100", operator="<", cadence="year")
+
+
 @pytest.mark.parametrize("kwargs", [
     {"kind": "increase"}, {"operator": "<"}, {"threshold": "250"},
     {"metric": "interest costs"}, {"cadence": "month"}, {"count": 2},

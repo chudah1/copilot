@@ -17,6 +17,8 @@ from app.services.calculation_rules import (
 )
 from app.services.condition_verification import Verification, verify_condition
 from app.services.model_usage import measured_call
+from app.services.plan_identity import NeedsReconstruction
+from app.services.plan_reconstruction import IndependentCheck, RECONSTRUCTION_SYSTEM, Reconstruction, prepare_check
 from app.services.monitoring_pressure import pressure_observation
 from app.services.qualitative_exit import requires_review
 
@@ -415,7 +417,7 @@ def _verified_result_text(receipt: dict) -> str:
 def _parse_classification_response(
     text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
     ticker: str | None = None, company_name: str | None = None, calculation_rules: dict | None = None,
-    repairable: list[PlanError] | None = None,
+    repairable: list[PlanError | IndependentCheck] | None = None,
 ) -> ClassificationResult:
     data = json.loads(strip_code_fences(text))
     # Accept legacy replies during rollout, but never grandfather in an
@@ -497,6 +499,14 @@ def _parse_classification_response(
             except ValueError as exc:
                 if isinstance(exc, PlanError) and repairable is not None:
                     repairable.append(exc)
+                elif isinstance(exc, NeedsReconstruction) and repairable is not None:
+                    try:
+                        repairable.append(prepare_check(
+                            plan, data["measurement"], conditions=references, cited=cited,
+                            facts=_references(fact=event), observed=facts,
+                        ))
+                    except ValueError:
+                        pass  # Unproven inputs or exit: keep the original warning.
                 logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
                 return ClassificationResult("warning", observation, direction)
             logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
@@ -527,12 +537,15 @@ def _normalize_classification_result(result: ClassificationResult) -> Classifica
     return result
 
 
-async def _assessment(client, provider, prompt, *, repair=False):
+async def _assessment(client, provider, prompt, *, repair=False, reconstruct=False):
     name = "calculation_repair" if repair else "condition_assessment"
     schema = REPAIR_SCHEMA if repair else CLASSIFICATION_SCHEMA
     system = REPAIR_SYSTEM if repair else _CLASSIFY_SYSTEM
     operation = name if repair else "classify_event"
     timeout = 25.0 if repair else 30.0
+    if reconstruct:
+        name = operation = "calculation_reconstruction"
+        system, schema, timeout = RECONSTRUCTION_SYSTEM, Reconstruction.model_json_schema(), 25.0
     if provider == "openai":
         model = settings.openai_reasoning_model
         call = client.chat.completions.create(
@@ -548,7 +561,8 @@ async def _assessment(client, provider, prompt, *, repair=False):
     model = settings.anthropic_model
     call = client.messages.create(
         model=model, max_tokens=2048, system=system,
-        tools=[{"name": name, "description": "Repair references." if repair else "Classify the reported evidence.",
+        tools=[{"name": name, "description": "Derive the calculation." if reconstruct else
+                "Repair references." if repair else "Classify the reported evidence.",
                 "input_schema": schema}],
         tool_choice={"type": "tool", "name": name},
         messages=[{"role": "user", "content": prompt}], timeout=timeout, temperature=0.0,
@@ -566,6 +580,14 @@ async def _verify_assessment(client, provider, text, context):
     # One bounded attempt on the same provider. An unavailable repair must never
     # discard a usable warning or launch another provider's classification.
     error = errors[0]
+    if isinstance(error, IndependentCheck):
+        try:
+            reply = await asyncio.wait_for(_assessment(client, provider, error.prompt, reconstruct=True), timeout=25)
+            receipt = error.confirm(strip_code_fences(reply))
+            return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
+        except Exception as exc:
+            logger.info("Independent formula unverified: %s", type(exc).__name__)
+            return original
     try:
         data = json.loads(strip_code_fences(text))
         prompt = repair_prompt(data, error, context["conditions"], context["event"])

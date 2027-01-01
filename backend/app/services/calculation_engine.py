@@ -141,9 +141,13 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[s
             shared.remove(base)
             rates.update(set(product.inputs) - {base})
             gross[ref] = base
+        elif deduction.startswith("r") and uses[deduction] == uses[base] == 1:
+            # A fixed adjustment cannot be shared with a product or denominator.
+            # Subtraction still requires matching units and reporting periods.
+            gross[ref] = base
 
     # In a weighted mean, each weight must occur in exactly one product
-    # and in the denominator. A proportional deduction may precede division.
+    # and in the denominator. Only one deduction may precede division.
     for step in plan.steps:
         if step.operation != "divide":
             continue

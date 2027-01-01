@@ -5,7 +5,8 @@ from calendar import month_name
 import re
 
 from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
-from app.services.calculation_engine import Amount, Plan, Step, build_receipt, execute
+from app.services.calculation_engine import Amount, Plan, Step, build_receipt, execute, validate_shape
+from app.services.plan_identity import NeedsReconstruction, needs_reconstruction
 from app.services.calculation_rules import window_size
 from app.services.condition_verification import (
     _ANNUAL, _MONTH, _QUARTER, _QUANTITY, _UNCONFIRMED, _YEAR, _terms, _test,
@@ -137,6 +138,12 @@ _NON_ADDITIVE = re.compile(r"\b(?:rates?|ratios?|margins?|balances?|stock|averag
 
 def planned_measurement(raw, plan: Plan | None, conditions):
     """A net level is derived, not two independent observations of the exit metric."""
+    if (plan and isinstance(raw, dict) and raw.get("calculation") == "direct"
+            and raw.get("kind") == "level" and needs_reconstruction(plan)
+            and plan.steps[-1].operation == "multiply"):
+        # A factor applied to an aggregate is not a list of reported levels.
+        # Comparing the individual percentages to the total is meaningless.
+        return {**raw, "calculation": "sum"}
     if (not plan or not isinstance(raw, dict) or raw.get("calculation") != "direct"
             or raw.get("kind") != "level" or raw.get("count") != 1
             or len(plan.steps) != 1 or plan.steps[0].operation != "subtract"
@@ -314,7 +321,7 @@ def _exit_rule(data, conditions, compiled):
         return test.condition_id
     inverse = {">": "<=", ">=": "<", "<": ">=", "<=": ">"}
     target = compiled.get(test.condition_id)
-    _require(target and target.op == test.operator and target.threshold == data.limit
+    _require(target and test.operator in (target.op, inverse.get(target.op)) and target.threshold == data.limit
              and target.unit == data.unit and test.condition_id.startswith("must"))
     matches = []
     for key, text in conditions.items():
@@ -325,6 +332,14 @@ def _exit_rule(data, conditions, compiled):
             continue
         if rule.period and target.period and rule.period != target.period:
             continue
+        if test.operator != target.op:
+            # Accept an explicitly cited exit operator only for the same metric,
+            # reporting window and limit. Never flip a target on its own.
+            if (rule.year, rule.month, rule.quarter, rule.period, rule.count, rule.direction) != (
+                    target.year, target.month, target.quarter, target.period, target.count, target.direction):
+                continue
+            if not (rule.metric - {"exit", "earn", "sell", "leave", "close"}) <= target.metric:
+                continue
         if not (rule.metric & target.metric or
                 re.search(r"\b(?:that|this|same)\s+(?:net\s+)?(?:measure|metric|basis|rate|share|ratio)\b", text, re.I)):
             continue
@@ -357,11 +372,15 @@ def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[s
     plan = _canonical_change(_percentage_outputs(plan, test), test)
     for key, stop in conditions.items():
         if key.startswith("break") and (_QUANTITY.search(stop) or test.condition_id == key) and re.search(
-                r"\b(?:never|unless|except|only if|provided that|not(?! less| more)|and(?! (?:I|we|my|our)\b))\b|n['’]t\b",
+                r"\b(?:never|unless|except|only if|provided that|review|reassess|reconsider|warning|"
+                r"not(?! less| more)|and(?! (?:I|we|my|our)\b))\b|n['’]t\b",
                 stop, re.I):
             raise ValueError("Unproven qualification on numerical exit")
     # Select by structure, before verification. A rejected plan must not
     # get a second chance under a weaker rule.
+    if needs_reconstruction(plan):
+        validate_shape(plan, len(test.readings), allow_shared=True)
+        raise NeedsReconstruction("Independent formula required")
     if uses_composition(test, plan, conditions):
         return verify_composition(test, plan, conditions=conditions, facts=facts)
     data = measurement if isinstance(measurement, Extracted) else None
