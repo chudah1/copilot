@@ -494,8 +494,8 @@ def _parse_classification_response(
                 logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
                 return ClassificationResult("warning", observation, direction)
             logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
-            if receipt["plan"] != data["plan"] or receipt["kind"] != data["measurement"].get("kind"):
-                analysis = _verified_result_text(receipt)
+            # A valid formula does not make numbers in free-form prose trustworthy.
+            analysis = _verified_result_text(receipt)
             check = Verification("verified", True)
         elif check is None and requires_review(cited, event):
             return ClassificationResult("warning", observation, direction)

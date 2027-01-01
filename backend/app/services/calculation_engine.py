@@ -1,4 +1,5 @@
 """Small, bounded arithmetic language. No executable expressions or numeric literals."""
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -88,34 +89,90 @@ def _apply(op: str, args: list[Amount]) -> Amount:
     return Amount(value, unit, period)
 
 
-def validate_shape(plan: Plan, reading_count: int) -> None:
-    """Require a forest of single-use, backward references, including on deserialization."""
+def _validate(plan: Plan, reading_count: int, allow_shared: bool) -> tuple[set[str], set[str]]:
+    """Check backward references and identify rates and weights requiring bounds checks."""
     if not 1 <= reading_count <= 32 or not 1 <= len(plan.steps) <= 24 or not 1 <= len(plan.outputs) <= 32:
         raise ValueError("Invalid calculation size")
-    available = {f"r{i}" for i in range(1, reading_count + 1)}
+    leaves = {f"r{i}": 1 for i in range(1, reading_count + 1)}
+    uses: Counter[str] = Counter()
 
     def take(refs: list[str]) -> None:
-        if len(refs) != len(set(refs)) or not available.issuperset(refs):
-            raise ValueError("Invalid or reused reference")
-        available.difference_update(refs)
+        if len(refs) != len(set(refs)) or any(ref not in leaves for ref in refs):
+            raise ValueError("Invalid reference")
+        uses.update(refs)
 
+    steps = {}
     for i, step in enumerate(plan.steps, 1):
         many = step.operation in {"add", "average", "rolling_sum", "rolling_average"}
         if not 2 <= len(step.inputs) <= (32 if many else 2):
             raise ValueError("Invalid arity")
         take(step.inputs)
-        available.add(f"s{i}")
+        steps[f"s{i}"] = step
+        leaves[f"s{i}"] = sum(leaves[r] for r in step.inputs)
     take(plan.outputs)
-    if available:
+    if leaves.keys() != uses.keys():
         raise ValueError("Unused evidence")
+    # Clients render each nested formula in full, not as a reference graph.
+    if sum(leaves[r] for r in plan.outputs) > 128:
+        raise ValueError("Expanded formula too large")
+    shared = {ref for ref, count in uses.items() if count > 1}
+    if not shared:
+        return set(), set()
+    if not allow_shared or any(uses[ref] != 2 for ref in shared):
+        raise ValueError("Reused reference")
+
+    # A deduction of x times a percentage requires exactly two uses of x.
+    rates, weights, gross = set(), set(), {}
+    for ref, step in steps.items():
+        if step.operation != "subtract":
+            continue
+        base, deduction = step.inputs
+        product = steps.get(deduction)
+        if product and product.operation == "multiply" and base in product.inputs:
+            shared.remove(base)
+            rates.update(set(product.inputs) - {base})
+            gross[ref] = base
+
+    # In a weighted mean, each weight must occur in exactly one product
+    # and in the denominator. A proportional deduction may precede division.
+    for step in plan.steps:
+        if step.operation != "divide":
+            continue
+        top, bottom = step.inputs
+        numerator = steps.get(gross.get(top, top))
+        denominator = steps.get(bottom)
+        if not (numerator and denominator and numerator.operation == denominator.operation == "add"):
+            continue
+        group = set(denominator.inputs)
+        if not group <= shared or len(numerator.inputs) != len(group):
+            continue
+        # Each weight has just one use left after the denominator.
+        for item in numerator.inputs:
+            product = steps.get(item)
+            if not product or product.operation != "multiply" or len(group.intersection(product.inputs)) != 1:
+                raise ValueError("Unpaired weight")
+        weights.update(group)
+        shared.difference_update(group)
+    if shared:
+        raise ValueError("Unproven reference reuse")
+    return rates, weights
 
 
-def execute(plan: Plan, readings: list[Amount]) -> dict[str, Amount]:
+def validate_shape(plan: Plan, reading_count: int, *, allow_shared: bool = False) -> None:
+    """Validate a single-use forest unless the caller has verified shared roles."""
+    _validate(plan, reading_count, allow_shared)
+
+
+def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False) -> dict[str, Amount]:
     """Return the audit trail, retaining exact ratios until after threshold checks."""
-    validate_shape(plan, len(readings))
+    rates, weights = _validate(plan, len(readings), allow_shared)
     values = {f"r{i}": v for i, v in enumerate(readings, 1)}
     for i, step in enumerate(plan.steps, 1):
         values[f"s{i}"] = _apply(step.operation, [values[r] for r in step.inputs])
+    if any(values[r].unit != "%" or not 0 <= values[r].value <= 100 for r in rates):
+        raise ValueError("Deduction requires a percentage from 0 to 100")
+    if any(values[r].unit != "number" or values[r].value <= 0 for r in weights):
+        raise ValueError("Weights must be positive counts")
     if len(plan.outputs) > 1 and not consecutive([values[r] for r in plan.outputs]):
         raise ValueError("Incomplete sequence")
     return values
@@ -123,12 +180,12 @@ def execute(plan: Plan, readings: list[Amount]) -> dict[str, Amount]:
 
 def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"],
                   facts: dict[str, str], condition: str, operator: str, threshold: str,
-                  limit: Decimal, unit: str, kind: str = "level") -> dict:
+                  limit: Decimal, unit: str, kind: str = "level", allow_shared: bool = False) -> dict:
     """One final comparison and public trace for every source-binding strategy."""
     from app.services.alert_measurements import _span
     from app.services.monitoring import OPERATORS
 
-    values = execute(plan, amounts)
+    values = execute(plan, amounts, allow_shared=allow_shared)
     if operator not in OPERATORS or len(readings) != len(amounts):
         raise ValueError("Invalid calculation inputs")
     inputs = []

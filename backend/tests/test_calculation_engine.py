@@ -35,10 +35,72 @@ def test_receipt_requires_each_exact_input_and_the_unrounded_breach():
         build_receipt(plan, amounts, **args)
 
 
-def calculate(args, *steps, outputs=None):
+def calculate(args, *steps, outputs=None, allow_shared=False):
     plan = Plan(steps=[Step(operation=op, inputs=refs.split()) for op, refs in steps],
                 outputs=outputs or [f"s{len(steps)}"])
-    return execute(plan, [Amount(Fraction(v), unit, period) for v, unit, period in args])
+    return execute(plan, [Amount(Fraction(v), unit, period) for v, unit, period in args],
+                   allow_shared=allow_shared)
+
+
+def test_exact_proportional_deduction_requires_explicit_permission():
+    amounts = [(170, "£", 1), (15, "%", 1)]
+    steps = [("multiply", "r2 r1"), ("subtract", "r1 s1")]
+    with pytest.raises(ValueError):
+        calculate(amounts, *steps)
+    assert calculate(amounts, *steps, allow_shared=True)["s2"] == Amount(Fraction(289, 2), "£", 1)
+    for invalid in [(15, "number", 1), (-1, "%", 1), (101, "%", 1)]:
+        with pytest.raises(ValueError):
+            calculate([amounts[0], invalid], *steps, allow_shared=True)
+
+
+@pytest.mark.parametrize("net", [False, True])
+def test_weighted_mean_reuses_only_matched_positive_weights(net):
+    inputs = [(4, "$", 1), (10, "$", 1), (3, "number", 1), (1, "number", 1)]
+    steps = [("multiply", "r1 r3"), ("multiply", "r4 r2"), ("add", "s1 s2"), ("add", "r4 r3")]
+    if net:
+        steps += [("multiply", "s3 r5"), ("subtract", "s3 s5")]
+        inputs += [(20, "%", 1)]
+    steps += [("divide", "s6 s4" if net else "s3 s4")]
+    with pytest.raises(ValueError):
+        calculate(inputs, *steps)
+    result = calculate(inputs, *steps, allow_shared=True)[f"s{len(steps)}"]
+    assert result == Amount(Fraction(22, 5) if net else Fraction(11, 2), "$", 1)
+    for bad_weight in [(0, "number", 1), (-1, "number", 1), (1, "%", 1)]:
+        with pytest.raises(ValueError):
+            calculate([*inputs[:3], bad_weight, *inputs[4:]], *steps, allow_shared=True)
+
+
+@pytest.mark.parametrize("steps", [
+    [("multiply", "r1 r2"), ("add", "r1 s1")],
+    [("multiply", "r1 r2"), ("subtract", "s1 r1")],
+    [("multiply", "r1 r2"), ("subtract", "r1 s1"), ("add", "r1 s2")],
+    [("multiply", "r1 s2"), ("subtract", "r1 s1")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("add", "r1 r2"), ("divide", "s3 s4")],
+    [("multiply", "r1 r2"), ("multiply", "r3 r4"), ("add", "s1 s2"),
+     ("add", "r1 r3 r5"), ("divide", "s3 s4")],
+])
+def test_opt_in_still_rejects_wrong_reuse_before_arithmetic(steps):
+    from app.services.calculation_engine import validate_shape
+
+    refs = {r for _, inputs in steps for r in inputs.split() if r.startswith("r")}
+    plan = Plan(steps=[Step(operation=op, inputs=inputs.split()) for op, inputs in steps],
+                outputs=[f"s{len(steps)}"])
+    with pytest.raises(ValueError):
+        validate_shape(plan, len(refs), allow_shared=True)
+
+
+def test_nested_proportional_deductions_cannot_expand_the_display_exponentially():
+    from app.services.calculation_engine import validate_shape
+
+    steps = []
+    base = "r1"
+    for i in range(12):
+        steps += [Step(operation="multiply", inputs=[base, f"r{i + 2}"]),
+                  Step(operation="subtract", inputs=[base, f"s{2 * i + 1}"])]
+        base = f"s{2 * i + 2}"
+    with pytest.raises(ValueError):
+        validate_shape(Plan(steps=steps, outputs=[base]), 13, allow_shared=True)
 
 
 def test_nested_arithmetic_keeps_exact_boundary_and_dimension():

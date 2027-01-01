@@ -34,7 +34,7 @@ class CalculationReceipt(BaseModel):
     @model_validator(mode="after")
     def _check_references(self):
         # Don't publish broken links or cyclic formulas to a client rendering the steps.
-        validate_shape(self.plan, len(self.inputs))
+        validate_shape(self.plan, len(self.inputs), allow_shared=True)
         if len(self.plan.outputs) != len(self.results):
             raise ValueError("Missing calculation result")
         return self

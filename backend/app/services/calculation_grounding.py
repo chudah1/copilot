@@ -5,7 +5,7 @@ from calendar import month_name
 import re
 
 from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
-from app.services.calculation_engine import Amount, Plan, build_receipt, execute
+from app.services.calculation_engine import Amount, Plan, Step, build_receipt, execute
 from app.services.calculation_rules import window_size
 from app.services.condition_verification import _ANNUAL, _QUARTER, _QUANTITY, _terms, _test
 from app.services.paired_measurements import resolve_pairs
@@ -239,13 +239,41 @@ def _exit_rule(data, conditions, compiled):
     return matches[0]
 
 
+def _canonical_change(plan: Plan, test: Measurement) -> Plan:
+    """Fold an expanded signed change only when the divisor is its prior value."""
+    n = len(plan.steps)
+    if test.kind not in {"increase", "decrease"} or n < 2 or plan.outputs != [f"s{n}"]:
+        return plan
+    difference, ratio = plan.steps[-2:]
+    if (difference.operation != "subtract" or ratio.operation != "percentage"
+            or len(difference.inputs) != 2):
+        return plan
+    current, prior = difference.inputs[::(-1 if test.kind == "decrease" else 1)]
+    if ratio.inputs != [f"s{n-1}", prior] or {prior, current} & {f"s{n}", f"s{n-1}"}:
+        return plan
+    return Plan(steps=[*plan.steps[:-2], Step(operation="change", inputs=[current, prior])],
+                outputs=[f"s{n-1}"])
+
+
 def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[str, str],
                 facts: dict[str, str], compiled=None) -> dict:
+    from app.services.plan_proof import uses_composition, verify_composition
+
+    test = measurement.test if isinstance(measurement, Extracted) else Measurement.model_validate(measurement)
+    plan = _canonical_change(_percentage_outputs(plan, test), test)
+    for key, stop in conditions.items():
+        if key.startswith("break") and (_QUANTITY.search(stop) or test.condition_id == key) and re.search(
+                r"\b(?:never|unless|except|only if|provided that|not(?! less| more)|and(?! (?:I|we|my|our)\b))\b|n['’]t\b",
+                stop, re.I):
+            raise ValueError("Unproven qualification on numerical exit")
+    # Select by structure, before verification. A rejected plan must not
+    # get a second chance under a weaker rule.
+    if uses_composition(test, plan, conditions):
+        return verify_composition(test, plan, conditions=conditions, facts=facts)
     data = measurement if isinstance(measurement, Extracted) else None
     try:
         if data is None:
             data = extract_measurement(measurement, conditions=conditions, facts=facts)
-        plan = _percentage_outputs(plan, data.test)
         return _verify_standard(plan, data, conditions, facts, compiled)
     except ValueError:
         # A numerical result alone never proves the roles. An alternative
