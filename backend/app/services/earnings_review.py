@@ -86,8 +86,8 @@ Rules:
 - explanation must start with "You said" and quote from their actual thesis
 - Be direct about broken conditions — do not soften bad news
 - Do not refer to "this evidence", "the thesis", "the case", "the story", "a pillar", or "an assumption" in the explanation. State the metric or business condition directly.
-- Only mark "broken" if earnings data directly contradicts a specific claim with a clear, unambiguous breach. A metric missing its stated threshold by a small margin (under 5 percentage points) is "watch", not "broken".
-- Use "watch" when a threshold is being approached or missed by a small margin, or when a trend is consistently moving in the wrong direction.
+- Only mark "broken" when reported results directly contradict a specific claim. Honour the investor's explicit limits, deadlines and required periods. Do not add a tolerance.
+- Use "watch" for one miss against an ordinary operating target, an approaching limit, or a worsening trend that has not met the stated break condition.
 - Use "unclear" when there is not enough data to evaluate
 - For overall_assessment: use "thesis_challenged" only when 2 or more claims are "broken" OR one claim is dramatically and clearly violated. A single near-miss claim = "watch" overall.
 - If no claims provided, still give an overall assessment based on the thesis text

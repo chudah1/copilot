@@ -7,8 +7,13 @@ from calendar import month_name
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
+from typing import TYPE_CHECKING, Literal
 
 from app.services.monitoring import OPERATORS
+from app.services.alert_calculations import derive, ordered_pair
+
+if TYPE_CHECKING:
+    from app.services.alert_measurements import Extracted
 
 
 _COMPARISONS = {
@@ -22,12 +27,14 @@ _BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=
 _AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
 _QUANTITY = re.compile(
     r"(?<![\w.])(?P<currency>[$£€]?)\s*(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b))?"
+    r"(?:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b"
+    r"|(?<=\d)(?:bn|mn|[kmb])\b))?"
 )
-_SCALE = {"million": 10**6, "billion": 10**9, "thousand": 1000}
+_SCALE = {"million": 10**6, "billion": 10**9, "thousand": 1000,
+          "k": 1000, "m": 10**6, "mn": 10**6, "b": 10**9, "bn": 10**9}
 _UNCONFIRMED = re.compile(
     r"\b(?:guidance|forecasts?|forecasting|guides?|guided|expects?|expected|projects?|projected|"
-    r"estimates?|would|could|may|might|will|targeted|anticipates?|not|never|unlikely)\b|n['’]t\b"
+    r"estimates?|would|could|may(?!\s+\d{1,2}\b)|might|will|targeted|anticipates?|not|never|unlikely)\b|n['’]t\b"
 )
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 _CLAUSE = re.compile(r"\s+(?:and|but|while|whereas)\s+|;\s*")
@@ -40,7 +47,7 @@ _CONSEQUENCE = re.compile(
     r"|\b(?:would|will)\s+(?:change|end|break|invalidate)\s+(?:my|the|our)\b"
 )
 _QUARTER = re.compile(r"\b(?:q[1-4]|quarters?|quarterly)\b")
-_COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*) (?:consecutive |successive |straight )?(quarters?|months?|years?|periods?)\b")
+_COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*) (?:consecutive |successive |straight |back-to-back )?(quarters?|months?|years?|periods?)\b")
 _COUNTS = {word: i for i, word in enumerate("one two three four five six".split(), 1)}
 _DOWN = re.compile(r"\b(?:fall|falls|fell|fallen|down|drop(?:s|ped)?|declin(?:e|ed|es)|decrease[ds]?|shrank)\b")
 _UP = re.compile(r"\b(?:rise|rises|rose|up|grow|grew|increase[ds]?|gain(?:ed|s)?)\b")
@@ -95,8 +102,16 @@ class _Test:
 
 @dataclass(frozen=True)
 class Verification:
-    met: bool
+    status: Literal["verified", "contradicted", "unknown", "incomplete"]
     decisive: bool
+
+    @property
+    def blocks_breach(self) -> bool:
+        return self.status in {"contradicted", "incomplete"}
+
+
+_CONTRADICTED = Verification("contradicted", False)
+_INCOMPLETE = Verification("incomplete", False)
 
 
 def _comparison(text: str, number: re.Match) -> str | None:
@@ -246,9 +261,125 @@ def _verified(rule: _Test, facts: list[str]) -> bool:
             and all(violated(value) for _, value, _ in observed))
 
 
+def _check_measurement(extracted: "Extracted", tests: dict[str, _Test | None],
+                       references: dict[str, str], trigger: str) -> Verification:
+    """Compare grounded values. An unknown phrasing is not a failed inequality."""
+    test = extracted.test
+    rule = tests[test.condition_id]
+    stop = test.condition_id.startswith("break")
+    unknown = Verification("unknown", stop and trigger == "decisive")
+    condition = references[test.condition_id].lower()
+    if test.calculation != "direct":
+        derived = derive(extracted, condition)
+        if derived is None:
+            return _INCOMPLETE
+        extracted = derived
+    observations = extracted.observations
+    # A maturity ("after 12 months") is not a run of 12 separate misses.
+    required = _COUNT.search(condition)
+    if test.calculation == "benchmark" and required and not re.search(
+        r"\b(?:consecutive|successive|straight|in a row|back-to-back)\b", condition
+    ):
+        required = None
+        if rule:
+            rule = replace(rule, count=1, period="")
+    if required and (_COUNTS.get(required[1]) or int(required[1])) > test.count:
+        return _INCOMPLETE
+    if any(not item.actual for item in observations):
+        return _INCOMPLETE
+    if any(item.unit != extracted.unit for item in observations):
+        return _CONTRADICTED
+    # The quote, not the model, determines which side of the boundary counts.
+    if rule and (rule.unit != extracted.unit or rule.threshold != extracted.limit):
+        return _CONTRADICTED
+    if not stop:
+        # Don't let the ordinary target replace a separately written stop.
+        subject = _terms(test.metric)
+        limits = [r for r in tests.values() if r and r.stop and r.unit == extracted.unit
+                  and ((subject and subject <= r.metric) or
+                       (r.threshold == extracted.limit and (not r.metric or subject & r.metric)))]
+        if len(limits) == 1:
+            rule = limits[0]
+        elif not limits and rule and re.search(
+            r"(?:\bnot\b|n['’]t\b)\s+(?:\w+\s+){0,3}$",
+            condition.partition(test.threshold.lower())[0].rstrip() + " ",
+        ):
+            # A negated requirement ("must not decrease by X or more")
+            # describes the forbidden outcome, not the acceptable range.
+            rule = replace(rule, stop=True)
+    if rule:
+        if rule.direction and rule.direction != {"level": 0, "increase": 1, "decrease": -1}[test.kind]:
+            return _CONTRADICTED
+        if rule.period and test.cadence != rule.period and rule.period != "period":
+            return _CONTRADICTED
+        if rule.count > test.count:
+            return _INCOMPLETE
+        for obs in observations:
+            if (test.calculation != "sum" and rule.period == "year"
+                    and _QUARTER.search(obs.clause) and not _ANNUAL.search(obs.clause)):
+                return _CONTRADICTED
+            if (rule.period == "quarter" and _ANNUAL.search(obs.clause) and not _QUARTER.search(obs.clause)
+                    and not (obs.period and re.search(r"\b(?:at|as of|on)\s+" + _MONTH.pattern, obs.clause))):
+                return _CONTRADICTED
+            if (rule.year and rule.year not in obs.clause or rule.month and rule.month not in obs.clause
+                    or rule.quarter and rule.quarter != _quarter_number(obs.clause)):
+                return _CONTRADICTED
+    if len(observations) < test.count:
+        return _INCOMPLETE
+    if test.count > 1:
+        periods = {item.period for item in observations if item.period is not None}
+        if len(periods) != test.count or max(periods) - min(periods) != test.count - 1:
+            return _INCOMPLETE
+    if extracted.limit is None:
+        if test.threshold.lower() in {"negative", "positive"}:
+            for obs in observations:
+                up, down = _UP.search(obs.clause), _DOWN.search(obs.clause)
+                if up and down:
+                    return _INCOMPLETE
+                signed = -abs(obs.value) if down else obs.value
+                if not up and not down and signed > 0 and not re.search(r"\+\d", obs.clause):
+                    return _INCOMPLETE
+                matches = signed < 0 if test.threshold.lower() == "negative" else signed > 0
+                if matches != stop:
+                    return _CONTRADICTED
+            return Verification("verified", stop and trigger == "decisive")
+        # Relative limits have no constant to parse. Compare the two reported
+        # levels, not their order in the model response.
+        if test.count == 1 and len(observations) == 2:
+            pair = ordered_pair(extracted)
+            if pair is None:
+                return _INCOMPLETE
+            current, prior = pair
+            if OPERATORS[test.operator](current.value, prior.value) != stop:
+                return _CONTRADICTED
+            return Verification("verified", stop and trigger == "decisive")
+        if len(observations) < 2:
+            return _INCOMPLETE
+        return unknown
+    ambiguous = not rule
+    for item in observations:
+        value = item.value
+        if test.kind != "level" and not extracted.calculated:
+            up, down = _UP.search(item.clause), _DOWN.search(item.clause)
+            if up and down:
+                ambiguous = True
+                continue
+            if down:
+                value = -abs(value)
+            if test.kind == "decrease":
+                value = -value
+        match = OPERATORS[rule.op if rule else test.operator](value, rule.threshold if rule else extracted.limit)
+        if match != (rule.stop if rule else stop):
+            return _CONTRADICTED
+    if ambiguous:
+        return unknown
+    return Verification("verified", rule.stop and (trigger == "decisive" or rule.count > 1))
+
+
 def verify_condition(
     *, references: dict[str, str], cited: list[str], facts: list[str], trigger: str,
     issuer_names: tuple[str | None, ...] = (),
+    extracted: "Extracted | None" = None,
 ) -> Verification | None:
     """Return None for qualitative cases; use the stricter rule for the same metric.
 
@@ -262,6 +393,27 @@ def verify_condition(
             issuer = re.compile(rf"\b{re.escape(name.strip())}['’]s\s+", re.I)
             references = {key: issuer.sub("", text) for key, text in references.items()}
     tests = {key: _test(text, stop=key.startswith("break")) for key, text in references.items()}
+    if extracted is not None:
+        result = _check_measurement(extracted, tests, references, trigger)
+        if result.status == "verified" and not result.decisive and trigger == "decisive":
+            # A split condition can give the number under "must" and make
+            # missing that same test decisive in the investor's exit field.
+            source = references[extracted.test.condition_id]
+            for key in cited:
+                if not key.startswith("break") or tests[key]:
+                    continue
+                exit_text = references[key].lower()
+                if re.search(r"\b(?:not|never|no)\b|n['’]t\b", exit_text):
+                    continue
+                window = re.search(
+                    r"\b(?:sell|exit|out) (?:on|after|for) (?:a |any |one |that |this )?(?:miss|breach) "
+                    r"(?:in |for )?(?:(?:a|either|any|one|completed|calendar|fiscal|full) )*(half|quarter|month|year)\b",
+                    exit_text,
+                )
+                if (window and re.search(r"\b" + window[1] + r"\b", source, re.I)
+                        and not _QUANTITY.search(exit_text)):
+                    return Verification("verified", True)
+        return result
     required = [key for key in cited if not key.startswith("break")]
     subject = set().union(*(_terms(references[key]) for key in required))
     observed = _terms(" ".join(facts))
@@ -270,7 +422,7 @@ def verify_condition(
             text = references[key].lower()
             if (_COUNT.search(text) and _QUANTITY.search(text)
                     and (key in cited or _terms(text) & subject & observed)):
-                return Verification(False, False)
+                return _INCOMPLETE
         if not rule or not rule.stop:
             continue
         # Include an omitted, more specific limit only when it describes
@@ -285,14 +437,14 @@ def verify_condition(
                        and tests[k].unit == rule.unit and tests[k].threshold == rule.threshold
                        and (not rule.metric or rule.metric & tests[k].metric)]
             if len(sources) != 1:
-                return Verification(False, False)
+                return _INCOMPLETE
             source = sources[0]
             rule = replace(rule, metric=source.metric, period=rule.period or source.period,
                            year=rule.year or source.year, month=rule.month or source.month,
                            quarter=rule.quarter or source.quarter, inherited=True)
-        return Verification(_verified(rule, facts), trigger == "decisive")
+        return Verification("verified", trigger == "decisive" or rule.count > 1) if _verified(rule, facts) else _INCOMPLETE
     for key in required:
         rule = tests[key]
         if rule:
-            return Verification(_verified(rule, facts), False)
+            return Verification("verified", False) if _verified(rule, facts) else _INCOMPLETE
     return None

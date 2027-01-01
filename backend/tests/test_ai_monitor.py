@@ -89,12 +89,12 @@ def test_completed_external_activity_is_not_a_confirmed_loss(scope, basis, level
     ("Operating margin stays above 28%.", "Operating margin fell to 26.5%, down from 32%.", "warning"),
     ("Churn stays below 8%.", "Churn rose to 9% this quarter.", "warning"),
     ("Retention stays above 92%.", "Retention fell to 91%, the first time below 92% in four years.", "warning"),
-    ("Operating margin stays above 28%.", "Operating margin fell to 17%.", "thesis_breaking"),
+    ("Operating margin stays above 28%.", "Operating margin fell to 17%.", "warning"),
     ("One quarter below 28% breaks the case.", "Operating margin fell to 27%.", "thesis_breaking"),
     ("Two straight quarters below 28%.", "Operating margin was 27% for the second straight quarter.", "thesis_breaking"),
     ("Dividend payments continue.", "The board cut the dividend by 3%.", "thesis_breaking"),
 ])
-def test_one_small_percentage_miss_is_pressure_unless_decisive(condition, observation, expected):
+def test_one_target_miss_is_pressure_unless_decisive(condition, observation, expected):
     result = _parse_classification_response(json.dumps({
         "stage": "completed", "scope": "direct", "basis": "breach", "condition": condition,
         "observation": observation, "direction": "threatens", "analysis": "The case has broken.",
@@ -102,6 +102,22 @@ def test_one_small_percentage_miss_is_pressure_unless_decisive(condition, observ
     assert result.severity == expected
     if expected == "warning":
         assert "case has broken" not in result.analysis
+
+
+@pytest.mark.parametrize("value", ["19.99", "12"])
+def test_investor_trigger_not_gap_sets_urgency(value):
+    def classify(trigger, reference):
+        return _parse_classification_response(
+            json.dumps(dict(basis="breach", scope="direct", direction="threatens", stage="completed",
+                            condition_ids=[reference], observation_ids=["fact1"], trigger=trigger,
+                            analysis="The margin breached the limit.")),
+            conditions=("I own it for margin expansion.", "Operating margin stays above 20%.",
+                        "I'm out if operating margin is below 20%."),
+            event=f"Operating margin was {value}%.",
+        ).severity
+    assert classify("target", "must1") == "warning"
+    assert classify("decisive", "break1") == "thesis_breaking"
+    assert classify("review", "break1") == "warning"
 
 
 async def test_cross_field_deadline_uses_only_the_investors_terms_and_reported_result(monkeypatch):
@@ -297,6 +313,31 @@ async def test_classify_event_uses_terra_before_anthropic(monkeypatch):
     assert result.severity == "warning"
     assert openai_client.chat.completions.create.await_args.kwargs["model"] == "terra-test"
     anthropic_client.messages.create.assert_not_awaited()
+
+
+async def test_provider_fallback_uses_the_same_schema_and_checks_the_actual_result(monkeypatch):
+    monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
+    monkeypatch.setattr("app.services.ai_monitor.settings.anthropic_api_key", "test")
+    first, fallback = MagicMock(), MagicMock()
+    first.chat.completions.create = AsyncMock(side_effect=TimeoutError())
+    payload = dict(basis="breach", scope="direct", stage="completed", direction="threatens",
+                   trigger="decisive", condition_ids=["break1"], observation_ids=["fact1"],
+                   analysis="The limit was breached.", measurement=dict(
+                       condition_id="break1", metric="retention", threshold="90%", operator="<",
+                       kind="level", cadence="year", count=1, readings=[
+                           dict(fact_id="fact1", metric="retention", quantity="95%", period="2027", status="actual")]))
+    fallback.messages.create = AsyncMock(return_value=SimpleNamespace(
+        content=[SimpleNamespace(name="condition_assessment", input=payload)]))
+    with patch("openai.AsyncOpenAI", return_value=first), patch(
+        "app.services.ai_monitor.anthropic.AsyncAnthropic", return_value=fallback
+    ):
+        result = await classify_event("Customers renew.", None, "I exit if retention falls below 90%.",
+                                      None, "Retention was 95% in 2027.")
+    schema = first.chat.completions.create.await_args.kwargs["response_format"]["json_schema"]
+    assert schema["strict"] and "measurement" in schema["schema"]["required"]
+    assert fallback.messages.create.await_args.kwargs["tools"][0]["input_schema"] == schema["schema"]
+    assert result.severity != "thesis_breaking"
+    assert "limit was breached" not in result.analysis
 
 
 def test_normalize_analysis_text_removes_meta_language_and_repeated_action():

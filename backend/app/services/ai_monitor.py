@@ -5,7 +5,8 @@ import re
 import anthropic
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
-from app.services.condition_verification import verify_condition
+from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
+from app.services.condition_verification import Verification, verify_condition
 from app.services.model_usage import measured_call
 
 logger = logging.getLogger(__name__)
@@ -83,8 +84,8 @@ Then choose one basis, testing independent conditions separately. Use the strong
   ban, cancellation or change in business practice can meet a qualitative condition immediately,
   even when a separate numerical miss is small. A proposal or a pilot is not a completed outcome.
   For a duration or count, require ALL observations. Guidance and forecasts do not count as actual
-  periods. Otherwise a one-off miss of up to five percentage points is pressure, not a decisive
-  breach, unless the investor explicitly defines that single observation as decisive.
+  periods. One miss against an ordinary operating target is pressure. An explicit exit limit
+  is binding even if the miss is tiny. Never impose a universal tolerance or invent a cutoff.
   Competitive activity is not proof of lost share, displacement or lasting damage. Require the
   stated outcome, not just a rival's attempt. Positive or thesis-confirming events are never "thesis_breaking".
 - pressure: a material development worth reviewing now, even if the ultimate outcome is uncertain.
@@ -114,7 +115,7 @@ pressure + supports, not threatens. A rally can mask a miss. Price alone is neut
 
 Separately identify the investor's trigger. "decisive" means the investor explicitly makes
 one result decisive, sets a firm deadline, or relies on a binding outcome such as a final
-order. The five-point buffer does NOT apply to those. "target" means an ordinary operating
+order. A completed run of all the required periods can be decisive. "target" means an ordinary operating
 requirement. "review" means a reason to worry, reassess or watch, or a clue to the real
 outcome. Meeting a review cue is pressure, not a breach, even if the cue itself is confirmed.
 
@@ -122,7 +123,7 @@ Return only JSON, with exactly these fields:
 {"scope":"direct|competitive_move|peer_results|industry_proxy|unrelated",
  "stage":"completed|precursor|pending|incomplete|indirect|none",
  "basis":"unrelated|context|pressure|breach","direction":"supports|threatens|neutral",
- "trigger":"decisive|target|review","condition_ids":[],"observation_ids":[],
+ "trigger":"decisive|target|review","condition_ids":[],"observation_ids":[], "measurement":null,
  "analysis":"Two short sentences, or empty for unrelated."}
 Only completed evidence can justify breach. For a breach, list the IDs of the exact investor
 sentences that set the test and any deadline in condition_ids (why, must or break IDs). List
@@ -130,7 +131,27 @@ the fact IDs that establish the result in observation_ids. Include all required 
 If the investor sets a stricter break condition on the same metric, test it before calling
 a miss a breach. Match the period, unit and business segment. Do not substitute an easier
 target, a previous comparison, a forecast or a different business line for the actual result.
-Use only the supplied IDs, never copy text or cite context. For other bases use empty arrays.
+Use only the supplied IDs, never cite context. For other bases use empty arrays and measurement=null.
+For a numerical breach extract one measurement for the decisive test. Use null for a qualitative
+breach. Copy short exact spans, not paraphrases. Cite every sentence used. In measurement:
+- condition_id names the cited condition containing threshold. Copy metric from a cited investor
+  sentence. Copy threshold exactly including sign, currency, scale or percent, not comparison words.
+- operator is the test as WRITTEN (<, <=, >, >=, ==), not its inverse. kind is level, increase
+  or decrease (a drop BY is a decrease; a drop TO is a level). cadence is month, quarter, year
+  or other. count is the number of distinct periods required, normally 1.
+- calculation: direct for a reported level or reported change, change for a change calculated
+  from current and prior levels, ratio for two named operands of a fraction, sum for a complete
+  total from discrete quarters. Copy each operand separately, never supply a calculated result.
+  Count the required results, not operands. Use the cadence of the result, other for a half-year.
+  For a ratio quote the numerator and denominator names. For a sum cite every component quarter.
+  Use benchmark only for an actual result against a plan or forecast specified by the investor.
+  Include the actual and the requested forecast separately, with their correct status. Do not
+  substitute an updated projection for the original or use a forecast as an actual observation.
+- readings: one per relevant observation of that same metric and segment. Give fact_id, metric
+  (exact words used in this fact, empty only for a repeated metric), quantity (exact numeric
+  span including currency, scale or percent), period (exact period words including year when
+  present, or empty if unstated), status (actual, forecast or other). Include prior readings
+  for a duration test, not unrelated comparators. Do not invent dates or convert units.
 
 Requirements for analysis:
 - Lead with the conclusion. Sentence 1 must name the company, metric, customer group, competitor, or regulator and state plainly what is holding up, weakening, or has happened.
@@ -344,20 +365,17 @@ _FIXED_TEST = re.compile(
 )
 
 
-def _small_single_miss(condition: str, observation: str) -> bool:
-    """Apply the prompt's five-point buffer to a simple level, not changes or multiple tests."""
-    thresholds = list(dict.fromkeys(_PERCENT.findall(condition)))
-    if len(thresholds) != 1 or _OBSERVATION_COUNT.search(condition):
+def _ordinary_target(condition: str, observation: str, trigger: str, ids: list[str],
+                     check: Verification | None) -> bool:
+    """A one-off operating miss does not set its own exit policy."""
+    if check and check.decisive:
         return False
-    # A historical comparator or "first time in years" isn't another observation.
-    current = re.split(
-        r"\b(?:up|down|higher|lower)\s+from\b|\b(?:versus|compared (?:with|to)|(?:the )?first time)\b",
-        observation, maxsplit=1, flags=re.I,
-    )[0]
-    values = _PERCENT.findall(current)
-    if len(values) != 1 or _OBSERVATION_COUNT.search(current) or re.search(r"\b(?:by|from)\s+[-+]?\d", current, re.I):
+    if trigger == "decisive" and (_FIXED_TEST.search(condition)
+                                  or (check is None and any(key.startswith("break") for key in ids))):
         return False
-    return abs(float(thresholds[0]) - float(values[0])) <= 5
+    if not ids and _OBSERVATION_COUNT.search(condition):  # Legacy, unstructured replies only.
+        return False
+    return check is not None or bool(_PERCENT.search(condition) and _PERCENT.search(observation))
 
 
 def _resolve_citation(ids: object, references: dict[str, str]) -> str:
@@ -391,7 +409,7 @@ def _parse_classification_response(
     if severity != "thesis_breaking":
         return ClassificationResult(severity, analysis, direction)
 
-    structured = "condition_ids" in data or "observation_ids" in data or "trigger" in data
+    structured = any(key in data for key in ("condition_ids", "observation_ids", "trigger", "measurement"))
     if structured:
         trigger = data.get("trigger")
         condition = _resolve_citation(data.get("condition_ids"), _condition_references(conditions))
@@ -408,17 +426,25 @@ def _parse_classification_response(
         return ClassificationResult("info", "", "neutral")
     check = None
     if structured and stage == "completed" and scope == "direct" and trigger != "review":
+        references = _condition_references(conditions)
+        facts = {k: v for k, v in _references(fact=event).items() if k in data["observation_ids"]}
+        extracted = None
+        if data.get("measurement") is not None:
+            try:
+                extracted = extract_measurement(
+                    data["measurement"], facts=facts,
+                    conditions={k: v for k, v in references.items() if k in data["condition_ids"]},
+                )
+            except ValueError:
+                return ClassificationResult("warning", observation, direction)
         check = verify_condition(
-            references=_condition_references(conditions), cited=data["condition_ids"],
-            facts=[text for key, text in _references(fact=event).items() if key in data["observation_ids"]],
+            references=references, cited=data["condition_ids"], facts=list(facts.values()), extracted=extracted,
             trigger=trigger, issuer_names=(ticker, company_name),
         )
     if (
         stage != "completed" or scope != "direct" or trigger == "review"
-        or (check is not None and not check.met)
-        or (_small_single_miss(condition, observation)
-            and not (check and check.decisive)
-            and not (trigger == "decisive" and _FIXED_TEST.search(condition)))
+        or (check is not None and check.blocks_breach)
+        or _ordinary_target(condition, observation, trigger, data.get("condition_ids", []), check)
     ):
         # A real quote about a rival's launch or a proposal isn't proof
         # of damage. Do not reuse the model's unsupported conclusion.
@@ -473,6 +499,9 @@ async def classify_event(
             call = client.chat.completions.create(
                 model=settings.openai_reasoning_model,
                 max_completion_tokens=4096,
+                response_format={"type": "json_schema", "json_schema": {
+                    "name": "condition_assessment", "strict": True, "schema": CLASSIFICATION_SCHEMA,
+                }},
                 messages=[
                     {"role": "system", "content": _CLASSIFY_SYSTEM},
                     {"role": "user", "content": prompt},
@@ -513,14 +542,18 @@ async def classify_event(
             client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
             call = client.messages.create(
                 model=settings.anthropic_model,
-                max_tokens=1024,
+                max_tokens=2048,
                 system=_CLASSIFY_SYSTEM,
+                tools=[{"name": "condition_assessment", "description": "Classify the reported evidence.",
+                        "input_schema": CLASSIFICATION_SCHEMA}],
+                tool_choice={"type": "tool", "name": "condition_assessment"},
                 messages=[{"role": "user", "content": prompt}],
                 timeout=30.0,
                 temperature=0.0,
             )
             response = await measured_call("anthropic", "classify_event", settings.anthropic_model, call)
-            text = response.content[0].text.strip()
+            tool = next((b for b in response.content if getattr(b, "name", None) == "condition_assessment"), None)
+            text = json.dumps(tool.input) if tool else response.content[0].text.strip()
             parsed = _parse_classification_response(text, conditions=conditions, event=event,
                                                     ticker=ticker, company_name=company_name)
             if diagnostics and openai_failed:

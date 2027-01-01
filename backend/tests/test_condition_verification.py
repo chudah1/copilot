@@ -6,6 +6,181 @@ import pytest
 from app.services.ai_monitor import _parse_classification_response
 
 
+def _measurement():
+    return dict(condition_id="break1", metric="power output", threshold="3 million",
+                operator="<", kind="level", cadence="quarter", count=2, readings=[
+                    dict(fact_id="fact1", metric="generation", quantity="2,750 thousand",
+                         period="June quarter", status="actual"),
+                    dict(fact_id="fact1", metric="", quantity="2,900 thousand",
+                         period="March quarter", status="actual"),
+                ])
+
+
+def _structured(measurement):
+    return _parse_classification_response(
+        json.dumps(dict(basis="breach", scope="direct", stage="completed", direction="threatens",
+                        trigger="decisive", condition_ids=["break1"], observation_ids=["fact1"],
+                        measurement=measurement, analysis="Two reports missed the minimum.")),
+        conditions=("Cheap renewable supply.", None,
+                    "If power output is below 3 million MWh in two consecutive quarters, I sell."),
+        event=("Wind generation was 2,750 thousand MWh in the June quarter, "
+               "down from 2,900 thousand in the March quarter. Capacity rose 18%."),
+    )
+
+
+def test_cited_extraction_handles_different_units_and_two_values_in_one_fact():
+    assert _structured(_measurement()).severity == "thesis_breaking"
+
+
+def test_verbatim_quantity_can_include_the_physical_unit_and_repeated_metric():
+    m = _measurement()
+    m["threshold"] = "3 million MWh"
+    m["readings"][0]["quantity"] = "2,750 thousand MWh"
+    m["readings"][1]["metric"] = "generation"
+    assert _structured(m).severity == "thesis_breaking"
+    m["readings"][0]["quantity"] = "2,750 thousand kWh"
+    assert _structured(m).severity == "warning"
+
+
+def test_cited_physical_units_must_be_compatible():
+    from app.services.alert_measurements import extract_measurement
+    m = _measurement()
+    m["threshold"] = "3 million MWh"
+    m["readings"][0]["quantity"] = "2,750 thousand kW"
+    with pytest.raises(ValueError, match="unit symbols"):
+        extract_measurement(m, conditions={"break1": "power output below 3 million MWh"},
+                            facts={"fact1": "Generation was 2,750 thousand kW in the June quarter."})
+
+
+@pytest.mark.parametrize("bad", [
+    {"quantity": "750 thousand"}, {"fact_id": "fact2"}, {"quantity": "2,750"},
+    {"period": "April quarter"}, {"metric": "installed capacity"}, {"status": "forecast"},
+])
+def test_a_bad_measurement_cannot_justify_a_breach(bad):
+    m = _measurement()
+    m["readings"][0].update(bad)
+    assert _structured(m).severity != "thesis_breaking"
+
+
+def test_one_quantity_cannot_supply_two_periods_or_take_a_different_date():
+    m = _measurement()
+    m["readings"][1]["quantity"] = m["readings"][0]["quantity"]
+    assert _structured(m).severity != "thesis_breaking"
+    m["readings"][0]["quantity"] = "2,900 thousand"
+    assert _structured(m).severity != "thesis_breaking"
+
+
+@pytest.mark.parametrize("source,quote", [
+    ("−12%", "12%"), ("-$5 million", "$5 million"), ("12m", "12"),
+    ("1.5M USD", "1.5"), ("12.5%", "2.5%"),
+])
+def test_partial_numbers_are_not_grounded(source, quote):
+    from app.services.alert_measurements import extract_measurement
+    m = _measurement()
+    m["readings"] = [dict(m["readings"][0], quantity=quote)]
+    with pytest.raises(ValueError):
+        extract_measurement(m, conditions={"break1": "power output below 3 million"},
+                            facts={"fact1": f"June quarter generation was {source}."})
+
+
+def _measured_result(stop, fact, *, condition_id="break1", **changes):
+    measurement = dict(condition_id=condition_id, operator="<", threshold="13%", metric="yield",
+                       kind="level", cadence="year", count=1, readings=[
+                           dict(fact_id="fact1", metric="yield", quantity="11%", period="2027", status="actual")])
+    measurement.update(changes)
+    return _parse_classification_response(
+        json.dumps(dict(scope="direct", stage="completed", basis="breach", trigger="decisive",
+                        direction="threatens", condition_ids=[condition_id], observation_ids=["fact1"],
+                        analysis="The threshold was breached.", measurement=measurement)),
+        conditions=("Healthy returns.", "Yield must be at least 13%.", stop), event=fact)
+
+
+@pytest.mark.parametrize("stop, fact, operator", [
+    ("Yield above 13% ends my case.", "The 2027 yield was 11%.", "<"),
+    ("2028 yield below 13% ends my case.", "The 2027 yield was 11%.", "<"),
+    ("Yield below 13% ends my case.", "The 2027 yield is forecast at 11%.", "<"),
+    ("Two consecutive years of yield below 13% end my case.", "The 2027 yield was 11%.", "<"),
+    ("Wholesale yield below 13% ends my case.", "The 2027 retail yield was 11%.", "<"),
+])
+def test_extraction_does_not_bypass_the_source(stop, fact, operator):
+    result = _measured_result(stop, fact, operator=operator)
+    assert result.severity != "thesis_breaking"
+    assert "threshold was breached" not in result.analysis
+
+
+def test_an_unrecognised_comparison_is_not_a_contradiction():
+    result = _measured_result("A yield south of 13% would end my case.", "The 2027 yield was 11%.")
+    assert result.severity == "thesis_breaking"
+
+
+@pytest.mark.parametrize("metric,fact", [
+    ("wholesale yield", "Wholesale yield rose from 11% to 21% in 2027."),
+    ("wholesale yield", "Wholesale yield fell by 11% to 21% in 2027."),
+    ("retail yield", "Retail yield was 11% in 2027."),
+])
+def test_reject_past_level_delta_or_sibling_segment(metric, fact):
+    result = _measured_result("Wholesale yield below 13% ends my case.", fact,
+                              metric="wholesale yield", readings=[
+                                  dict(fact_id="fact1", metric=metric, quantity="11%", period="2027", status="actual")])
+    assert result.severity == "warning"
+
+
+@pytest.mark.parametrize("continuation,urgent", [
+    ("12% in Q2 2026", False), ("churn was 12% in Q2 2024", False), ("12% in Q2 2024", True),
+])
+def test_ground_full_dates_and_implied_subjects(continuation, urgent):
+    result = _measured_result("Two consecutive quarters with yield below 13% end my case.",
+                              f"Yield was 11% in Q1 2024 and {continuation}.",
+                              count=2, cadence="quarter", readings=[
+                                  dict(fact_id="fact1", metric="yield", quantity="11%", period="Q1", status="actual"),
+                                  dict(fact_id="fact1", metric="", quantity="12%", period="Q2", status="actual")])
+    assert (result.severity == "thesis_breaking") == urgent
+
+
+@pytest.mark.parametrize("actual,urgent", [("11%", True), ("14%", False)])
+def test_period_intro_and_source_comparator_override_the_model_operator(actual, urgent):
+    result = _measured_result("Annual yield below 13% ends my case.",
+                              f"For 2027, yield was {actual}.", operator=">=",
+                              readings=[dict(fact_id="fact1", metric="yield", quantity=actual,
+                                             period="2027", status="actual")])
+    assert (result.severity == "thesis_breaking") == urgent
+
+
+@pytest.mark.parametrize("prior,urgent", [("18%", True), ("8%", False)])
+def test_relative_comparison_uses_the_cited_prior_value(prior, urgent):
+    result = _measured_result("I sell if yield is below the previous year.",
+                              f"Yield was 11% in 2027 versus {prior} in 2026.",
+                              threshold="the previous year", readings=[
+                                  dict(fact_id="fact1", metric="yield", quantity=amount, period=date, status="actual")
+                                  for amount, date in [("11%", "2027"), (prior, "2026")]])
+    assert (result.severity == "thesis_breaking") == urgent
+
+
+def test_do_not_let_the_model_invert_a_stricter_exit_test():
+    result = _measured_result("I sell when yield falls below 9%.", "The 2027 yield was 11%.",
+                              condition_id="must1", operator=">=")
+    assert result.severity != "thesis_breaking"
+
+
+def test_an_unknown_comparison_cannot_waive_known_period_requirements():
+    for stop, fact in [
+        ("Annual yield below 13% ends my case.", "Q2 2027 yield was 11%."),
+        ("Two consecutive years of yield south of 13% end my case.", "The 2027 yield was 11%."),
+    ]:
+        assert _measured_result(stop, fact).severity != "thesis_breaking"
+    assert _measured_result("Two years below 13% on that measure end my case.",
+                            "The 2027 yield was 11%.", condition_id="must1",
+                            operator=">=").severity != "thesis_breaking"
+
+
+def test_a_level_is_not_a_decline():
+    result = _measured_result("An annual decline of 13% or more in yield breaks the case.",
+                              "The 2027 yield rose 18%.", operator=">=",
+                              readings=[dict(fact_id="fact1", metric="yield", quantity="18%",
+                                             period="2027", status="actual")])
+    assert result.severity != "thesis_breaking"
+
+
 def _classify(must, stop, facts, *, ids=("must1", "break1"), trigger="decisive", ticker=None):
     reply = dict(basis="breach", scope="direct", stage="completed", direction="threatens",
                  trigger=trigger, condition_ids=list(ids),
@@ -47,6 +222,28 @@ def test_match_the_actual_metric_period_and_unit(fact, urgent):
     result = _classify("Wholesale margin must be at least 20%.",
                        "One full year below 20% on that metric ends my case.", [fact])
     assert result.severity == ("thesis_breaking" if urgent else "warning")
+
+
+def test_one_period_is_not_in_itself_a_decisive_trigger():
+    result = _classify("Operating margin must exceed 20% for one quarter.",
+                       "Losing the licence ends my case.", ["Quarterly operating margin was 13%."],
+                       ids=("must1",), trigger="target")
+    assert result.severity == "warning"
+
+
+@pytest.mark.parametrize("actual,urgent", [("13%", True), ("12%", False)])
+def test_forbidden_decline_is_not_a_minimum_growth_requirement(actual, urgent):
+    reply = dict(scope="direct", stage="completed", basis="breach", trigger="decisive",
+                 direction="threatens", condition_ids=["must1", "break1"], observation_ids=["fact1"],
+                 analysis="The threshold was reached.",
+                 measurement=dict(condition_id="must1", metric="Sales", threshold="13%", operator=">=",
+                                  kind="decrease", cadence="year", count=1, readings=[
+                                      dict(fact_id="fact1", metric="Sales", quantity=actual,
+                                           period="full year", status="actual")]))
+    result = _parse_classification_response(json.dumps(reply),
+        conditions=("Volume is stable.", "Sales must not fall by 13% or more for the full year.",
+                    "That decline is my exit point."), event=f"Sales fell {actual} for the full year.")
+    assert (result.severity == "thesis_breaking") == urgent
 
 
 def test_do_not_allow_an_unrelated_citation_to_convert_an_ordinary_miss():
