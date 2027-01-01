@@ -5,14 +5,14 @@ import pytest
 from app.services.calculation_engine import Plan, Step
 from app.services.figure_catalog import figures
 from app.services.quantity_math import Quantity, equivalent, evaluate
-from app.services.semantic_units import check_units
+from app.services.semantic_units import inferred_quantities
 
 
-def checked(limit, report, *declared, definition=""):
-    rules, facts = {"break": limit, "must": definition}, {"fact": report}
+def inferred(limit, *reports, definition=""):
+    rules = {"break": limit, "must": definition}
+    facts = {f"fact{i}": report for i, report in enumerate(reports)}
     catalog = figures(rules, "c") | figures(facts, "f")
-    assert len(catalog) == len(declared)
-    return check_units(catalog, rules | facts, dict(zip(catalog, declared, strict=True)), "c1")
+    return inferred_quantities(catalog, rules | facts, set(catalog) - {"c1"}, "c1")
 
 
 def plan(*instructions):
@@ -22,91 +22,153 @@ def plan(*instructions):
 
 
 def test_reader_never_supplies_the_amount_or_the_scale():
-    values = checked("Below one third", "We returned 12,030 units of 36,090 shipped.", "%", "number", "number")
+    values = inferred("Below one third", "We returned 12,030 units of 36,090 shipped.")
     assert values["c1"] == Quantity(Fraction(100, 3), "%")
+    assert values["f1"] == Quantity(12030, "number") and values["f2"] == Quantity(36090, "number")
     assert evaluate(plan("percentage r1 r2"), [values["f1"], values["f2"]]) == values["c1"]
-    assert checked("Above 50 bps", "Returns were 1.5%.", "points", "%") == {
+    assert inferred("Above 50 bps", "Returns were 1.5%.") == {
         "c1": Quantity(Fraction(1, 2), "points"), "f1": Quantity(Fraction(3, 2), "%")}
 
 
 def test_explicit_conversion_binds_both_sides_and_uses_only_reported_factor():
-    values = checked("More than $3 per payable pound.", "We used 2 dry metric tonnes at a cost of $9,000.",
-                     "$/pound", "pound/tonne", "tonne", "$", definition="Use 2,204.62 pounds to the metric tonne.")
+    values = inferred("More than $3 per payable pound.", "We used 2 dry metric tonnes at a cost of $9,000.",
+                      definition="Use 2,204.62 pounds to the metric tonne.")
+    assert [q.unit for q in values.values()] == ["$/pound", "pound/tonne", "tonne", "$"]
     operands = [values["c2"], values["f1"], values["f2"]]
     a = plan("multiply r1 r2", "divide r3 s1")
     b = plan("divide r3 r2", "divide s1 r1")
     assert equivalent(a, b, operands)
     assert evaluate(a, operands) == Quantity(Fraction(900000, 440924), "$/pound")
-    assert checked("Over 50%", "Reported 6 small boxes per large crate.", "%", "small box/large crate")
+    assert inferred("Over 50%", "Reported 6 small boxes per large crate.")["f1"] == Quantity(6, "small box/large crate")
 
 
 def test_stock_divided_by_annual_flows_preserves_years():
-    values = checked("More than four years", "Builds cost £450. In the first twelve months "
-                     "we received £110 before £10 of fees.", "year", "£", "month", "£/year", "£/year")
+    values = inferred("More than four years", "Builds cost £450. In the first twelve months "
+                      "we received £110 before £10 of fees.")
+    assert [q.unit for q in values.values()] == ["year", "£", "month", "£/year", "£/year"]
     assert evaluate(plan("subtract r2 r3", "divide r1 s1"),
                     [values[r] for r in ("f1", "f3", "f4")]) == Quantity(Fraction(9, 2), "year")
-    assert checked("Less than 10%", "Our €12 a year compares with €14 in final annual fees.", "%", "€/year", "€/year")
+    fees = inferred("Less than 10%", "Our €12 a year compares with €14 in final annual fees.")
+    assert [q.unit for q in fees.values()] == ["%", "€/year", "€/year"]
 
 
 def test_capacity_counts_and_elapsed_durations_are_different():
-    values = checked("Below 80%", "In a 30-day period we staffed 12 rooms for 20 days, "
-                     "logging 180 occupied room days, including 12 of those days at weekends.",
-                     "%", "day", "number", "day", "day", "day")
+    values = inferred("Below 80%", "In a 30-day period we staffed 12 rooms for 20 days, "
+                      "logging 180 occupied room days, including 12 of those days at weekends.")
     assert [q.unit for q in values.values()] == ["%", "day", "number", "day", "day", "day"]
-    assert checked("Below 80%", "Used 40 bed-days.", "%", "bed day")
+    assert inferred("Below 80%", "Used 40 bed-days.")["f1"] == Quantity(40, "day")
 
 
 def test_a_parallel_price_and_volume_pair_requires_an_explicit_matching_basis():
-    rules = {"break": "Below 85%."}
-    facts = {"a": "We earned $3 per crate on 100 crates a day.",
-             "b": "We signed for 40 at $2 and 25 at $4, both on the same daily basis."}
-    units = {"c1": "%", "f1": "$/crate", "f2": "crate/day", "f3": "crate/day",
-             "f4": "$/crate", "f5": "crate/day", "f6": "$/crate"}
+    revenue = "We earned $3 per crate on 100 crates a day."
+    comparison = plan("multiply r1 r2", "multiply r3 r4", "multiply r5 r6", "add s2 s3", "percentage s4 s1")
     for phrase in ("same daily basis", "same monthly basis", "new daily basis", "new basis. Others used the same daily basis"):
-        report = {**facts, "b": facts["b"].replace("same daily basis", phrase)}
-        catalog = figures(rules, "c") | figures(report, "f")
+        values = inferred("Below 85%.", revenue, f"We signed for 40 at $2 and 25 at $4, both on the {phrase}.")
+        inputs = [values[f"f{i}"] for i in range(1, 7)]
         if phrase == "same daily basis":
-            assert check_units(catalog, rules | report, units, "c1")["f6"] == Quantity(4, "$/crate")
+            assert [q.unit for q in inputs] == ["$/crate", "crate/day", "crate/day", "$/crate", "crate/day", "$/crate"]
+            assert evaluate(comparison, inputs) == Quantity(60, "%")
         else:
-            with pytest.raises(ValueError):
-                check_units(catalog, rules | report, units, "c1")
+            assert [q.unit for q in inputs[2:]] == ["number", "$", "number", "$"]
+            with pytest.raises(ValueError, match="Incompatible"):
+                evaluate(comparison, inputs)
 
 
-@pytest.mark.parametrize("sentence,unit", [
-    ("Fees were £10.", "$"), ("Fees were £10.", "number"), ("Fees were 10.", "£"),
-    ("Spent £10 per month.", "£"), ("Spent £10 per month.", "£/year"),
-    ("We paid £10 in the quarter.", "£/year"), ("Annual report: cash on hand was £10.", "£/year"),
-    ("Volume was 4 tonnes.", "ton"), ("Volume was 4 short tons.", "tonne"),
-    ("We produced 2 MW.", "mW"), ("We produced 2 MW.", "number"),
-    ("Use 5 pounds to the metric tonne.", "tonne/pound"),
-    ("Use 0 kg per tonne.", "kg/tonne"), ("Use 15 kg per tonne.", "kg"),
-    ("Use 15 kg per tonne.", "kg/lb"), ("Use 15 kg per tonne.", "kg/tonne/hour"),
-    ("Paid £10 per unit per month.", "£/unit"), ("Ran for 3 months.", "year"),
-    ("Logged 12 occupied room days.", "number"), ("Logged 12 of those days.", "number"),
-    ("Could use 2 kg per number.", "kg/number"), ("Our fee was 2% a month.", "%"),
-    ("We raised 2% per month.", "%"), ("We raised 2%.", "points"), ("We raised 2%.", "number"),
-    ("Sales totaled 12 items.", "item/hour"), ("Sales totaled 12 items.", "sales"),
-    ("We had 12 items.", "items + 2"), ("Used 12 kg.", "kɡ"),
-    ("As of June 30, balances were flat.", "number"), ("At 31 March, sales fell.", "number"),
-    ("Quarter 3 showed improvement.", "number"), ("In 2025, sales rose.", "number"),
-    ("As of 06/30, sales rose.", "number"),
+@pytest.mark.parametrize("sentence,expected", [
+    ("Fees were £10.", Quantity(10, "£")), ("Fees were 10.", Quantity(10, "number")),
+    ("Spent £10 per month.", Quantity(10, "£/month")),
+    ("We paid £10 in the quarter.", Quantity(10, "£")),
+    ("Annual report: cash on hand was £10.", Quantity(10, "£")),
+    ("Volume was 4 tonnes.", Quantity(4, "tonne")), ("Volume was 4 short tons.", Quantity(4, "short ton")),
+    ("We produced 2 MW.", Quantity(2, "MW")), ("We produced 2 mW.", Quantity(2, "mW")),
+    ("Use 5 pounds to the metric tonne.", Quantity(5, "pound/tonne")),
+    ("Use 15 kg per tonne.", Quantity(15, "kg/tonne")), ("Ran for 3 months.", Quantity(3, "month")),
+    ("Logged 12 occupied room days.", Quantity(12, "day")), ("Logged 12 of those days.", Quantity(12, "day")),
+    ("We raised 2%.", Quantity(2, "%")), ("Sales totaled 12 items.", Quantity(12, "number")),
+    ("Used 12 kg.", Quantity(12, "kg")),
 ])
-def test_invented_units_dates_and_unproven_conversions_are_not_operands(sentence, unit):
-    with pytest.raises(ValueError):
-        checked("Over 5%", sentence, "%", unit)
+def test_inference_preserves_explicit_units_and_never_invents_rates(sentence, expected):
+    assert inferred("Over 5%", sentence)["f1"] == expected
 
 
 def test_unselected_metadata_does_not_enter_a_calculation():
     facts = {"fact": "As of June 30, assets were £50."}
     rules = {"break": "Below £60."}
     catalog = figures(rules, "c") | figures(facts, "f")
-    declared = {"f2": "£", "c1": "£"}
-    assert check_units(catalog, facts | rules, declared, "c1") == {
+    assert inferred_quantities(catalog, facts | rules, {"f2"}, "c1") == {
         "c1": Quantity(60, "£"), "f2": Quantity(50, "£")}
-    for invalid in ({"f2": "£"}, {**declared, "f99": "number"}):
+    with pytest.raises(ValueError):
+        inferred_quantities(catalog, facts | rules, {"f2"}, "c99")
+    with pytest.raises(ValueError):
+        inferred("Below £40", "Costs were $30.")
+
+
+def test_only_the_selected_occurrences_and_limit_supply_measurements():
+    rules = {"break": "Below one third"}
+    facts = {"fact": "On 30 June, 12 of 36 tickets were unused. Revenue was £40."}
+    catalog = figures(rules, "c") | figures(facts, "f")
+    selected = {"f2", "f3"}
+    assert inferred_quantities(catalog, rules | facts, selected, "c1") == {
+        "c1": Quantity(Fraction(100, 3), "%"), "f2": Quantity(12, "number"), "f3": Quantity(36, "number")}
+    for invalid in ({"f1"}, {"f99"}, {"c1", "f2"}):
         with pytest.raises(ValueError):
-            check_units(catalog, facts | rules, invalid, "c1")
+            inferred_quantities(catalog, rules | facts, invalid, "c1")
     with pytest.raises(ValueError):
-        check_units(catalog, rules | {"fact": facts["fact"].replace("£50", "£10")}, declared, "c1")
+        inferred_quantities(catalog, rules | {"fact": facts["fact"].replace("12", "99")}, selected, "c1")
+
+
+def test_recurring_prices_share_only_the_same_count_basis():
+    q = inferred("Below 90%", "We had 800 basic seats at $9 per month and 500 premium seats at $15.",
+                 "Now we have 400 basic seats at $12, plus $400 per month. We bought 3 desks at $25.")
+    assert [v.unit for v in q.values()] == [
+        "%", "number", "$/month", "number", "$/month", "number", "$/month", "$/month", "number", "$"]
+    with pytest.raises(ValueError, match="Ambiguous"):
+        inferred("Below 90%", "We had 10 seats at $9 per month, 3 seats at $80 per year and 5 seats at $12.")
+    assert inferred("Below 90%", "We had 3 seats at $4 per day and 2 seats at $5 upfront.")["f4"].unit == "$"
+
+
+def test_coordinated_charges_share_a_trailing_mass_basis_but_standalone_amounts_do_not():
+    q = inferred("Above €100", "Sold 5 dry tonnes at €20 per tonne, with a €4 regional premium "
+                 "and €2 shipping fee per tonne sold. Fees totalled €10.")
+    assert [v.unit for v in q.values()] == ["€", "tonne", "€/tonne", "€/tonne", "€/tonne", "€"]
+    assert evaluate(plan("add r2 r3", "subtract s1 r4", "multiply r1 s2"),
+                    [q[f"f{i}"] for i in range(1, 5)]) == Quantity(110, "€")
+
+
+def test_capacity_durations_follow_parallel_clauses_without_retyping_counts():
+    q = inferred("Over 15%", "Two locations each recorded 400 chamber hours and three sites each recorded 200.",
+                 "We lost 95 booked hours in the east and 45 in the west.",
+                 "Of those hours, other sites completed 10 by Friday. We also hired 4 operators.")
+    assert [v.unit for v in q.values()] == [
+        "%", "number", "hour", "number", "hour", "hour", "hour", "hour", "number"]
+    assert inferred("Less than £9 per additional trading hour.", "Takings were £60 for 6 extra hours.") == {
+        "c1": Quantity(9, "£/hour"), "f1": Quantity(60, "£"), "f2": Quantity(6, "hour")}
+
+
+def test_si_energy_rescaling_is_exact_and_uses_the_selected_price_denominator():
+    q = inferred("Under £1m", "Generated 0.25 TWh at £68/MWh against a quote of £54 per gross MWh.")
+    assert q == {"c1": Quantity(1000000, "£"), "f1": Quantity(250000, "MWh"),
+                 "f2": Quantity(68, "£/MWh"), "f3": Quantity(54, "£/MWh")}
+    assert evaluate(plan("subtract r2 r3", "multiply r1 s1"),
+                    [q["f1"], q["f2"], q["f3"]]) == Quantity(3500000, "£")
+    assert inferred("Under £60 per MWh", "The price is £1 per GWh.")["f1"] == Quantity(Fraction(1, 1000), "£/MWh")
+    assert inferred("Under £3", "Capacity is 1 MW at £40/MWh.")["f1"].unit == "MW"
+
+
+def test_calendar_comparisons_and_ordinary_transfers_are_not_rates():
+    q = inferred("Over 5%", "Cash was £20 a year ago and £30 today.",
+                 "We had 12 shares outstanding and 3 new shares issued to the sellers.")
+    assert [v.unit for v in q.values()] == ["%", "£", "£", "number", "number"]
+    assert inferred("Above four years", "Cost was £80. In the first 12 months we received £20.")["f3"].unit == "£/year"
+
+
+@pytest.mark.parametrize("report", [
+    "As of June 30, balances were flat.", "At 31 March, sales fell.", "Quarter 3 showed improvement.",
+    "Fees were £30 and $50.", "We paid 3% per month.", "Our fee was 2% a month.", "As of 06/30, revenue was flat.",
+    "We paid £10 per parcel per month.", "The cost was £5 shipping per tonne per week.",
+    "We paid £10 per parcel a month.", "The rate was £6 per day or week.", "On 3/15, sales grew.",
+    "The period ended in 2026.", "Reported 1 kg per number.", "Used 0 kg per tonne.",
+])
+def test_inference_fails_closed_on_ambiguous_or_unsupported_sources(report):
     with pytest.raises(ValueError):
-        checked("Below £40", "Costs were $30.", "£", "$")
+        inferred("Over 5%", report)

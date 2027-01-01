@@ -26,7 +26,9 @@ from app.services.monitoring_pressure import pressure_observation, unsupported_r
 from app.services.qualitative_exit import (
     EXIT_SYSTEM, REVIEW_SYSTEM, ExitMatch, ReviewMatch, exit_check, requires_review, review_check,
 )
-from app.services.semantic_calculation import AUDIT_SYSTEM, EXTRACT_SYSTEM, Specification, prepare_semantic
+from app.services.semantic_calculation import (
+    AUDIT_SYSTEM, EXTRACT_SYSTEM, Specification, prepare_review, prepare_semantic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -620,6 +622,21 @@ async def _assessment(client, provider, prompt, *, repair=False, reconstruct=Fal
     return json.dumps(tool.input) if tool else response.content[0].text.strip()
 
 
+async def _verify_expression(client, provider, request):
+    # A reader sees only the case and original report, never the classifier's
+    # summary, another reader's formula, or the calculator's result.
+    try:
+        async with asyncio.timeout(45):
+            first = await _assessment(client, provider, request.prompt, semantic="extract")
+            proof = request.calculate(request.extract(strip_code_fences(first)))
+            if proof:
+                audit = await _assessment(client, provider, request.prompt, semantic="audit")
+                return request.confirm(proof, strip_code_fences(audit))
+    except Exception as exc:
+        logger.info("Semantic calculation unverified: %s", type(exc).__name__)
+    return None
+
+
 async def _verify_assessment(client, provider, text, context):
     errors = []
     original = _parse_classification_response(text, repairable=errors, **context)
@@ -630,6 +647,10 @@ async def _verify_assessment(client, provider, text, context):
             and data.get("trigger") == "review" and not data.get("observation_ids")
             and not data.get("measurement") and not data.get("plan")
             and unsupported_relative_change(original.analysis, context.get("event", ""), context.get("conditions", ()))):
+        if (data.get("scope") == "direct" and data.get("stage") == "completed"
+                and (request := prepare_review(context))
+                and (verified := await _verify_expression(client, provider, request))):
+            return ClassificationResult("warning", _verified_result_text(verified), "threatens")
         return ClassificationResult("info", context.get("event", ""), "neutral")
     if original.severity == "thesis_breaking" and not data.get("measurement") and not data.get("plan"):
         if check := exit_check(data, context):
@@ -675,18 +696,8 @@ async def _verify_assessment(client, provider, text, context):
     if not errors and original.severity == "warning":
         request = prepare_semantic(data, context)
     if request:
-        # Never send the classifier's formula or the computed answer to either
-        # reader. Only spend the second read on an actual, source-backed breach.
-        try:
-            async with asyncio.timeout(45):
-                first = await _assessment(client, provider, request.prompt, semantic="extract")
-                proof = request.calculate(request.extract(strip_code_fences(first)))
-                if proof:
-                    audit = await _assessment(client, provider, request.prompt, semantic="audit")
-                    receipt = request.confirm(proof, strip_code_fences(audit))
-                    return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
-        except Exception as exc:
-            logger.info("Semantic calculation unverified: %s", type(exc).__name__)
+        if receipt := await _verify_expression(client, provider, request):
+            return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
         return replace(original, analysis=context["event"])
     if not errors:
         prompt = missing_plan(data, context)

@@ -3,7 +3,7 @@ from fractions import Fraction
 import pytest
 
 from app.services.calculation_engine import Plan, Step
-from app.services.quantity_math import Quantity, evaluate, equivalent
+from app.services.quantity_math import Quantity, evaluate, equivalent, equivalent_distribution
 
 
 def plan(*steps):
@@ -101,3 +101,68 @@ def test_fractional_input_stays_exact_until_final_display():
     assert value == Quantity(4, "unit")
     assert equivalent(plan("change r1 r2"), plan("subtract r1 r2", "percentage s1 r2"),
                       [Quantity(95, "item"), Quantity(100, "item")])
+
+
+def test_distribution_of_a_composite_rate_over_a_signed_sum():
+    values = [Quantity(9, "£"), Quantity(5, "£"), *(Quantity(i, "item") for i in (2, 4, 8, 7, 1, 3))]
+    groups = ("add r1 r2", "add r3 r4", "divide s1 s2", "add r5 r6", "add r7 r8")
+    grouped = plan(*groups, "subtract s4 s5", "multiply s3 s6")
+    separate = plan(*groups, "multiply s4 s3", "multiply s3 s5", "subtract s6 s7")
+    assert evaluate(grouped, values) == Quantity(Fraction(77, 3), "£")
+    assert not equivalent(grouped, separate, values)
+    assert equivalent_distribution(grouped, separate, values)
+    assert equivalent_distribution(separate, grouped, values)
+
+
+def test_equal_amounts_do_not_justify_swapping_sources_or_distributing_a_divisor():
+    values = [Quantity(i, "number") for i in (0, 3, 3)]
+    grouped = plan("subtract r2 r3", "multiply r1 s1")
+    reversed_signs = plan("multiply r1 r2", "multiply r1 r3", "subtract s2 s1")
+    whole = plan("add r2 r3", "divide r1 s1")
+    split = plan("divide r1 r2", "divide r1 r3", "add s1 s2")
+    for a, b in ((grouped, reversed_signs), (whole, split)):
+        assert evaluate(a, values) == evaluate(b, values)
+        assert not equivalent_distribution(a, b, values)
+
+
+def test_distributed_weights_must_still_belong_to_the_same_sources():
+    values = [Quantity(i, "number") for i in (5, 7, 4, 4, 1)]
+    grouped = plan("add r3 r5", "multiply r1 s1", "multiply r2 r4", "add s2 s3")
+    swapped = plan("multiply r1 r4", "multiply r1 r5", "multiply r2 r3", "add s1 s2 s3")
+    assert evaluate(grouped, values) == evaluate(swapped, values)
+    assert not equivalent_distribution(grouped, swapped, values)
+
+
+def test_distribution_preserves_the_whole_divisor_its_domain_and_display_scale():
+    grouped = plan("add r1 r2", "add r3 r4", "divide s1 s2")
+    separate = plan("add r3 r4", "divide r1 s1", "divide r2 s1", "add s2 s3")
+    percent = plan("add r1 r2", "add r3 r4", "percentage s1 s2")
+    values = [Quantity(i, "number") for i in (0, 0, 3, 4)]
+    assert equivalent_distribution(grouped, separate, values)
+    assert not equivalent_distribution(percent, separate, values)
+    for amount in (-3, -4):
+        assert not equivalent_distribution(grouped, separate, [*values[:3], Quantity(amount, "number")])
+
+
+@pytest.mark.parametrize("operation", ["add", "subtract"])
+def test_distribution_rejects_hidden_duplicate_or_cancelling_monomials(operation):
+    values = [Quantity(i, "number") for i in (1, 2, 3)]
+    attempts = [
+        plan("add r2 r3", "multiply r1 s1", "multiply r1 r2", f"{operation} s2 s3"),
+        plan("multiply r1 r2", f"{operation} s1 r3", "divide s2 r2"),
+        plan(f"{operation} r1 r2", "multiply s1 r1", "add s2 r3"),
+    ]
+    for attempt in attempts:
+        evaluate(attempt, values)  # ordinary, unexpanded calculation is well-formed
+        assert not equivalent_distribution(attempt, attempt, values)
+
+
+@pytest.mark.parametrize("columns,allowed", [(8, True), (9, False)])
+def test_distribution_counts_every_copy_of_a_source_against_the_expansion_limit(columns, allowed):
+    values = [Quantity(1, "number")] * (8 + columns)
+    first = "add " + " ".join(f"r{i}" for i in range(1, 9))
+    second = " ".join(f"r{i}" for i in range(9, 9 + columns))
+    grouped = plan(first, f"add {second}", "multiply s1 s2")
+    partial = plan(first, "add " + second.partition(" ")[2], "multiply s1 s2", "multiply s1 r9", "add s3 s4")
+    assert evaluate(grouped, values) == evaluate(partial, values)
+    assert equivalent_distribution(grouped, partial, values) is allowed

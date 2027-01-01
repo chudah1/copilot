@@ -1,9 +1,10 @@
 """Inventory source spans before asking a reader to assign financial roles."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import re
 from unicodedata import category
 
+from app.services.condition_verification import _MONTH, _SCALE, _YEAR
 from app.services.plan_operands import _tokens
 
 
@@ -87,3 +88,41 @@ def masked(sources: dict[str, str], catalog: dict[str, Figure]) -> dict[str, str
             raise ValueError("Source no longer matches catalog")
         output[figure.key] = source[:figure.start] + f"[{ref}:{figure.unit}]" + source[figure.end:]
     return output
+
+
+_DENOMINATION = re.compile(r"\s*in\s+([$£€])([a-z]+)\b", re.I)
+_OTHER_UNIT = re.compile(
+    r"\b(?:in\s+(?:" + "|".join(_SCALE) + r")|thousands?|millions?|billions?|dollars?|pounds?|euros?|USD|EUR|GBP|"
+    r"percent(?:age)?|bps|basis points?|except|unless|otherwise|instead|not|or)\b", re.I,
+)
+_LIST_CELL = r"\[[fc]\d+:number\]"
+_LIST_ROW = re.compile(rf"[a-z][a-z'’ -]* {_LIST_CELL}(?:,\s+{_LIST_CELL})+", re.I)
+
+
+def apply_denominations(catalog: dict[str, Figure], sources: dict[str, str]) -> dict[str, Figure]:
+    """Apply a leading currency scale only to complete, labelled lists in that sentence."""
+    result = catalog.copy()
+    for key, source in sources.items():
+        denomination = _DENOMINATION.match(source)
+        if not denomination:
+            continue
+        currency, scale = denomination.groups()
+        factor = _SCALE.get(scale.lower())
+        remainder = source[denomination.end():]
+        heading, sep, _ = remainder.partition(":")
+        if (not factor or not sep or not re.fullmatch(r",\s+[a-z][a-z\d ,'’-]*", heading, re.I)
+                or _OTHER_UNIT.search(remainder)):
+            raise ValueError("Ambiguous list denomination")
+        # Mask only cells: the heading may itself contain dates and counts.
+        start = source.index(":") + 1
+        cells = {ref: f for ref, f in catalog.items() if f.key == key and f.start >= start}
+        body = masked({key: source}, cells)[key][start:].strip().removesuffix(".")
+        rows = body.split(";")
+        if (_MONTH.search(body.lower()) or not all(_LIST_ROW.fullmatch(row.strip()) for row in rows)
+                or len({row.count(",") for row in rows}) != 1):
+            raise ValueError("Ambiguous denominated rows")
+        for ref, cell in cells.items():
+            if not re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?", cell.quote) or _YEAR.fullmatch(cell.quote):
+                raise ValueError("Expected bare list amounts")
+            result[ref] = replace(cell, unit=currency, value=cell.value * factor)
+    return result

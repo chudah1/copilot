@@ -2,6 +2,8 @@
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import product
+from math import prod
 import re
 
 from app.services.calculation_engine import Plan, validate_shape
@@ -190,5 +192,52 @@ def equivalent_allocation(a: Plan, b: Plan, readings: list[Quantity]) -> bool:
             return False
         positive = {("source", f"r{i}") for i, q in enumerate(readings, 1) if q.value > 0}
         return _allocation_key(left.expression, positive) == _allocation_key(right.expression, positive)
+    except ValueError:
+        return False
+
+
+def _source_count(node: tuple) -> int:
+    if node[0] == "source":
+        return 1
+    if node[0] == "average":
+        return _source_count(node[2])
+    return sum(_source_count(child) for _, child in node[1])
+
+
+def _distributed_terms(node: tuple):
+    """Yield signed products lazily; neither averages nor divisors are sums to distribute."""
+    if node[0] == "sum":
+        for sign, child in node[1]:
+            for direction, term in _distributed_terms(child):
+                yield sign * direction, term
+    elif node[0] == "product":
+        directions = [s for s, _ in node[1]]
+        choices = [_distribution_key(factor) if direction == 1 else ((1, factor),)
+                   for direction, factor in node[1]]
+        for selection in product(*choices):
+            signs, parts = zip(*selection)
+            yield prod(signs), _regroup("product", list(zip(directions, parts)))
+    else:
+        yield 1, node
+
+
+def _distribution_key(node: tuple) -> tuple:
+    # Bound each input pool to product() as well as the final expansion. Match
+    # validate_shape's 128 source occurrences, counting every copy of a factor.
+    remaining, terms = 128, {}
+    for sign, term in _distributed_terms(node):
+        remaining -= _source_count(term)
+        if remaining < 0 or term in terms:
+            raise ValueError("Oversized, repeated or cancelling distributed term")
+        terms[term] = sign
+    return tuple(sorted((sign, term) for term, sign in terms.items()))
+
+
+def equivalent_distribution(a: Plan, b: Plan, readings: list[Quantity]) -> bool:
+    """Compare source-indexed distributive expansions without cancelling any factors or terms."""
+    try:
+        left, right = _compile(a, readings), _compile(b, readings)
+        return (left.result() == right.result()
+                and _distribution_key(left.expression) == _distribution_key(right.expression))
     except ValueError:
         return False

@@ -27,11 +27,8 @@ def example():
 
 
 def spec():
-    return dict(intent="exit", limit="c1", unit="%", operator="<", kind="level", period="quarter",
-                population="equipment", definition=["must1", "break1", "break2"],
-                operands=[dict(ref=f"f{i}", role=name, basis="current", unit="$")
-                          for i, name in enumerate(["receipts", "loans", "refunds", "cost"], 1)],
-                excluded=[], expression="divide(subtract(subtract(f1,f2),f3),f4)")
+    return dict(intent="exit", scope_matches=True,
+                tests=[dict(period="single", expression="divide(subtract(subtract(f1,f2),f3),f4)")])
 
 
 def test_extracts_from_original_text_not_the_previous_summary():
@@ -69,20 +66,19 @@ def test_extraction_cannot_invent_or_replace_source_ids(fault):
     request = prepare_semantic(*example())
     read = spec()
     if fault == "made_up":
-        read["operands"][0]["ref"] = "f99"
+        read["tests"][0]["expression"] = "divide(subtract(f99,f2,f3),f4)"
     if fault == "review":
         read["intent"] = "review"
     if fault == "magnitude":
-        read["operands"][0]["value"] = 1000
+        read["tests"][0]["value"] = 1000
     if fault == "omit":
-        read["excluded"] = ["f2"]
-        read["operands"].pop(1)
+        read["tests"][0]["expression"] = "divide(subtract(f1,f3),f4)"
     if fault == "repeat":
-        read["operands"].append(read["operands"][0])
+        read["tests"] *= 2
     if fault == "not_exit":
-        read["limit"] = "f1"
+        read["tests"][0]["expression"] = "divide(subtract(f1,f2,f3),c1)"
     if fault == "missing_scope":
-        read["definition"].remove("break1")
+        read["scope_matches"] = False
     with pytest.raises(ValueError):
         request.extract(json.dumps(read))
 
@@ -90,7 +86,7 @@ def test_extraction_cannot_invent_or_replace_source_ids(fault):
 def test_compute_from_source_not_claimed_result():
     request = prepare_semantic(*example())
     proof = request.calculate(request.extract(json.dumps(spec())))
-    assert proof.result.value == 85 and proof.result.unit == "%"
+    assert proof.outputs[0].result.value == 85 and proof.outputs[0].result.unit == "%"
 
 
 @pytest.mark.parametrize("fault", ["literal", "wrong_unit", "wrong_op", "unused", "raw_id", "prior"])
@@ -98,17 +94,17 @@ def test_reject_unsafe_arithmetic(fault):
     request = prepare_semantic(*example())
     read = spec()
     if fault == "literal":
-        read["expression"] = "divide(subtract(f1,70),f4)"
+        read["tests"][0]["expression"] = "divide(subtract(f1,70),f4)"
     if fault == "wrong_unit":
-        read["operands"][1]["unit"] = "day"
+        read["unit"] = "day"
     if fault == "wrong_op":
         read["operator"] = ">"
     if fault == "unused":
-        read["expression"] = "divide(f1,f4)"
+        read["tests"][0]["expression"] = "divide(f1,f4)"
     if fault == "raw_id":
-        read["expression"] = read["expression"].replace("f1", "r1")
+        read["tests"][0]["expression"] = read["tests"][0]["expression"].replace("f1", "r1")
     if fault == "prior":
-        read["operands"][1]["basis"] = "prior"
+        read["kind"] = "decrease"
     with pytest.raises(ValueError):
         request.calculate(request.extract(json.dumps(read)))
 
@@ -129,29 +125,27 @@ def test_long_products_use_only_binary_steps():
     assert [s.inputs for s in plan.steps] == [["f1", "f2"], ["s1", "f3"], ["s2", "c1"]]
 
 
-def test_incomplete_role_list_cannot_supply_a_number_or_override_a_source():
+def test_operand_roles_are_not_required_or_permitted():
     raw, ctx = example()
     read = spec()
-    read["operands"].pop()
     with pytest.raises(ValueError):
-        prepare_semantic(raw, ctx).extract(json.dumps(read))
+        prepare_semantic(raw, ctx).extract(json.dumps(dict(read, operands=[])))
     ctx["event"] = ctx["event"].replace("$", "")
     for row in raw["measurement"]["readings"]:
         row["quantity"] = row["quantity"].lstrip("$")
-    for row in read["operands"]:
-        row["unit"] = "number"
     request = prepare_semantic(raw, ctx)
-    assert request.calculate(request.extract(json.dumps(read))).result.value == 85
-    read["expression"] = "subtract(subtract(f1,f2),f3)"
+    assert request.calculate(request.extract(json.dumps(read))).outputs[0].result.value == 85
+    read["tests"][0]["expression"] = "subtract(subtract(f1,f2),f3)"
     with pytest.raises(ValueError):
         request.extract(json.dumps(read))
 
 
-def test_period_identity_uses_distinct_dates_not_number_of_mentions():
-    from app.services.semantic_calculation import _same_period
-    assert _same_period("April quarter", "April quarter (ended April 30)")
-    assert not _same_period("April 2024", "April 2025")
-    assert not _same_period("Q3 fiscal 2024", "Q4 fiscal 2024")
+def test_single_observation_cannot_supply_its_own_period():
+    request = prepare_semantic(*example())
+    read = spec()
+    read["tests"][0]["period"] = "Q4 fiscal 2024"
+    with pytest.raises(ValueError):
+        request.extract(json.dumps(read))
 
 
 def test_literal_recovery_requires_unique_cited_written_factor():
@@ -217,11 +211,10 @@ def test_source_rate_can_complete_bare_money_but_never_override_a_conflicting_ra
         for i, (q, m) in enumerate([("$240", "fees"), ("$40", "insurance"), ("$250", "fees")], 1)]
     req = prepare_semantic(raw, ctx)
     read = spec()
-    read.update(definition=["break1", "must1"], period="year", population="fees",
-                expression="divide(subtract(f1,f2),f3)", operands=read["operands"][:3])
+    read.update(tests=[dict(period="single", expression="divide(subtract(f1,f2),f3)")])
     proof = req.calculate(req.extract(json.dumps(read)))
-    assert proof.result.value == 80 and all(q.unit == "$/year" for q in proof.readings)
-    read["operands"][0]["unit"] = "$/month"
+    assert proof.outputs[0].result.value == 80 and all(q.unit == "$/year" for q in proof.outputs[0].readings)
+    read["unit"] = "$/month"
     with pytest.raises(ValueError):
         req.calculate(req.extract(json.dumps(read)))
 
@@ -240,8 +233,7 @@ def test_reader_cannot_add_an_uncited_forecast_as_an_operand():
     ctx["event"] += " Another $60 in reserves is projected."
     request = prepare_semantic(raw, ctx)
     read = spec()
-    read["operands"].append(dict(ref="f5", role="reserves", basis="current", unit="$"))
-    read["expression"] = read["expression"].replace("f1", "subtract(f1,f5)")
+    read["tests"][0]["expression"] = read["tests"][0]["expression"].replace("f1", "subtract(f1,f5)")
     with pytest.raises(ValueError):
         request.extract(json.dumps(read))
 
@@ -266,14 +258,13 @@ async def test_independent_audit_never_sees_an_answer(monkeypatch, mode):
     raw, ctx = example()
     raw["plan"] = None
     audit = spec()
-    audit["expression"] = "divide(subtract(f1,add(f3,f2)),f4)"
-    audit["operands"].reverse()
+    audit["tests"][0]["expression"] = "divide(subtract(f1,add(f3,f2)),f4)"
     if mode == "disagreement":
-        audit["expression"] = "divide(subtract(subtract(f4,f2),f3),f1)"
+        audit["tests"][0]["expression"] = "divide(subtract(subtract(f4,f2),f3),f1)"
     if mode == "scope":
-        audit["population"] = "entire group"
+        audit["scope_matches"] = False
     if mode == "period":
-        audit["period"] = "year"
+        audit["tests"][0]["period"] = "year"
     if mode == "intent":
         audit["intent"] = "review"
     second = {"timeout": TimeoutError(), "bad_json": "{"}.get(mode, json.dumps(audit))
@@ -288,3 +279,157 @@ async def test_independent_audit_never_sees_an_answer(monkeypatch, mode):
         assert "85%" in result.analysis and "125%" not in result.analysis
     else:
         assert result.severity == "warning" and result.calculation is None and result.analysis == ctx["event"]
+
+def test_distinct_source_and_action_sentences_and_direct_label():
+    raw, ctx = example()
+    ctx["conditions"] = (*ctx["conditions"][:2], "My minimum is 90% coverage. Below that I sell.")
+    raw["measurement"].update(calculation="direct", operator=">=")
+    request = prepare_semantic(raw, ctx)
+    assert request is not None
+    read = json.dumps(spec())
+    receipt = request.confirm(request.calculate(request.extract(read)), read)
+    assert receipt["results"] == ["85"] and receipt["condition"] == ctx["conditions"][2]
+
+
+def test_unrelated_or_negated_exit_cannot_bind_to_an_earlier_limit():
+    raw, ctx = example()
+    for action in ("Below that I would not sell.", "I sell if leverage rises.", "Below that I might sell."):
+        ctx["conditions"] = (*ctx["conditions"][:2], "My minimum is 90% coverage. " + action)
+        assert prepare_semantic(raw, ctx) is None
+
+
+def test_comparing_two_net_amounts_with_the_same_starting_amount():
+    raw, ctx = example()
+    ctx["conditions"] = ("Fees should cover costs.", "Compare the two net amounts.",
+                         "I sell if net earnings erosion exceeds $10.")
+    raw.update(condition_ids=["must1", "break1"])
+    raw["measurement"].update(threshold="$10", operator=">")
+    req = prepare_semantic(raw, ctx)
+    read = spec()
+    read["tests"][0]["expression"] = "subtract(subtract(f1,f2),subtract(add(f1,f3),f4))"
+    payload = json.dumps(read)
+    proof = req.calculate(req.extract(payload))
+    receipt = req.confirm(proof, payload)
+    assert receipt["results"] == ["130"]
+    assert {q["quantity"] for q in receipt["inputs"]} == {"$40", "$30", "$200"}
+    for invalid in ("subtract(add(f1,f2,f3,f4),f1)", "subtract(subtract(f1,f2),subtract(f3,f1,f4))"):
+        read["tests"][0]["expression"] = invalid
+        with pytest.raises(ValueError):
+            req.calculate(req.extract(json.dumps(read)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["verified", "exit", "conflicting", "reversed", "false_scope", "timeout"])
+async def test_review_requires_independent_change_proof_and_cannot_authorize_exit(mode, monkeypatch):
+    raw, ctx = example()
+    ctx["conditions"] = ("Revenue growth.", "Compare like-for-like sales only.",
+                         "A decline of 8% or more triggers review. I exit on two in a row.")
+    ctx["event"] = "Current sales were $100 including $10 from new shops. Prior matched sales were $100."
+    raw.update(basis="pressure", trigger="review", measurement=None, plan=None, condition_ids=[],
+               observation_ids=[], analysis="Sales fell by 55%.")
+    read = dict(intent="review", scope_matches=True,
+                tests=[dict(period="single", expression="decrease(subtract(f1,f2),f3)")])
+    first = json.dumps(read)
+    if mode == "exit":
+        read["intent"] = "exit"
+    if mode == "conflicting":
+        read["tests"][0]["expression"] = "decrease(subtract(f3,f2),f1)"
+    if mode == "reversed":
+        read["tests"][0]["expression"] = "increase(subtract(f1,f2),f3)"
+    if mode == "false_scope":
+        read["scope_matches"] = False
+    call = AsyncMock(side_effect=[first, TimeoutError() if mode == "timeout" else json.dumps(read)])
+    monkeypatch.setattr(ai_monitor, "_assessment", call)
+    result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
+    assert not result.calculation and "55%" not in result.analysis
+    assert result.severity == ("warning" if mode == "verified" else "info")
+    if mode == "verified":
+        assert "10%" in result.analysis
+
+
+@pytest.mark.parametrize("mode", ["verified", "crossed", "repeat", "reversed", "one_safe"])
+def test_each_report_column_must_independently_breach(mode):
+    raw, ctx = example()
+    ctx["conditions"] = ("Sales cover costs.", "Compare sales with costs in each half.",
+                         "I sell after two successive halves below 90% coverage.")
+    ctx["event"] = ("For the first and second halves sales were $70 and $60. "
+                    "Costs were $100 and $80.")
+    raw.update(condition_ids=["must1", "break1"], observation_ids=["fact1", "fact2"])
+    raw["measurement"].update(count=2, readings=[
+        dict(fact_id="fact1" if i < 2 else "fact2", metric="sales" if i < 2 else "costs",
+             quantity=q, status="actual", period="") for i, q in enumerate(("$70", "$60", "$100", "$80"))])
+    expressions = ["divide(f1,f3)", "divide(f2,f4)"]
+    if mode == "crossed":
+        expressions = ["divide(f1,f4)", "divide(f2,f3)"]
+    if mode == "repeat":
+        expressions[1] = expressions[0]
+    if mode == "reversed":
+        expressions.reverse()
+    if mode == "one_safe":
+        ctx["event"] = ctx["event"].replace("$60", "$72")
+        raw["measurement"]["readings"][1]["quantity"] = "$72"
+    request = prepare_semantic(raw, ctx)
+    assert request
+    payload = json.dumps(dict(spec(), tests=[dict(period=p, expression=e)
+                                             for p, e in zip(request.periods, expressions, strict=True)]))
+    if mode in {"repeat", "crossed", "reversed"}:
+        with pytest.raises(ValueError):
+            request.calculate(request.extract(payload))
+        return
+    proof = request.calculate(request.extract(payload))
+    if mode == "one_safe":
+        assert proof is None
+    else:
+        receipt = request.confirm(proof, payload)
+        assert receipt["results"] == ["70", "75"]
+        assert [s["inputs"] for s in receipt["plan"]["steps"]] == [["r1", "r3"], ["r2", "r4"]]
+
+
+def test_underlying_forecast_requires_a_matching_explicit_snapshot():
+    raw, ctx = example()
+    ctx["conditions"] = (ctx["conditions"][0], "At the April update I mark next year's forward coverage.",
+                         "I sell below 90% at the April check.")
+    raw["condition_ids"].remove("break2")
+    ctx["event"] = ctx["event"].replace("Equipment cost", "The April report forecasts equipment cost")
+    raw["measurement"]["readings"][-1]["status"] = "forecast"
+    assert prepare_semantic(raw, ctx)
+    for condition in ("I sell on actual coverage below 90%.", "I sell below 90% at the June check."):
+        ctx["conditions"] = (*ctx["conditions"][:2], condition)
+        assert prepare_semantic(raw, ctx) is None
+
+
+@pytest.mark.parametrize("mode", ["complete", "missing_counts", "swapped", "no_multiplier"])
+def test_reported_group_counts_can_be_in_the_metric_not_the_quantity(mode):
+    raw, ctx = example()
+    ctx["conditions"] = ("Unit volume.", "Total revenue across all stalls.", "I sell below $500.")
+    ctx["event"] = "Four small stalls each earned $30 and two large stalls each earned $80."
+    raw.update(condition_ids=["must1", "break1"], observation_ids=["fact1"])
+    raw["measurement"].update(threshold="$500", readings=[
+        dict(fact_id="fact1", quantity=q, metric=m, period="", status="actual")
+        for q, m in [("$30", "Four small stalls each earned"), ("$80", "two large stalls each earned")]])
+    request = prepare_semantic(raw, ctx)
+    read = spec()
+    read["tests"][0]["expression"] = dict(
+        complete="add(multiply(f1,f2),multiply(f3,f4))",
+        missing_counts="add(f2,f4)", swapped="add(multiply(f1,f4),multiply(f3,f2))",
+        no_multiplier="add(f1,f2,f3,f4)",
+    )[mode]
+    payload = json.dumps(read)
+    if mode == "complete":
+        assert request.confirm(request.calculate(request.extract(payload)), payload)["results"] == ["280"]
+    else:
+        with pytest.raises(ValueError):
+            request.extract(payload)
+
+
+def test_quoted_snapshot_inputs_do_not_depend_on_status_labels():
+    raw, ctx = example()
+    ctx["conditions"] = ("Coverage.", "At the April update I value the forward coverage.",
+                         "I sell below 90% at the April check.")
+    raw["condition_ids"].remove("break2")
+    ctx["event"] = "April quoted fees were $240 including $40 borrowed. Refunds were $30. Equipment cost $200."
+    raw["measurement"]["readings"][0]["status"] = "other"
+    raw["measurement"]["readings"][-1]["status"] = "forecast"
+    assert prepare_semantic(raw, ctx)
+    ctx["event"] = ctx["event"].replace("quoted", "hypothetical")
+    assert prepare_semantic(raw, ctx) is None

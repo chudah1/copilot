@@ -260,7 +260,7 @@ def _signed_adjustments(written, facts, catalog):
     return signs
 
 
-def _bind(plan: Plan, ids: list[str], prior: set[str], kind: str, signs: dict[str, str]) -> Plan:
+def _bind(plan: Plan, ids: list[str], prior: set[str] | None, kind: str, signs: dict[str, str]) -> Plan:
     # Do not let a raw rN alias bypass the source index. Validate the original
     # namespace before assigning the dense IDs used in receipts.
     slots = {ref: f"r{i}" for i, ref in enumerate(ids, 1)}
@@ -281,7 +281,13 @@ def _bind(plan: Plan, ids: list[str], prior: set[str], kind: str, signs: dict[st
         left, right = (groups[r] for r in plan.steps[-1].inputs)
         reverse = kind == "decrease" and steps[-1].operation == "subtract"
         previous, current = (left, right) if reverse else (right, left)
-        _require(prior and prior == previous and not current & prior)
+        if prior is None:
+            # Two independent expressions supply ordered sides. A common
+            # base may occur in both, but each needs its own observation.
+            _require(any(r.startswith("f") for r in previous - current)
+                     and any(r.startswith("f") for r in current - previous))
+        else:
+            _require(prior and prior == previous and not current & prior)
     else:
         _require(steps[-1].operation != "change")
     return Plan(steps=steps, outputs=plan.outputs)

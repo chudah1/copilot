@@ -2,7 +2,7 @@ from fractions import Fraction
 
 import pytest
 
-from app.services.figure_catalog import figures, masked
+from app.services.figure_catalog import apply_denominations, figures, masked
 
 
 def test_each_source_occurrence_owns_one_id_and_one_exact_quote():
@@ -61,3 +61,58 @@ def test_minor_units_only_when_currency_is_bound_and_physical_weights_need_a_bas
         figures({"fact1": "It cost 30 pounds."}, "f")
     measures = figures({"fact1": "Shipped 200 pounds of goods.", "fact2": "Use 10 pounds per stone."}, "f")
     assert [q.value for q in measures.values()] == [200, 10]
+
+
+def test_list_scale_applies_only_to_the_cells_and_preserves_all_source_spans():
+    sources = {
+        "fact1": "The statement covered 12 months.",
+        "fact2": ("In €m, balances at the preceding 31 December, 31 March and 30 June respectively: "
+                  "loans outstanding 60, 82, 112; trade deposits 25, 37, 55."),
+        "fact3": "The company opened 25 accounts.",
+    }
+    raw = figures(sources, "f")
+    scaled = apply_denominations(raw, sources)
+    assert [(f.value, f.unit) for f in scaled.values()] == [
+        (12, "number"), (31, "number"), (31, "number"), (30, "number"),
+        *((n * 10**6, "€") for n in (60, 82, 112, 25, 37, 55)), (25, "number"),
+    ]
+    assert raw == figures(sources, "f")
+    assert list(raw) == list(scaled)
+    for ref, f in scaled.items():
+        original = raw[ref]
+        assert (f.key, f.start, f.end, f.quote) == (original.key, original.start, original.end, original.quote)
+    assert masked(sources, scaled)["fact2"].endswith(
+        "loans outstanding [f5:€], [f6:€], [f7:€]; trade deposits [f8:€], [f9:€], [f10:€].")
+
+
+@pytest.mark.parametrize("currency,scale,factor", [("£", "k", 1000), ("$", "bn", 10**9), ("€", "M", 10**6)])
+def test_list_scale_preserves_exact_decimals_and_grouped_numbers(currency, scale, factor):
+    sources = {"fact1": f"In {currency}{scale}, balances: deposits 0.25, 1,005."}
+    scaled = apply_denominations(figures(sources, "f"), sources)
+    assert [(f.unit, f.value) for f in scaled.values()] == [
+        (currency, Fraction(factor, 4)), (currency, 1005 * factor)]
+
+
+@pytest.mark.parametrize("source", [
+    "In €m or £m, balances: loans 60, 82.",
+    "In €m, balances in thousands: loans 60, 82.",
+    "In €m, balances in bn: loans 60, 82.",
+    "In €m, balances: loans 60, 82; deposits in dollars 25, 37.",
+    "In €m, balances: loans 60, 82; deposits 25, 37, 55.",
+    "In €m, balances: loans 60, 82; deposits 25, £37.",
+    "In €m, balances: loans 60, 82; deposits 25, 37k.",
+    "In €m, balances: loans 60, 82; growth 25%, 37%.",
+    "In €m, balances: loans 60, 82; years 2022, 2023.",
+    "In €m, balances: loans 60, 82; payment dates March 25, 30.",
+    "In €m, balances: loans 60, 82; deposits at 31 March 25, 37.",
+    "In €m, balances: loans 60, 82. Additional deposits 25, 37.",
+    "In €m, balances: loans 60, 82 and deposits 25, 37.",
+    "In €m, balances: loans 60, 82; 25, 37.",
+    "In €m, balances: loans 60.",
+])
+def test_ambiguous_denominations_or_rows_reject_the_whole_list(source):
+    sources = {"fact1": source}
+    raw = figures(sources, "f")
+    with pytest.raises(ValueError):
+        apply_denominations(raw, sources)
+    assert raw == figures(sources, "f")
