@@ -77,8 +77,9 @@ def _link(target: str, stop: str, operator: str, quote: str) -> None:
         else:
             # A unit may name its corresponding quantity (e.g. watts → wattage).
             _require(label in {"amount", "threshold", "limit", "level", "figure"}
+                     or (label in {"rate", "ratio", "margin", "share"} and _span(label, target))
                      or any(len(unit) >= 3 and label.startswith(unit) for unit in _terms(quote)))
-        stop = _REFERENCE.sub("", stop)
+        stop = re.sub(r"\b(i|we)['’]ll\b", r"\1 will", _REFERENCE.sub("", stop))
     subject = _terms(_ACTION.sub("", stop)) - {
         "completed", "closed", "finalized", "settled", "month", "figure", "reading", "value",
         "floor", "ceiling", "limit", "come", "came", "fall", "rise", "time",
@@ -248,7 +249,7 @@ def bind_exit(test: Measurement, conditions: dict[str, str], cited: dict[str, st
     kind = {-1: "decrease", 0: "level", 1: "increase"}[rule.direction]
     _require(test.kind == kind and test.count in {1, width})
     unit = rule.unit
-    if kind == "level" and re.search(r"\b(?:basis points?|bps)\b", number[0]):
+    if kind == "level" and re.search(r"(?<![a-z])(?:basis points?|bps?)\b", number[0]):
         unit = "%"
     definition = " ".join(conditions[k] for k in text)
     return Predicate(cited[exit_id], operator, rule.threshold, unit, test.threshold,

@@ -5,6 +5,8 @@ python -m tests.eval.reasoning_journey tests/eval/monitor_holdout.json tests/eva
 
 Repeat without --live in the same folder for a strict offline replay. --live
 resumes incomplete recordings. The report filename does not select the tape.
+For unseen cases append --fresh-against tests/eval/results/holdouts/*-50-input.json.
+Only these input files are checked; this cannot detect paraphrases or company aliases.
 These are invented scenarios, not market facts. Labels are only used for scoring.
 The direct route skips matching and noise filtering. The daily route injects
 one story at collection, uses real matching and persistence, then stops at the
@@ -241,6 +243,36 @@ def worker(case, directory, live):
     return asyncio.run(evaluate(case, directory / f"{key}.json", live))
 
 
+def check_fresh(cases, current, history):
+    """Reject repeated companies or evidence before making any model calls."""
+    seen = set()
+    checked = {}
+
+    def keys(case):
+        for field in ("ticker", "name", "event_description"):
+            value = " ".join(case[field].casefold().split())
+            if not value:
+                raise ValueError(f"Empty {field} in benchmark")
+            yield field, value
+
+    for path in history:
+        if path.resolve() == current.resolve():
+            continue  # the shell glob can include this batch
+        raw = path.read_bytes()
+        rows = json.loads(raw)
+        checked[sha256(raw).hexdigest()] = len(rows)
+        for row in rows:
+            seen.update(keys(row))
+    if not sum(checked.values()):
+        raise ValueError("No earlier cases supplied for freshness check")
+    for case in cases:
+        for key in keys(case):
+            if key in seen:
+                raise ValueError(f"Repeated {key[0]} for {case['ticker']}")
+            seen.add(key)
+    return checked
+
+
 def main(args):
     if args.cases.resolve() == args.report.resolve():
         raise ValueError("Use a separate report path; the input must stay frozen")
@@ -249,6 +281,9 @@ def main(args):
     cases = json.loads(raw)
     if not cases or len(cases) != len({c["ticker"] for c in cases}):
         raise ValueError("Expected distinct synthetic holdings")
+    metadata = {}
+    if args.fresh_against:
+        metadata["fresh_against"] = check_fresh(cases, args.cases, args.fresh_against)
     directory = args.report.parent / ("responses-" + digest[:16])
     directory.mkdir(exist_ok=True, parents=True)
     rows = {}
@@ -257,7 +292,7 @@ def main(args):
             rows[case["ticker"]] = result
             print(f"{len(rows)}/{len(cases)} complete", flush=True)
     totals = score(cases, rows)
-    _write(args.report, dict(sha256=digest, scores=totals, rows=rows))
+    _write(args.report, dict(sha256=digest, scores=totals, rows=rows, **metadata))
     print(totals)
 
 
@@ -266,5 +301,7 @@ if __name__ == "__main__":
     parser.add_argument("cases", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--fresh-against", nargs="+", type=Path, metavar="INPUT",
+                        help="Reject reused tickers, company names and evidence in these earlier inputs")
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 7))
     main(parser.parse_args())

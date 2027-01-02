@@ -14,6 +14,7 @@ from app.services.calculation_rules import (
     condition_references as _condition_references, references as _references, sentences as _sentences,
 )
 from app.services.model_usage import measured_call
+from app.services.numerical_audit import SYSTEM as NUMERICAL_AUDIT_SYSTEM, Audit
 from app.services.plan_reconstruction import RECONSTRUCTION_SYSTEM, Reconstruction
 from app.services.qualitative_exit import EXIT_SYSTEM, REVIEW_SYSTEM, ExitMatch, ReviewMatch
 from app.services.semantic_calculation import AUDIT_SYSTEM, EXTRACT_SYSTEM, Specification
@@ -165,10 +166,14 @@ List each source quantity once. Use every reading and step; reuse its reference 
 definition requires the same base or factor more than once. Do not double count.
 Available operations:
 add, subtract, multiply, divide, percentage (part then whole), change (current then
-prior, signed percent), points (first percent minus second), average, rolling_sum,
+prior, signed percent), points (current percent then prior percent), average, rolling_sum,
 rolling_average. A rolling total has one output covering all adjacent periods, whereas
 consecutive misses require a separate output per period. Use count for the number of
 periods in the written test and cadence for their frequency. Never mix business lines.
+For a decline still use change(current,prior) or points(current,prior); the server
+applies the direction. For each period build its own complete calculation using that
+period's readings. Check step numbers before referencing subtotals. Only list final
+results in outputs, in chronological order. If the formula is unclear, leave plan null.
 
 Requirements for analysis:
 - Lead with the conclusion. Sentence 1 must name the company, metric, customer group, competitor, or regulator and state plainly what is holding up, weakening, or has happened.
@@ -342,6 +347,7 @@ _READERS = {
     "confirm_review_cue": (REVIEW_SYSTEM, ReviewMatch.model_json_schema(), 15.0),
     "semantic_extract": (EXTRACT_SYSTEM, Specification.model_json_schema(), 25.0),
     "semantic_audit": (AUDIT_SYSTEM, Specification.model_json_schema(), 25.0),
+    "numerical_audit": (NUMERICAL_AUDIT_SYSTEM, Audit.model_json_schema(), 25.0),
     "calculation_compile": (reader_system("compile"), ReadingPlan.model_json_schema(), 25.0),
     "calculation_audit": (reader_system("audit"), ReadingPlan.model_json_schema(), 25.0),
     "calculation_reconstruction": (RECONSTRUCTION_SYSTEM, Reconstruction.model_json_schema(), 25.0),

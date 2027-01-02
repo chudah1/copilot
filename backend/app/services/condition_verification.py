@@ -29,8 +29,8 @@ _AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
 _QUANTITY_PATTERN = (
     rf"(?<![\w.])(?P<currency>{CURRENCY_PATTERN})?\s*"
     r"(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?i:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b"
-    r"|crores?\b|lakhs?\b|(?:bn|mn)\b|(?(currency)[kmb]|(?<=\d)[kmb])\b))?"
+    r"(?i:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps?\b|million\b|billion\b|thousand\b|x\b"
+    r"|crores?\b|lakhs?\b|(?:bn|mn)\b|(?(currency)(?:trillion|[kmb])|(?<=\d)[kmb])\b))?"
 )
 # The older text checks consume normalized lowercase clauses. Keep case for
 # source-bound amounts: "try 10" is not a Turkish lira amount.
@@ -44,6 +44,8 @@ _MONEY_SUFFIX = re.compile(
 _SCALE = {"million": 10**6, "billion": 10**9, "thousand": 1000,
           "crore": 10**7, "crores": 10**7, "lakh": 10**5, "lakhs": 10**5,
           "k": 1000, "m": 10**6, "mn": 10**6, "b": 10**9, "bn": 10**9}
+# A prefixed money amount can be larger than the supported quote denominators.
+_AMOUNT_SCALES = {**_SCALE, "trillion": 10**12}
 _UNCONFIRMED = re.compile(
     r"\b(?:guidance|forecasts?|forecasting|guides?|guided|expects?|expected|projects?|projected|"
     r"estimates?|would|could|may(?!\s+\d{1,2}\b)|might|will|targeted|anticipates?|not|never|unlikely)\b|n['’]t\b"
@@ -79,7 +81,7 @@ _GRAMMAR = frozenset("""
     quarters reach remain report reported reporting reports result rise rose row same say second
     settle should single six so stay stays straight sustained tally target than that the there
     these third this three threshold time to total trigger two under was were when whichever will
-    with would wrong year years you basis bps per
+    with would wrong year years you basis bp bps per trillion
 """.split())
 
 
@@ -90,8 +92,8 @@ def _terms(text: str) -> set[str]:
 
 def _value(match: re.Match) -> tuple[Decimal, str]:
     unit = (match["unit"] or "").lower()
-    value = Decimal(match["number"].replace(",", "")) * _SCALE.get(unit, 1)
-    if unit in ("bps", "basis point", "basis points"):
+    value = Decimal(match["number"].replace(",", "")) * _AMOUNT_SCALES.get(unit, 1)
+    if unit in ("bp", "bps", "basis point", "basis points"):
         return value / 100, "points"
     if unit.startswith("percentage point"):
         return value, "points"

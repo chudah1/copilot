@@ -25,7 +25,7 @@ _COUNT_SCALE = re.compile(r"(?:" + "|".join(sorted(_COUNT_BASES, key=len, revers
                           + r")(?![\w-]|[.,]\d|\s+(?:hundred|thousand|million|billion)\b)", re.I)
 
 
-def count_basis(limit, written, facts) -> tuple[int, str]:
+def count_basis(limit, written, facts, *, audit_scope: bool = False) -> tuple[int, str]:
     """Only an explicit, consistent count scale attached to this particular limit."""
     text = written[limit.key]
     suffix = re.match(r"\s+((?:[a-z-]+\s+){0,2})per\s+", text[limit.end:], re.I)
@@ -33,7 +33,8 @@ def count_basis(limit, written, facts) -> tuple[int, str]:
         raise ValueError("Missing count basis")
     scale = _COUNT_SCALE.match(text, limit.end + suffix.end())
     if (not scale or len(_PER.findall(text)) != 1
-            or not re.match(r"(?:[.,;!?]?$|\s+(?:in|for|during|over|at|would|is)\b)", text[scale.end():], re.I)):
+            or not (audit_scope and re.match(r"\s+[a-z]", text[scale.end():], re.I))
+            and not re.match(r"(?:[.,;!?]?$|\s+(?:in|for|during|over|at|would|is)\b)", text[scale.end():], re.I)):
         raise ValueError("Ambiguous count basis")
     value = _COUNT_BASES[scale[0].lower()]
     for key, sentence in written.items():

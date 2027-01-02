@@ -9,6 +9,22 @@ from app.services.reasoning.types import ReasoningResult
 from tests.eval import reasoning_journey as bench
 
 
+def test_unseen_runs_reject_old_inputs_and_duplicate_stories_before_launch(tmp_path):
+    previous, current = tmp_path / "previous.json", tmp_path / "current.json"
+    earlier = dict(ticker="EA", name="East Air", event_description="Traffic rose 14%.")
+    candidate = dict(ticker="WC", name="West Cargo", event_description="Cargo volumes fell 6%.")
+    bench._write(previous, [earlier])
+    bench._write(current, [candidate])
+    assert sum(bench.check_fresh([candidate], current, [previous, current]).values()) == 1
+    with pytest.raises(ValueError, match="No earlier cases"):
+        bench.check_fresh([candidate], current, [current])
+    for key, value in earlier.items():
+        with pytest.raises(ValueError, match=f"Repeated {key}"):
+            bench.check_fresh([candidate | {key: " " + value.swapcase()}], current, [previous])
+    with pytest.raises(ValueError, match="Repeated event_description"):
+        bench.check_fresh([candidate, candidate | dict(ticker="WA", name="West Air")], current, [previous])
+
+
 def _result():
     signal = dict(signal_type="news_topic", signal_label="Operating licence renewal",
                   confidence=0.95, confirmation_required=False,

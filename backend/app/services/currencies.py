@@ -44,17 +44,19 @@ SUPPORTED_PORTFOLIO_CURRENCIES = frozenset(
     }
 )
 
+# Source amounts can use currencies outside the portfolio's FX options.
+_SOURCE_CODES = SUPPORTED_PORTFOLIO_CURRENCIES | {"TWD"}
 # Bare $ and ¥ have no unique ISO equivalent. Do not infer an exchange rate.
 CURRENCY_SYMBOLS = "$£€¥₹₩₺₦₱฿₪₵"
-CURRENCIES = SUPPORTED_PORTFOLIO_CURRENCIES | frozenset(CURRENCY_SYMBOLS)
+CURRENCIES = _SOURCE_CODES | frozenset(CURRENCY_SYMBOLS)
 # An English verb is not a currency prefix. Only accept the colliding
 # identifier in its ISO case in original source text.
-_OTHER_CODES = "|".join(sorted(SUPPORTED_PORTFOLIO_CURRENCIES - {"TRY"}))
+_OTHER_CODES = "|".join(sorted(_SOURCE_CODES - {"TRY"}))
 CURRENCY_CODES = rf"(?:TRY|(?i:{_OTHER_CODES}))"
 _COMPOUND = {
     "R$": "BRL", "A$": "AUD", "AU$": "AUD", "C$": "CAD", "CA$": "CAD",
     "US$": "USD", "HK$": "HKD", "NZ$": "NZD", "S$": "SGD", "SG$": "SGD",
-    "MX$": "MXN",
+    "MX$": "MXN", "NT$": "TWD",
 }
 _PREFIXES = "|".join(map(re.escape, sorted(_COMPOUND, key=len, reverse=True)))
 CURRENCY_PATTERN = rf"(?:{_PREFIXES}|[{CURRENCY_SYMBOLS}]|{CURRENCY_CODES}(?=\s))"
@@ -68,4 +70,4 @@ def currency_unit(token: str) -> str:
 
 
 def currency_prefix(unit: str) -> str:
-    return f"{unit} " if unit in SUPPORTED_PORTFOLIO_CURRENCIES else unit
+    return f"{unit} " if unit in _SOURCE_CODES else unit

@@ -17,7 +17,7 @@ _VALUES = {**dict(zip(_SMALL, range(20))), **dict(zip(_TENS, range(20, 100, 10))
 _DIGIT = "|".join(_SMALL[1:10])
 _PAIR = rf"(?:(?:{'|'.join(_TENS)})(?:[ -](?:{_DIGIT}))?|{'|'.join(_SMALL)})"
 _WORDS = re.compile(
-    rf"\b(?:half a(?= (?:thousand|million|billion)\b)|(?:{_DIGIT}) hundred(?: (?:and )?{_PAIR})?|{_PAIR})\b",
+    rf"\b(?:half a(?= (?:thousand|million|billion|trillion)\b)|(?:{_DIGIT}) hundred(?: (?:and )?{_PAIR})?|{_PAIR})\b",
     re.I,
 )
 
@@ -89,7 +89,7 @@ def _locate(source, quote):
             tail = source[right:end].strip()
             if next(_tokens(tail), None) and not re.match(_PRICE_LINK, tail, re.I):
                 raise ValueError("Ambiguous quantity")
-            if re.match(r"\s+(?:thousands?|millions?|billions?|trillions?|cents?|percent|bps)\b",
+            if re.match(r"\s+(?:thousands?|millions?|billions?|trillions?|cents?|percent|bps?)\b",
                         source[right:], re.I):
                 raise ValueError("Unsupported quantity unit")
             return left, right, value, unit
@@ -131,7 +131,7 @@ def _clause(source, start, end, metric, *, independent=False):
             return local
         if len(left) > 1 and not left[-1].strip() and _time_continuation(left[-2], trailing, label):
             return local
-        if len(left) > 1 and re.fullmatch(r"\s*[^\s]+(?: (?:thousand|million|billion))? for the remaining\s+",
+        if len(left) > 1 and re.fullmatch(r"\s*[^\s]+(?: (?:thousand|million|billion|trillion))? for the remaining\s+",
                                           left[-1], re.I):
             amount, _, _ = left[-1].strip().lower().partition(" for the remaining")
             if (_QUANTITY.fullmatch(amount) and _time_continuation(

@@ -29,7 +29,7 @@ _QUARTER = re.compile(
     rf"(?:{_NAMED_QUARTER.pattern}|\b(?P<day>\d{{1,2}}) (?P<month>{_MONTH})\b"
     rf"|\b(?P<us_month>{_MONTH}) (?P<us_day>\d{{1,2}})\b)(?:,? (?P<year>{_YEAR.pattern}))?", re.I,
 )
-_RELATIVE = re.compile(r"\b(this|current|last|prior|previous|preceding) (quarter|month|year)\b")
+_RELATIVE = re.compile(r"\b(this|current|last|prior|previous|preceding) (?:fiscal |calendar )?(quarter|month|year)\b")
 _NAMED_PERIOD = re.compile(rf"\b(this|current|last|prior|previous|preceding) ({_MONTH})(?: quarter)?\b")
 _MONTH_QUARTER = re.compile(rf"\b(?:(last|prior|previous|preceding) )?({_MONTH}) quarter\b")
 _DATED_YEAR = re.compile(rf"\b(?:in|for|during|year|fy|q[1-4])\s+({_YEAR.pattern})")
@@ -122,10 +122,13 @@ def _paired_quarter(rule, sources, facts):
     return None
 
 
-def _period_roles(source, entries, years):
+def _period_roles(source, entries, years, current_quarter):
     """Bind dates locally, whether they precede or follow each observation."""
     markers = [(m.start(), m[1] in {"this", "current"})
                for pattern in (_RELATIVE, _NAMED_PERIOD) for m in pattern.finditer(source)]
+    if current_quarter:
+        markers.extend((m.start(), _quarter_number(m[0]) == current_quarter)
+                       for m in _NAMED_QUARTER.finditer(source))
     for m in _DATED_YEAR.finditer(source):
         if any(f.start < m.end(1) and f.end > m.start(1) for _, f in entries):
             raise ValueError("A reporting year cannot be an operand")
@@ -149,7 +152,7 @@ def _period_roles(source, entries, years):
 
 
 def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str, str],
-                      rule: WrittenExit) -> None:
+                      rule: WrittenExit | None) -> None:
     """Check the period order against the original report, not just reader agreement."""
     groups = {ref: {ref} for ref in catalog}
     for i, step in enumerate(plan.steps, 1):
@@ -160,9 +163,16 @@ def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str,
     used = current | previous
     facts = {f.key for r, f in catalog.items() if r in used and r.startswith("f")}
     text = " ".join(s.lower() for key, s in sources.items() if key in facts)
-    _comparison_window(rule, text)
+    if rule:
+        _comparison_window(rule, text)
     years = set(_DATED_YEAR.findall(text))
-    paired_current = _paired_quarter(rule, sources, facts)
+    paired_current = _paired_quarter(rule, sources, facts) if rule else None
+    quarters = {_quarter_number(m[0]) for m in _NAMED_QUARTER.finditer(text)}
+    current_quarter = None
+    if len(quarters) > 1 and len(years) < 2:
+        if len(quarters) != 2 or max(quarters) - min(quarters) != 1:
+            raise ValueError("Ambiguous quarter order")
+        current_quarter = max(quarters)
     # A named heading governs following observations until another heading.
     # A local comparison overrides that heading, never a reader-supplied date.
     last = None
@@ -172,7 +182,7 @@ def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str,
             continue
         entries = [(r, f) for r, f in catalog.items() if r in used and f.key == key]
         source = sentence.lower()
-        heading, local = _period_roles(source, entries, years)
+        heading, local = _period_roles(source, entries, years, current_quarter)
         if key == paired_current and heading is None and not local:
             heading = True
         if heading is not None or local:
@@ -201,6 +211,11 @@ def verify_single_period(written: dict[str, str], facts: dict[str, str]) -> None
     """A single level cannot borrow operands from another reporting period."""
     condition = " ".join(v for k, v in written.items() if not k.startswith("why")).lower()
     report = " ".join(facts.values()).lower()
+    if (_QUARTERLY.search(condition) and not _ANNUAL.search(condition)
+            and _ANNUAL.search(report) and not _QUARTERLY.search(report)) or (
+            _ANNUAL.search(condition) and not _QUARTERLY.search(condition)
+            and _QUARTERLY.search(report) and not _ANNUAL.search(report)):
+        raise ValueError("Annual and quarterly results are not interchangeable")
     roles = {(m[1] in {"this", "current"}, m[2]) for m in _RELATIVE.finditer(report)}
     if len(roles) > 1:
         raise ValueError("Conflicting reporting periods")
@@ -222,7 +237,7 @@ def verify_single_period(written: dict[str, str], facts: dict[str, str]) -> None
         raise ValueError("Conflicting reporting months")
 
 
-def required_periods(stop: str, count: int, event: str) -> tuple[str, ...]:
+def required_periods(stop: str, count: int, event: str, *, separate_sources: bool = False) -> tuple[str, ...]:
     """Return chronological labels only for explicitly separate, successive tests."""
     text = normalize_numbers(stop.lower())
     windows = [m for m in _WINDOW.finditer(text) if int(m[1]) > 1]
@@ -242,7 +257,8 @@ def required_periods(stop: str, count: int, event: str) -> tuple[str, ...]:
             and not re.search(r"\bover (?:the )?$", text[:windows[0].start()])):
         raise ValueError("Expected an explicit run of separate results")
     require_reported(event)
-    if re.search(r"\b(?:combined|together|pooled|aggregated?|cumulativ\w*|in total)\b", event, re.I):
+    if (re.search(r"\b(?:combined|together|pooled|aggregated?|cumulativ\w*)\b", event, re.I)
+            or (not separate_sources and re.search(r"\bin total\b", event, re.I))):
         raise ValueError("Cannot establish separate reported periods")
     if windows[0][2] == "quarters":
         return _quarters(event, count)

@@ -115,6 +115,8 @@ def check_count_basis(plan, ids, quantities, catalog, sources, basis):
         source = sources[fig.key]
         noun = _COUNT.match(source, fig.end) or re.search(
             rf"\b({_PHRASE})\s+(?:total(?:l)?ed|were|stood at|reached)\s+$", source[:fig.start], re.I)
+        if not noun:
+            noun = re.search(r"\b([a-z-]+) count\b[^,;.\d]*$", source[:fig.start], re.I)
         if noun:
             labels.append(set(_unit(noun[1]).split()))
     # An opening count can anchor unlabelled movements in the same balance,
@@ -438,4 +440,47 @@ def inferred_quantities(figures: dict[str, Figure], sources: dict[str, str],
         _dimensions(unit)
         values[ref] = Quantity(value, unit)
     _rescale(values, limit_id)
+    return values
+
+
+def audit_quantities(figures: dict[str, Figure], sources: dict[str, str],
+                     refs: set[str], limit_id: str) -> dict[str, Quantity]:
+    """Cancel one common duration only across repeated count/current/prior price triples."""
+    ids = [r for r in figures if r in refs]
+    if limit_id not in figures or figures[limit_id].unit != "%" or len(ids) < 6 or len(ids) % 3:
+        return inferred_quantities(figures, sources, refs, limit_id)
+
+    groups = list(zip(ids[::3], ids[1::3], ids[2::3]))
+    normalized = sources.copy()
+    per_time = re.compile(_RATE.pattern + r"\s*([a-z]+)\b", re.I)
+    periods = set()
+    for group in groups:
+        count, price, prior = (figures[r] for r in group)
+        text = sources.get(count.key, "")
+        if not (count.key == price.key == prior.key and count.unit == "number" and count.value > 0
+                and price.unit == prior.unit and price.unit in _CURRENCIES
+                and (item := _PER.match(text, price.end)) and (period := per_time.match(text, item.end()))):
+            return inferred_quantities(figures, sources, refs, limit_id)
+        noun = re.fullmatch(rf"\s+({_PHRASE}?)\s+(?:now\s+)?(?:costs?|at|priced at|rent for)\s+",
+                            text[count.end:price.start], re.I)
+        contrast = text[period.end():prior.start]
+        if (not noun or _TIME.search(item[1]) or period[1].lower() not in _DURATION
+                or _unit(noun[1]) != _unit(item[1])
+                or not (_CONTRAST.fullmatch(contrast) or re.fullmatch(r"\s*,?\s*previously\s+", contrast, re.I))):
+            raise ValueError("Unverified count or price basis")
+        periods.add(period[1].lower())
+        # The earlier price may omit the entire basis, never change part of it.
+        basis = text[price.end:period.end()]
+        suffix = text[prior.end:].strip().rstrip(".!?")
+        if suffix and suffix != basis.strip():
+            raise ValueError("Different prior price basis")
+        # Keep all source offsets intact for the regular citation and dimension checks.
+        normalized[count.key] = text[:item.end()] + " " * (prior.start - item.end()) + text[prior.start:prior.end]
+    if len(periods) != 1:
+        raise ValueError("Mixed price periods")
+    values = inferred_quantities(figures, normalized, refs, limit_id)
+    for count, price, prior in groups:
+        if values[price].unit != figures[price].unit + "/" + values[count].unit:
+            raise ValueError("Price does not match count")
+        values[prior] = Quantity(values[prior].value, values[price].unit)
     return values

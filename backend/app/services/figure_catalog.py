@@ -40,7 +40,7 @@ _SIGN = re.compile(rf"(?:[+−–—({CURRENCY_SYMBOLS}-]|\b(?i:minus|negative)|
 _MONEY = re.compile(rf"(?<![\w.])({CURRENCY_PATTERN})\s*")
 _EXTRA = re.compile(
     r"\w|[.,]\d|[%‰‱⁄]|\s*/\s*\d|\s+\d|\s+(?:hundreds?|thousands?|millions?|billions?|trillions?|crores?|lakhs?|"
-    rf"(?:euro[ -]?)?cents?|penny|pence|per[ -]cent|percent(?:age)?|bps|basis points?|dollars?|pounds?|"
+    rf"(?:euro[ -]?)?cents?|penny|pence|per[ -]cent|percent(?:age)?|bps?|basis points?|dollars?|pounds?|"
     rf"euros?|(?-i:{CURRENCY_CODES}))\b", re.I)
 
 
@@ -160,8 +160,8 @@ def masked(sources: dict[str, str], catalog: dict[str, Figure]) -> dict[str, str
 
 _DENOMINATION = re.compile(r"\s*in\s+([$£€])([a-z]+)\b", re.I)
 _OTHER_UNIT = re.compile(
-    r"\b(?:in\s+(?:" + "|".join(_SCALE) + r")|thousands?|millions?|billions?|dollars?|pounds?|euros?|USD|EUR|GBP|"
-    r"percent(?:age)?|bps|basis points?|except|unless|otherwise|instead|not|or)\b", re.I,
+    r"\b(?:in\s+(?:" + "|".join(_SCALE) + r")|thousands?|millions?|billions?|trillions?|dollars?|pounds?|euros?|USD|EUR|GBP|"
+    r"percent(?:age)?|bps?|basis points?|except|unless|otherwise|instead|not|or)\b", re.I,
 )
 _LIST_CELL = r"\[[fc]\d+:number\]"
 _LIST_ROW = re.compile(rf"[a-z][a-z'’ -]* {_LIST_CELL}(?:,\s+{_LIST_CELL})+", re.I)

@@ -16,6 +16,7 @@ from app.services.calculation_rules import condition_references, load_rules, ref
 from app.services.condition_verification import Verification, _QUANTITY, verify_condition
 from app.services.financial_report import needs_report
 from app.services.monitoring_pressure import pressure_observation, unsupported_relative_change
+from app.services.numerical_audit import NumericalAudit, prepare_audit
 from app.services.plan_identity import needs_reconstruction
 from app.services.plan_reconstruction import IndependentCheck, prepare_check
 from app.services.qualitative_exit import ExitCheck, ReviewCheck, exit_check, requires_review, review_check
@@ -43,7 +44,7 @@ class Assessment:
     """The safe classification now, and at most one outstanding proof."""
 
     result: ClassificationResult
-    check: IndependentCheck | Contract | SemanticRequest | ReviewCheck | ExitCheck | None = None
+    check: IndependentCheck | NumericalAudit | Contract | SemanticRequest | ReviewCheck | ExitCheck | None = None
 
 
 _SEVERITY_BY_BASIS = {
@@ -278,6 +279,13 @@ def _assess_exit(data: dict, context: dict, warning: ClassificationResult, writt
             return Assessment(warning)
         except ValueError:
             pass
+    if plan:
+        try:
+            audit = prepare_audit(data, context, plan, written, report)
+        except (ValueError, ArithmeticError, KeyError, TypeError):
+            return Assessment(warning)
+        if audit:
+            return Assessment(warning, audit)
     if table:
         return Assessment(warning, prepare_semantic(data, context))
     if (proposed or (raw is not None and extracted is None) or (check and check.blocks_breach)
@@ -315,6 +323,8 @@ async def verify(data: dict, context: dict, read) -> ClassificationResult:
                         if check.confirmed(await ask("confirm_review_cue")) else fallback)
             if isinstance(check, IndependentCheck):
                 receipt = check.confirm(await ask("calculation_reconstruction"))
+            elif isinstance(check, NumericalAudit):
+                receipt = check.confirm(await ask("numerical_audit"))
             elif isinstance(check, Contract):
                 reads = await asyncio.gather(ask("calculation_compile"), ask("calculation_audit"))
                 receipt = check.confirm(*reads)

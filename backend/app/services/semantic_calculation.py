@@ -364,7 +364,8 @@ _REVIEW = re.compile(r"\b(?:review|watch|warning|revisit|reconsider|reassess)\b"
 _NEGATED = re.compile(r"\b(?:not|never|might|may|could|unless|except)\b|n['’]t\b")
 
 
-def _predicate(limit: Figure, written: dict[str, str], *, review: bool) -> tuple[str, str]:
+def _predicate(limit: Figure, written: dict[str, str], *, review: bool,
+               audit_intent: bool = False) -> tuple[str, str]:
     """Only the written comparison authorizes a test, never a model's operator."""
     sentence = written[limit.key]
     stop = sentence.lower()
@@ -387,8 +388,12 @@ def _predicate(limit: Figure, written: dict[str, str], *, review: bool) -> tuple
     if not review:
         _check(not re.search(r"\b(?:and(?! (?:i|we)\b)|provided|subject to|only if|contingent)\b", stop))
         _check(not any(k.startswith("break") and v not in sentence and _EXTRA_CONDITION.search(v.lower())
+                       and (not audit_intent or _NEGATED.search(v.lower()) or _REVIEW.search(v.lower())
+                            or _EXIT.search(v.lower()) or re.search(r"\b(?:if|when|unless|until|must)\b", v, re.I))
                        for k, v in written.items()))
-    _check(bool(committed) != review and bool(_REVIEW.search(stop)) == review)
+    # A blind exit audit has to establish commitment itself; still veto a
+    # negation, extra contingency or explicit review in the source.
+    _check((bool(committed) != review or (audit_intent and not review)) and bool(_REVIEW.search(stop)) == review)
     return sentence, _COMPARISONS.get(word, word)
 
 

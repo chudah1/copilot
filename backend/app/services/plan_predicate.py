@@ -121,8 +121,8 @@ def bind_predicate(test: Measurement, conditions: dict[str, str]) -> Predicate:
                       exit_rule.op) == (rule.threshold, rule.unit, rule.direction, rule.count, operator))
             _require(not exit_rule.period or exit_rule.period == test.cadence)
             if rule.unit == "points":
-                _require(bool(re.search(r"\b(?:basis points?|bps)\b", stop)) ==
-                         bool(re.search(r"\b(?:basis points?|bps)\b", test.threshold, re.I)))
+                _require(bool(re.search(r"(?<![a-z])(?:basis points?|bps?)\b", stop)) ==
+                         bool(re.search(r"(?<![a-z])(?:basis points?|bps?)\b", test.threshold, re.I)))
         else:
             references = _REFERENCE.findall(stop)
             _require(len(references) == 1)
@@ -139,7 +139,8 @@ def bind_predicate(test: Measurement, conditions: dict[str, str]) -> Predicate:
         count = 1
     _require(test.count in {count, rule.count} or (count == 1 and test.count == 2 and kind != "level"))
     unit = rule.unit
-    if kind == "level" and test.calculation == "ratio" and re.search(r"\b(?:basis points?|bps)\b", test.threshold, re.I):
+    if kind == "level" and test.calculation == "ratio" and re.search(
+            r"(?<![a-z])(?:basis points?|bps?)\b", test.threshold, re.I):
         # _value has scaled basis points by 100; this is a level, not a difference of rates.
         unit = "%"
     definition = " ".join(v for k, v in conditions.items() if k.startswith("must"))
