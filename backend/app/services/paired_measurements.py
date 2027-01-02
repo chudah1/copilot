@@ -3,7 +3,8 @@ from fractions import Fraction
 import re
 
 from app.services.alert_measurements import Measurement, _period, _span
-from app.services.calculation_engine import Amount, Plan, Step, build_receipt
+from app.services.calculation_decision import build_receipt
+from app.services.calculation_engine import Amount, Plan, Step
 from app.services.condition_verification import _COUNT, _QUANTITY, _UNCONFIRMED, _terms, _test, _value
 
 

@@ -96,7 +96,8 @@ async def test_fee_basis_is_visible_and_applied_once(monkeypatch, denominator, e
     assert receipt.model_dump(mode="json") == result.calculation
     assert "£2.5 per £1,000" in result.analysis
     near_zero = receipt.model_copy(update={"results": ["0.000025"]})
-    assert "£0.000025 per £1,000" in ai_monitor._verified_result_text(near_zero.model_dump())
+    from app.services.verification import _verified_result_text
+    assert "£0.000025 per £1,000" in _verified_result_text(near_zero.model_dump())
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ import httpx
 from app.models.holding import Holding
 from app.models.user import User
 from app.schemas.holding import HoldingResponse
+from app.services.currencies import SUPPORTED_PORTFOLIO_CURRENCIES
 from app.services.market_data import get_fx_rate_optional
 
 logger = logging.getLogger(__name__)
@@ -19,48 +20,6 @@ logger = logging.getLogger(__name__)
 ACCOUNT_CURRENCY = "GBP"
 DEFAULT_PORTFOLIO_CURRENCY = ACCOUNT_CURRENCY
 ECB_DAILY_RATES_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
-
-# The ECB covers most of these directly. The remaining currencies use the
-# yfinance fallback selected for the product.
-SUPPORTED_PORTFOLIO_CURRENCIES = frozenset(
-    {
-        "AED",
-        "AUD",
-        "BRL",
-        "CAD",
-        "CHF",
-        "CNY",
-        "CZK",
-        "DKK",
-        "EUR",
-        "GBP",
-        "GHS",
-        "HKD",
-        "HUF",
-        "IDR",
-        "ILS",
-        "INR",
-        "ISK",
-        "JPY",
-        "KES",
-        "KRW",
-        "MXN",
-        "MYR",
-        "NGN",
-        "NOK",
-        "NZD",
-        "PHP",
-        "PLN",
-        "RON",
-        "SAR",
-        "SEK",
-        "SGD",
-        "THB",
-        "TRY",
-        "USD",
-        "ZAR",
-    }
-)
 
 _ECB_REFRESH_AFTER = timedelta(hours=12)
 # Allow long holiday weekends, but don't keep serving an old table indefinitely.

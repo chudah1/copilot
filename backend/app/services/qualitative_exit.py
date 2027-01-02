@@ -5,6 +5,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict
 
+from app.services.calculation_exit import _QUALIFIER
 from app.services.calculation_rules import condition_references, references
 from app.services.condition_verification import _terms, _test
 from app.services.contract_terms import _EXIT
@@ -145,6 +146,39 @@ met=false, empty strings and an empty list."""
 
 
 _BRANCH = re.compile(r"[;\n]|\b(?:but|whereas|while|and|or)\b", re.I)
+_SCOPE = re.compile(r"\b(?:all|every|entire(?:ly)?|exclusive(?:ly)?|sole(?:ly)?|only|permanent(?:ly)?)\b", re.I)
+_CURRENT = re.compile(r"\b(?:now|currently|today|immediately|at present)\b", re.I)
+_COMPLETED = re.compile(r"\b(?:closed|completed|finali[sz]ed|took effect|came into force)\b", re.I)
+
+
+def _redundant_context(sentence: str, facts: dict[str, str], original: frozenset[str], cited: set[str]) -> bool:
+    """A completion notice can be redundant when both readers cite the current outcome."""
+    if len(cited) != 1 or not cited < original or len(original) != 2:
+        return False
+    if (not _EXIT.search(sentence.lower()) or _QUALIFIER.search(sentence.lower()) or _BRANCH.search(sentence)
+            or re.search(r"\d|\b(?:before|after|until|within|by|during|since)\b", sentence, re.I)):
+        return False
+    shared, = cited
+    omitted, = original - cited
+    lead, outcome = facts[omitted], facts[shared]
+    claim = outcome.split(";", 1)[0]
+    subject = _terms(sentence)
+    if (list(facts).index(omitted) >= list(facts).index(shared)
+            or not _COMPLETED.search(lead) or not _CURRENT.search(lead) or not _CURRENT.search(claim)
+            or _QUALIFIER.search(lead.lower()) or _BRANCH.search(lead) or re.search(r"[,:\d]", lead)
+            or len(subject & _terms(claim)) < 2 or _QUALIFIER.search(claim.lower())):
+        return False
+    # Do not drop a condition-specific fact, a correction or a competing account.
+    for key, fact in facts.items():
+        if (_CONTESTED.search(fact) or (key != shared and subject & _terms(fact))
+                or re.search(r"\b(?:pending|except|unless|subject to|conditional|contingent)\b", fact, re.I)):
+            return False
+    try:
+        require_reported(lead)
+        require_reported(claim)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -152,7 +186,7 @@ class ExitCheck:
     prompt: str
     exits: dict[str, str]
     facts: frozenset[str]
-    available: frozenset[str]
+    available: dict[str, str]
 
     def confirmed(self, reply: str) -> bool:
         if not self.prompt:
@@ -161,11 +195,9 @@ class ExitCheck:
             match = ExitMatch.model_validate_json(reply)
         except ValueError:
             return False
-        # The second reader must confirm every original fact. It may also
-        # cite real context from the report, e.g. an explicit exception.
         cited = set(match.fact_ids)
         if (not match.met or match.condition_id not in self.exits
-                or len(cited) != len(match.fact_ids) or not self.facts <= cited <= self.available):
+                or len(cited) != len(match.fact_ids) or not cited <= self.available.keys()):
             return False
         # Do not let a short substring hide a review cue or remove a qualification.
         sentence = self.exits[match.condition_id]
@@ -173,8 +205,8 @@ class ExitCheck:
         if not quote or _REVIEW_INTENT.search(quote):
             return False
         if quote == sentence.rstrip(".!?"):
-            return True
-        if not _REVIEW_INTENT.search(sentence):
+            return self.facts <= cited or _redundant_context(sentence, self.available, self.facts, cited)
+        if not self.facts <= cited or not _REVIEW_INTENT.search(sentence):
             return False
         return any(quote in (sentence[:m.start()].strip(" ,;"), sentence[m.end():].strip(" ,;.!?"))
                    for m in _BRANCH.finditer(sentence))
@@ -190,10 +222,8 @@ def exit_check(data: dict, context: dict) -> ExitCheck | None:
     if len(conditions) != 3 or not conditions[2]:
         return None
     written = condition_references(conditions)
-    if "break2" not in written and not _BRANCH.search(conditions[2]):
-        return None
     event = context.get("event", "")
-    reject = ExitCheck("", {}, frozenset(), frozenset())
+    reject = ExitCheck("", {}, frozenset(), {})
     if (not event or len(event) > 12000 or len(written) > 64
             or sum(map(len, written.values())) > 12000):
         return reject
@@ -206,6 +236,16 @@ def exit_check(data: dict, context: dict) -> ExitCheck | None:
                 or len(set(ids)) != len(ids)):
             return reject
     exits = {k: written[k] for k in data["condition_ids"] if k.startswith("break")}
+    if "break2" not in written and not _BRANCH.search(conditions[2]):
+        # A completed change to a target need not meet the investor's exit.
+        # A numerical threshold has its own proof; otherwise check mixed
+        # citations and scope restrictions against the full report.
+        stop = conditions[2]
+        if not exits:
+            return reject if _EXIT.search(stop.lower()) and not _test(stop, stop=True) else None
+        if not _SCOPE.search(stop) and (data["condition_ids"] == ["break1"] or any(
+                _test(written[k], stop=False) for k in data["condition_ids"] if k.startswith("must"))):
+            return None
     if not exits or requires_review(exits, event):
         return reject
     # When the investor explicitly distinguishes a sale from other concerns,
@@ -217,4 +257,4 @@ def exit_check(data: dict, context: dict) -> ExitCheck | None:
         return None  # Already handled by the numerical verifier.
     prompt = json.dumps({"issuer": context.get("company_name"), "ticker": context.get("ticker"),
                          "conditions": written, "facts": facts}, ensure_ascii=False)
-    return ExitCheck(prompt, exits, frozenset(data["observation_ids"]), frozenset(facts))
+    return ExitCheck(prompt, exits, frozenset(data["observation_ids"]), facts)

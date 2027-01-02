@@ -42,14 +42,27 @@ def test_time_references_are_not_fractions():
 
 @pytest.mark.parametrize("raw", [
     "$-23", "+12", "−45%", "-$70", "negative three", "(£15)", "2,00", "2.5.3", "2e4",
-    "1/0", "1/3/4", "2.3/4", "€3/5", "$12%", "₹25", "USD 20", "20 cents", "3 trillion",
+    "1/0", "1/3/4", "2.3/4", "€3/5", "$12%", "₹25%", "USD $20", "20 cents", "3 trillion",
     "24% million", "£5bnk", "one hundred thousand million", "2 million percent",
     "9 [c2:%]", "[ f1 : $ ]", "5 [r1:number]", "9" * 60, "2 " * 80,
-    "1 1/2", ".95", "£.63", "4‰", "2 000", "125⁄250", "2/3%", "₺4", "€2x",
+    "1 1/2", ".95", "£.63", "4‰", "2 000", "125⁄250", "2/3%", "₿4", "€2x",
+    "CHF -23", "EUR 32%", "¥-14", "CAD 12 USD", "¥30x", "CAD 23x", "-CHF 14",
 ])
 def test_ambiguous_or_injected_quantities_are_not_silently_coerced(raw):
     with pytest.raises(ValueError):
         figures({"fact1": f"Total was {raw}."}, "f")
+
+
+@pytest.mark.parametrize("prefix", ["USD ", "JPY ", "CHF ", "GHS ", "¥", "₹", "₺"])
+def test_currency_prefix_is_part_of_the_cited_amount(prefix):
+    quote = f"{prefix}2.35 million"
+    source = {"fact1": f"Collections totalled {quote}."}
+    catalog = figures(source, "f")
+    fig = catalog["f1"]
+    assert (fig.quote, fig.unit, fig.value) == (quote, prefix.strip(), 2_350_000)
+    assert masked(source, catalog)["fact1"] == f"Collections totalled [f1:{prefix.strip()}]."
+    with pytest.raises(ValueError, match="Unsupported written currency"):
+        figures({"break1": f"I sell below {quote}."}, "c")
 
 
 def test_minor_units_only_when_currency_is_bound_and_physical_weights_need_a_basis():

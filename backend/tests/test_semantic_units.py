@@ -59,6 +59,13 @@ def test_capacity_counts_and_elapsed_durations_are_different():
     assert inferred("Below 80%", "Used 40 bed-days.")["f1"] == Quantity(40, "day")
 
 
+def test_parallel_duration_by_group_needs_matching_prepositions_and_no_competing_unit():
+    values = inferred("Above 20%", "We recorded 60 hours worked by employees and 40 by contractors.",
+                      "We recorded 60 hours worked by employees and 40 jobs by contractors.",
+                      "We recorded 60 hours worked by employees and 40 in storage.")
+    assert [q.unit for q in values.values()] == ["%", "hour", "hour", "hour", "number", "hour", "number"]
+
+
 def test_a_parallel_price_and_volume_pair_requires_an_explicit_matching_basis():
     revenue = "We earned $3 per crate on 100 crates a day."
     comparison = plan("multiply r1 r2", "multiply r3 r4", "multiply r5 r6", "add s2 s3", "percentage s4 s1")
@@ -153,6 +160,44 @@ def test_si_energy_rescaling_is_exact_and_uses_the_selected_price_denominator():
                     [q["f1"], q["f2"], q["f3"]]) == Quantity(3500000, "£")
     assert inferred("Under £60 per MWh", "The price is £1 per GWh.")["f1"] == Quantity(Fraction(1, 1000), "£/MWh")
     assert inferred("Under £3", "Capacity is 1 MW at £40/MWh.")["f1"].unit == "MW"
+
+
+def test_per_unit_prices_include_shipped_counts_and_a_linked_limit_but_not_cash_credits():
+    facts = {"fact1": "We delivered 920 boxes at $8 a box before $180 of customer credits.",
+             "fact2": "Haulage cost $1.95 per delivered box and storage was $70."}
+    rules = {"must1": "Retain at least $2 per delivered box left after expenses.",
+             "break1": "I sell if that spread falls below $2."}
+    catalog = figures(rules, "c") | figures(facts, "f")
+    q = inferred_quantities(catalog, rules | facts, set(figures(facts, "f")), "c2")
+    assert [v.unit for v in q.values()] == ["$/box", "box", "$/box", "$", "$/box", "$"]
+    unrelated = dict(rules, break1="I sell if cash falls below $2.")
+    q = inferred_quantities(figures(unrelated, "c") | figures(facts, "f"), unrelated | facts,
+                            set(figures(facts, "f")), "c2")
+    assert q["c2"].unit == "$"
+
+
+def test_duration_rates_and_overlapping_time_are_on_the_same_basis():
+    q = inferred("Below 80%", "Four presses worked October 1–6 inclusive, each scheduled 10 hours per day.",
+                 "Service stopped for 23 booked press-hours and repairs for 12, including 3 press-hours when both applied.")
+    assert [v.unit for v in q.values()] == ["%", "number", "day", "hour/day", "hour", "hour", "hour"]
+
+
+def test_clock_basis_preserves_a_half_unit_quote_when_mixing_seconds_and_minutes():
+    q = inferred("Below 12%", "We sold 780 twenty-second slots and 600 one-minute slots.",
+                 "Last year's rate was £17 per paid half-minute.")
+    assert [v.unit for v in q.values()] == ["%", "number", "second", "number", "second", "£/second"]
+    assert q["f4"].value == 60 and q["f5"].value == Fraction(17, 30)
+
+
+@pytest.mark.parametrize("denominator", ["quarter-minute", "fifteen-minute", "two hours", "half-minute or hour"])
+def test_cannot_treat_an_unknown_or_ambiguous_duration_as_one_whole_unit(denominator):
+    with pytest.raises(ValueError):
+        inferred("Below 12%", f"We paid £33 per {denominator}.")
+
+
+def test_period_column_slash_is_not_a_price_denominator():
+    q = inferred("Under 3", "May / June respectively: 250 / 290 jobs on 35 / 38 machines.")
+    assert [v.unit for v in q.values()] == ["number"] * 5
 
 
 def test_calendar_comparisons_and_ordinary_transfers_are_not_rates():

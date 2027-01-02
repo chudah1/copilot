@@ -9,20 +9,25 @@ from pydantic import BaseModel, ConfigDict
 from app.schemas.calculation import CalculationReceipt
 from app.services.alert_measurements import Measurement, _span
 from app.services.calculation_contract import _bind, compile_expression
+from app.services.calculation_decision import compare
 from app.services.calculation_engine import Amount, Plan
-from app.services.calculation_exit import _NEGATED_ACTION
-from app.services.calculation_rules import condition_references, references
+from app.services.calculation_exit import _EXTRA_CONDITION, _NEGATED_ACTION
+from app.services.calculation_rules import WrittenExit, compiled_exit, condition_references, references
 from app.services.condition_verification import (
-    _AFTER, _BEFORE, _COMPARISONS, _DOWN, _MONTH, _UP, _YEAR, _quarter_number, _terms,
+    _AFTER, _BEFORE, _COMPARISONS, _DOWN, _MONTH, _UP, _YEAR, _quarter_number, _terms, _test,
 )
 from app.services.contract_terms import _EXIT, _comparison_prefix
+from app.services.currencies import CURRENCIES
 from app.services.figure_catalog import Figure, apply_denominations, figures
 from app.services.financial_report import needs_report
-from app.services.monitoring import OPERATORS
 from app.services.plan_operands import normalize_numbers, require_reported
+from app.services.plan_identity import normalize_rates
 from app.services.quantity_math import Quantity, equivalent, equivalent_allocation, equivalent_distribution, evaluate
-from app.services.semantic_periods import required_periods, verify_paired_columns
-from app.services.semantic_units import inferred_quantities
+from app.services.quantity_units import _DURATION, _MASS, _SYMBOL, _unit
+from app.services.semantic_periods import (
+    required_periods, verify_comparison, verify_paired_columns, verify_single_period,
+)
+from app.services.semantic_units import check_count_basis, inferred_quantities, rate_label, shared_unit
 
 
 class _Strict(BaseModel):
@@ -69,8 +74,7 @@ def _check(valid):
 
 
 def _compile_test(text: str, unit: str) -> tuple[str, Plan]:
-    # The only directional operations are relative changes. Both use the
-    # same ordered (current, prior) arguments and the same compact receipt.
+    # Non-compiled reviews can still explicitly request a relative change.
     direction = re.match(r"\s*(decrease|increase)\s*\(", text)
     kind = direction[1] if direction else "level"
     if direction:
@@ -147,6 +151,7 @@ class Output:
 class Proof:
     bound: Bound
     outputs: tuple[Output, ...]
+    label: str | None = None
 
 
 def _combine_plans(formulas: tuple[Formula, ...], ids: list[str]) -> Plan:
@@ -173,16 +178,30 @@ class SemanticRequest:
     periods: tuple[str, ...]
     pairs: tuple[tuple[str, str], ...]
     review: bool = False
+    rule: WrittenExit | None = None
+
+    def _expressions(self, tests: list[TestExpression]):
+        unit = self.catalog[self.limit_id].unit
+        if self.rule and self.rule.comparison in {"points", "relative_change"}:
+            _check([t.period.casefold() for t in tests] == ["current", "prior"])
+            plan = compile_expression(tests[0].expression, self.rule.unit, prior=tests[1].expression)
+            verify_comparison(plan, self.catalog, self.sources, self.rule)
+            yield self.rule.kind, normalize_rates(plan)
+            return
+        _check(len(tests) == (len(self.periods) or 1))
+        for test, period in zip(tests, self.periods or ("single",), strict=True):
+            _check(test.period.casefold() == period.casefold())
+            kind, plan = _compile_test(test.expression, "%" if unit == "fraction" else unit)
+            if self.rule and self.rule.unit in {"%", "points"}:
+                _check(kind == self.rule.kind)
+            yield kind, plan
 
     def extract(self, reply: str) -> Bound:
         spec = Specification.model_validate_json(reply)
         _check(spec.intent == ("review" if self.review else "exit") and spec.scope_matches)
-        _check(len(spec.tests) == (len(self.periods) or 1))
         limit = self.catalog[self.limit_id]
         formulas, used, kinds = [], set(), set()
-        for test, period in zip(spec.tests, self.periods or ("single",), strict=True):
-            _check(test.period.casefold() == period.casefold())
-            kind, expression = _compile_test(test.expression, "%" if limit.unit == "fraction" else limit.unit)
+        for kind, expression in self._expressions(spec.tests):
             kinds.add(kind)
             leaves = {r for step in expression.steps for r in step.inputs if not r.startswith("s")}
             _check(leaves <= self.required and sum(r.startswith("f") for r in leaves) >= 2)
@@ -201,7 +220,10 @@ class SemanticRequest:
             formulas.append(Formula(tuple(ids), plan))
         _check(len(kinds) == 1)
         kind = kinds.pop()
-        if kind != "level":
+        rule = None if self.rule else _test(self.condition, stop=True)
+        if rule and rule.unit == "%" and rule.direction:
+            _check(kind == ("decrease" if rule.direction < 0 else "increase"))
+        if not self.rule and kind != "level":
             text = self.condition.lower()
             down, up = bool(_DOWN.search(text)), bool(_UP.search(text))
             if down != up:
@@ -221,6 +243,33 @@ class SemanticRequest:
         refs = {r for formula in bound.formulas for r in formula.ids}
         quantities = inferred_quantities(self.catalog, self.sources, refs, self.limit_id)
         limit, outputs = quantities[self.limit_id], []
+        label = None
+        # Counts such as "new deliveries" and "used deliveries" are
+        # populations, not conversion factors. Both readers must derive
+        # the per-item value by dividing money by a reported count.
+        if (self.rule and self.rule.label and self.rule.label.startswith("per ")
+                and self.rule.unit in {"$", "£", "€"} and "/" in self.rule.contract_unit):
+            basis = self.rule.contract_unit.split("/")[1]
+            if (basis not in _MASS | _DURATION and not _SYMBOL.fullmatch(basis)
+                    and all(quantities[r].unit in {"number", self.rule.unit} for r in refs)
+                    and any(quantities[r].unit == "number" for r in refs)):
+                for formula in bound.formulas:
+                    check_count_basis(formula.plan, formula.ids, quantities, self.catalog, self.sources, basis)
+                label = self.rule.label
+                limit = Quantity(limit.value, self.rule.unit)
+        # An unlabelled column of counts can form a named rate, but never
+        # supply a missing physical unit or a conversion factor.
+        if "/" in limit.unit and all(self.catalog[r].column and quantities[r].unit == "number" for r in refs):
+            names = limit.unit.split("/")
+            definition = _terms(" ".join(s for key, s in self.sources.items() if key.startswith("must")))
+            _check(all(n.split()[-1] in definition and n.split()[-1] not in _DURATION | _MASS
+                       and not _SYMBOL.fullmatch(n) and re.fullmatch(r"[a-z]+(?:[ -][a-z]+)*", n)
+                       for n in names))
+            _check(all(f.plan.steps[-1].operation == "divide" for f in bound.formulas))
+            rate = re.match(r"\s+([a-z -]+? per [a-z -]+?)(?=\s+(?:in|for|at|on|over|during)\b|[.,;]|$)",
+                            self.sources[bound.limit.key][bound.limit.end:], re.I)
+            label = rate[1] if rate else " per ".join(names)
+            limit = Quantity(limit.value, "number")
         for ref in refs:
             if ref.startswith("c"):
                 unit = quantities[ref].unit
@@ -228,15 +277,14 @@ class SemanticRequest:
         for formula in bound.formulas:
             readings = [quantities[ref] for ref in formula.ids]
             result = evaluate(formula.plan, readings)
-            _check(result.unit == limit.unit)
-            if bound.kind != "level" and result.unit == "%":
-                _check(formula.plan.steps[-1].operation == "change")
-                if bound.kind == "decrease":
-                    result = Quantity(-result.value, result.unit)
-            if not OPERATORS[self.operator](result.value, limit.value):
+            if bound.kind != "level" and result.unit in {"%", "points"}:
+                _check(formula.plan.steps[-1].operation == ("points" if result.unit == "points" else "change"))
+            signed = compare(result, unit=limit.unit, limit=limit.value, operator=self.operator,
+                             kind=bound.kind, prior_first=formula.plan.steps[-1].operation == "subtract")
+            if signed is None:
                 return None
-            outputs.append(Output(formula, readings, result))
-        return Proof(bound, tuple(outputs))
+            outputs.append(Output(formula, readings, Quantity(signed, result.unit)))
+        return Proof(bound, tuple(outputs), label)
 
     def confirm(self, proof: Proof, reply: str) -> dict:
         """Compare source identities and operations, not just two equal answers."""
@@ -249,13 +297,20 @@ class SemanticRequest:
             plans = left.formula.plan, right.formula.plan, left.readings
             _check(equivalent(*plans) or equivalent_allocation(*plans) or equivalent_distribution(*plans))
         unit, _, denominator = proof.outputs[0].result.unit.partition("/")
-        label = "per " + denominator if denominator else None
+        label = "per " + denominator if denominator else proof.label
         if unit not in {"$", "£", "€", "%", "points", "number"}:
-            _check(not denominator)
-            label, unit = unit + ("s" if unit in {"day", "month", "week", "year", "hour"} else ""), "number"
+            if denominator:
+                if self.rule and self.rule.label and " per " in self.rule.label:
+                    label = self.rule.label
+                else:
+                    label = rate_label(proof.bound.limit, self.sources, unit, denominator)
+            else:
+                label = unit + ("s" if unit in {"day", "month", "week", "year", "hour"} else "")
+            unit = "number"
         ids = [r for r in self.catalog if any(r in f.ids for f in proof.bound.formulas)]
         inputs = [dict(metric="Written factor" if r.startswith("c") else "Reported figure",
-                       quote=self.sources[self.catalog[r].key], quantity=self.catalog[r].quote, period="")
+                       quote=self.sources[self.catalog[r].key], quantity=self.catalog[r].quote,
+                       period=self.catalog[r].column or "")
                   for r in ids]
         return CalculationReceipt(
             version=1, condition=self.condition, threshold=proof.bound.limit.quote + (" " + label if label else ""),
@@ -303,6 +358,10 @@ def _predicate(limit: Figure, written: dict[str, str], *, review: bool) -> tuple
     exit_text = re.sub(r"\b(?:won['’]t|will not|would not|wouldn['’]t) (?:hold|keep)\b", "sell", stop)
     committed = _EXIT.search(exit_text) or re.search(r"\b(?:i|we)(?:['’]d| would| will) be out\b", exit_text)
     _check(not _NEGATED.search(exit_text) and not _NEGATED_ACTION.search(exit_text))
+    if not review:
+        _check(not re.search(r"\b(?:and(?! (?:i|we)\b)|provided|subject to|only if|contingent)\b", stop))
+        _check(not any(k.startswith("break") and v not in sentence and _EXTRA_CONDITION.search(v.lower())
+                       for k, v in written.items()))
     _check(bool(committed) != review and bool(_REVIEW.search(stop)) == review)
     return sentence, _COMPARISONS.get(word, word)
 
@@ -319,8 +378,14 @@ def _group_pairs(facts, catalog, required):
             yield count, amount
 
 
-def _request(context, written, facts, catalog, required, limit_id, count, *, review=False):
-    condition, operator = _predicate(catalog[limit_id], written, review=review)
+def _request(context, written, facts, catalog, required, limit_id, count, *, review=False, rule=None):
+    limit = catalog[limit_id]
+    if rule:
+        _check(not review and count == 1 and rule.condition_id == limit.key)
+        _check(rule.value == limit.value * (100 if limit.unit == "fraction" else 1))
+        condition, operator = rule.condition, rule.operator
+    else:
+        condition, operator = _predicate(limit, written, review=review)
     periods = required_periods(condition, count, context["event"])
     pairs = tuple(_group_pairs(facts, catalog, required))
     required = set(required) | {base for base, _ in pairs}
@@ -328,11 +393,36 @@ def _request(context, written, facts, catalog, required, limit_id, count, *, rev
     payload = {"issuer": context.get("company_name"), "ticker": context.get("ticker"),
                "written": written, "report": facts, "limit": catalog[limit_id].quote,
                "periods": periods, "inputs": {r: [f.key, f.quote] for r, f in catalog.items() if r in required}}
+    columns = {r: f.column for r, f in catalog.items() if r in required and f.column}
+    if columns:
+        payload["columns"] = columns
+    if any(f.unit == "day" or re.match(r"[-‑‐](?:second|minute|hour)\b", facts[f.key][f.end:], re.I)
+           for r, f in catalog.items() if r in required and r.startswith("f")):
+        units = inferred_quantities(catalog, written | facts, required, limit_id)
+        payload["input_units"] = {r: q.unit for r, q in units.items() if r in required}
+        payload["conversions"] = ("Use these units directly. Inclusive date spans count days. "
+                                  "Durations and rates already share a time basis.")
     if review:
         payload["condition_to_test"] = condition
+    if rule:
+        payload["limit"] = rule.threshold
+        payload["measurement"] = dict(comparison=rule.comparison, cadence=rule.cadence, basis=rule.label)
+        payload["binding"] = (
+            "Reconstruct the measured population from the full report. Distinguish balances from flows, "
+            "and subsets from separate movements. Apply an exclusion or reversal exactly once. "
+            "For subtract(a,b,c) the result is a minus b minus c. Scope refers to the inputs used, "
+            "not unrelated figures elsewhere in the report. Decline if the required scope is unclear."
+        )
+        if rule.comparison in {"points", "relative_change"}:
+            payload["periods"] = ["current", "prior"]
+            payload["binding"] += (
+                " Return each period's level separately, as one source ID or expression. "
+                "Use divide for a derived rate. Do not use increase, decrease or change: "
+                "the server compares the two levels."
+            )
     prompt = json.dumps(payload, ensure_ascii=False)
     return SemanticRequest(prompt, written | facts, catalog, frozenset(required), limit_id, operator,
-                           condition, periods, pairs, review)
+                           condition, periods, pairs, review, rule)
 
 
 def prepare_review(context: dict) -> SemanticRequest | None:
@@ -362,7 +452,7 @@ def _forward_snapshot(definition: str, stop: str, report: str) -> bool:
                 and not re.search(r"\b(?:actual|actuals|realised|realized|completed|ignore|exclude)\b", stop))
 
 
-def prepare_semantic(data: dict, context: dict, *, literal_refs: tuple[str, ...] = ()) -> SemanticRequest | None:
+def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
     """Bind the candidate's *citations*, never its answer, plan or interpretation."""
     if (data.get("scope") != "direct" or data.get("stage") != "completed"
             or data.get("basis") != "breach" or data.get("trigger") != "decisive"
@@ -384,19 +474,19 @@ def prepare_semantic(data: dict, context: dict, *, literal_refs: tuple[str, ...]
                and set(data["observation_ids"]) <= facts.keys())
         sources = written | facts
         numbers = apply_denominations(figures(facts, "f"), facts)
-        currencies = {fig.unit for fig in numbers.values() if fig.unit in {"$", "£", "€"}}
+        currencies = {fig.unit for fig in numbers.values() if fig.unit in CURRENCIES}
         _check(len(currencies) <= 1)
         constants = figures({k: v for k, v in written.items() if not k.startswith("why")}, "c",
                             currency=next(iter(currencies), None))
         (limit_id,) = [r for r, f in constants.items() if f.key.startswith("break")
                        and f.key in data["condition_ids"] and _cited(f, sources[f.key], test.threshold)]
-        _check(constants[limit_id].unit != "points")
+        rule = compiled_exit(context)
+        if constants[limit_id].unit == "points":
+            _check(rule and rule.comparison == "points")
         # A dated forward valuation is a measurement of a snapshot, not
         # evidence that the projected outcome has occurred.
         stop = constants[limit_id].key
         snapshot = _forward_snapshot(definition, written[stop].lower(), event.lower())
-        years = {r.period for r in test.readings if re.fullmatch(r"(?:19|20)\d{2}", r.period or "")}
-        _check(test.count > 1 or test.kind != "level" or len(years) <= 1)
         catalog = numbers | constants
         required = set()
         citations = {}
@@ -406,6 +496,12 @@ def prepare_semantic(data: dict, context: dict, *, literal_refs: tuple[str, ...]
                 _check(reading.status == "other" and key in data["condition_ids"])
             else:
                 _check(key in data["observation_ids"])
+                # A narrative qualifier may be cited as context. It cannot
+                # introduce a zero or stand in for an omitted measurement.
+                if not reading.quantity.strip() and not any(f.key == key for f in numbers.values()):
+                    _check(reading.status == "actual" and _span(reading.metric, facts[key]))
+                    require_reported(facts[key])
+                    continue
                 if snapshot:
                     # A forward mark can include both quoted and contracted
                     # figures. Check the source, not the candidate's label.
@@ -418,43 +514,68 @@ def prepare_semantic(data: dict, context: dict, *, literal_refs: tuple[str, ...]
                 else:
                     _check(reading.status == "actual")
                     require_reported(facts[key])
+            if reading.period and _YEAR.search(reading.period) and _YEAR.search(sources[key]):
+                _check(set(_YEAR.findall(reading.period)) <= set(_YEAR.findall(sources[key])))
             if reading.period and (_YEAR.search(reading.period) or _quarter_number(reading.period.lower())
                                    or _MONTH.search(reading.period.lower())):
                 _check(any(_span(reading.period, s) for s in facts.values()))
-            matching = [r for r, f in catalog.items() if f.key == key and _cited(f, sources[key], reading.quantity)]
+            matching = [r for r, f in catalog.items() if f.key == key
+                        and (not f.column or _span(f.column, reading.period))
+                        and _cited(f, sources[key], reading.quantity)]
+            if not matching:
+                # An expanded quotation is not a new fact. Bind only to
+                # a unique original span with a corroborated shared unit.
+                matching = [r for r, f in numbers.items() if f.key == key
+                            and (label := shared_unit(f, sources[key], numbers))
+                            and reading.quantity.casefold() == f"{f.quote} {label}".casefold()]
             _check(len(matching) == 1)
             ref = matching[0]
             if ref in citations:
                 earlier = citations[ref]
                 _check(reading.metric.casefold() == earlier.metric.casefold() and reading.status == earlier.status)
                 _check(reading.period and earlier.period and reading.period.casefold() != earlier.period.casefold())
-                _check(re.search(r"\b(?:each|both|every) (?:periods?|years?|quarters?|months?|half|halves)\b",
-                                 sources[key], re.I))
+                _check(re.search(r"\b(?:each|both|every)\b", sources[key], re.I)
+                       and (re.search(r"\b(?:periods?|years?|quarters?|months?|half|halves)\b", sources[key], re.I)
+                            or all(any(f.key == key and f.unit == "day" and _span(f.quote, label)
+                                       for f in numbers.values()) for label in (reading.period, earlier.period))))
             citations[ref] = reading
             required.add(ref)
         _check(sum(r.startswith("f") for r in required) >= 2)
-        # A previous malformed plan is discarded, never executed. A literal
-        # can request translation only if it uniquely identifies a cited
-        # written factor. Both fresh readers must select that source ID.
-        for literal in literal_refs:
-            _check(re.fullmatch(r"\d+(?:\.\d+)?", literal))
-            factors = [r for r, f in constants.items() if f.key.startswith("must")
-                       and f.key in data["condition_ids"] and f.quote == literal
-                       and re.search(r"\b(?:fixed|per|multiply|conversion|convert|scale)\b",
-                                     written[f.key], re.I)]
-            _check(len(factors) == 1)
-            required.add(factors[0])
-        if test.kind == "level" and test.count == 1:
-            periods = {m.groups() for r in required if r.startswith("f")
-                       for m in re.finditer(r"\b(this|last|prior|previous) (quarter|month|year)\b",
-                                            facts[catalog[r].key].lower())}
-            _check(len(periods) <= 1)
+        factors = [r for r, f in constants.items() if f.key.startswith("must")
+                   and re.search(r"\bfixed\s+$", written[f.key][:f.start], re.I)
+                   and re.match(r"[- ](?:day|week|month|year|hour)s?\b", written[f.key][f.end:], re.I)]
+        if factors:
+            (factor,) = factors
+            _check(constants[factor].key in data["condition_ids"])
+            required.add(factor)
+        # Time spans belong to the source, not the model's arithmetic.
+        for ref, figure in numbers.items():
+            if figure.key not in data["observation_ids"]:
+                continue
+            source = facts[figure.key]
+            if figure.unit == "day" and any(_span(figure.quote, r.period) for r in test.readings):
+                required.add(ref)
+            if re.match(r"[-‑‐](?:second|minute|hour)\b", source[figure.end:], re.I):
+                if any(f.key == figure.key and f.end < figure.start and not source[f.end:figure.start].strip()
+                       for r, f in numbers.items() if r in required):
+                    required.add(ref)
+        if test.count == 1 and (rule.kind if rule else test.kind) == "level":
+            if not snapshot:
+                verify_single_period(written, {k: facts[k] for k in data["observation_ids"]})
         # A further report of the very same metric needs disambiguation before
         # it can be ignored. Other figures are visible to both readers.
         for key, sentence in facts.items():
             if key not in data["observation_ids"] and not re.search(
                     r"\b(?:next|coming|following) (?:year|quarter|month)\b", sentence, re.I):
-                _check(not any(_terms(r.metric) and _span(r.metric, sentence) for r in test.readings))
-        return _request(context, written, facts, catalog, required, limit_id, test.count)
+                for r in test.readings:
+                    if not _terms(r.metric) or not _span(r.metric, sentence):
+                        continue
+                    # A bare unit in a separately reported population is not a
+                    # restatement of the same metric. Both readers see it.
+                    _check(rule and "/" in rule.contract_unit
+                           and _unit(r.metric) == rule.contract_unit.split()[-1].split("/")[-1]
+                           and re.search(r"\bseparately\b", sentence, re.I)
+                           and not re.search(r"\b(?:revis|restat|correct)\w*", sentence, re.I))
+        return _request(context, written, facts, catalog, required, limit_id, test.count, rule=rule)
     except (KeyError, ValueError, TypeError, ArithmeticError):
         return None

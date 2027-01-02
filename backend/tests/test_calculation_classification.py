@@ -138,45 +138,28 @@ def test_display_verified_average_not_the_model_sum():
     assert "11%" in result.analysis and "average" in result.analysis and "22%" not in result.analysis
 
 
-@pytest.mark.parametrize("mode", ["valid", "missing", "duplicate", "made_up", "bad_ref", "override", "timeout",
-                                  "uncited", "forecast", "pending"])
-async def test_repair_only_rewires_a_grounded_plan_once(monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["bad_ref", "missing", "duplicate", "uncited", "forecast", "pending"])
+async def test_written_average_needs_complete_actual_readings_not_a_repair(monkeypatch, mode):
     conditions, event, raw = _average_case()
-    repaired = dict(plan=raw["plan"], additional_readings=[])
-    raw["plan"] = dict(steps=[dict(operation="add", inputs=["r1", "r3"])], outputs=["s1"])
-    if mode in {"missing", "made_up", "duplicate"}:
-        raw["plan"] = repaired["plan"]
-        if mode == "duplicate":
-            raw["plan"] = dict(steps=[dict(operation="add", inputs=["r1", "r1"])], outputs=["s1"])
-        missing = raw["measurement"]["readings"].pop()
-        if mode == "made_up":
-            missing["quantity"] = "4%"
-        repaired["additional_readings"] = [missing]
-    if mode == "bad_ref":
-        repaired["plan"] = raw["plan"]
-    if mode == "override":
-        repaired["condition_ids"] = ["must1"]
-    if mode == "uncited":
+    raw["plan"]["steps"][0]["inputs"] = ["r1", "r3"]
+    if mode == "missing":
+        raw["measurement"]["readings"].pop()
+    elif mode == "duplicate":
+        raw["measurement"]["readings"][1] = raw["measurement"]["readings"][0]
+    elif mode == "uncited":
         raw["observation_ids"] = ["fact404"]
-    if mode == "forecast":
+    elif mode == "forecast":
         raw["measurement"]["readings"][0]["status"] = "forecast"
-    if mode == "pending":
+    elif mode == "pending":
         raw["stage"] = "pending"
-
-    def reply(data):
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
-
     monkeypatch.setattr("app.services.ai_monitor.settings.openai_api_key", "test")
     client = MagicMock()
-    create = client.chat.completions.create = AsyncMock(side_effect=[
-        reply(raw), TimeoutError() if mode == "timeout" else reply(repaired)])
-    with patch("openai.AsyncOpenAI", return_value=client), patch("app.services.ai_monitor.anthropic.AsyncAnthropic") as fallback:
+    reply = SimpleNamespace(message=SimpleNamespace(content=json.dumps(raw)))
+    create = client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(choices=[reply]))
+    with patch("openai.AsyncOpenAI", return_value=client):
         result = await classify_event(*conditions, None, event)
-        fallback.assert_not_called()
-    assert create.await_count == (1 if mode in {"uncited", "forecast", "pending"} else 2)
-    if mode in {"valid", "missing"}:
-        request = create.await_args.kwargs
-        assert "invalid_reference" in request["messages"][-1]["content"]
+    create.assert_awaited_once()
+    if mode == "bad_ref":
         assert result.severity == "thesis_breaking" and result.calculation["results"] == ["11"]
         assert "11%" in result.analysis and "22%" not in result.analysis
     else:

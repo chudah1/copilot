@@ -3,12 +3,9 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
-
-if TYPE_CHECKING:
-    from app.services.alert_measurements import Reading
 
 
 class Step(BaseModel):
@@ -22,15 +19,6 @@ class Plan(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     steps: list[Step]
     outputs: list[str]  # one per tested period; r1..rN = readings, s1..sN = steps
-
-
-class PlanError(ValueError):
-    """A wiring error, not a failed investment test or an unproven fact."""
-
-    def __init__(self, code: str, refs=()):
-        super().__init__(code)
-        self.code = code
-        self.refs = sorted(refs)
 
 
 @dataclass(frozen=True)
@@ -51,51 +39,69 @@ def consecutive(values: list[Amount]) -> bool:
             and max(periods) - min(periods) + 1 == len(values))
 
 
-def _apply(op: str, args: list[Amount]) -> Amount:
-    a, b = args[:2]
-    unit, period = a.unit, a.period
-    rolled = op in {"rolling_sum", "rolling_average"}
+def exact_value(op: str, values: list[Fraction]) -> Fraction:
+    """Arithmetic only. Rates come in and go out as fractions, never display percentages."""
+    a, b = values[:2]
+    if op in {"divide", "percentage", "change"}:
+        if b <= 0:
+            raise ValueError("Nonpositive comparison base")
+        return (a - b if op == "change" else a) / b
+    if op == "multiply":
+        return a * b
+    if op in {"subtract", "points"}:
+        return a - b
+    if op in {"average", "rolling_average"}:
+        return sum(values, Fraction()) / len(values)
+    if op in {"add", "rolling_sum"}:
+        return sum(values, Fraction())
+    raise ValueError("Unsupported operation")
+
+
+def _period(op: str, args: list[Amount]) -> int | None:
+    period, prior = args[0].period, args[1].period
     if op == "change":
-        if period is None or b.period is None or period <= b.period:
+        if period is None or prior is None or period <= prior:
             raise ValueError("Change requires current then prior")
-    elif op == "points" and period != b.period:
-        if period is None or b.period is None or period != b.period + 1:
+    elif op == "points" and period != prior:
+        if period is None or prior is None or period != prior + 1:
             raise ValueError("A rate change requires adjacent periods")
-    elif rolled:
+    elif op in {"rolling_sum", "rolling_average"}:
         if not consecutive(args):
             raise ValueError("Window must contain unique adjacent periods")
         period = max(v.period for v in args)
     elif any(x.period != period for x in args):
         raise ValueError("Mismatched periods")
+    return period
 
+
+def _result_unit(op: str, args: list[Amount]) -> str:
+    unit, other = args[0].unit, args[1].unit
     if op == "multiply":
-        if unit not in {"number", "%"} and b.unit not in {"number", "%"}:
+        if unit not in {"number", "%"} and other not in {"number", "%"}:
             raise ValueError("Cannot multiply two dimensional values")
-        unit = b.unit if unit == "%" or (unit == "number" and b.unit != "%") else unit
-        value = a.value * b.value / (100 if "%" in (a.unit, b.unit) else 1)
-    elif op == "divide":
-        if b.value <= 0 or b.unit not in {"number", unit}:
+        return other if unit == "%" or (unit == "number" and other != "%") else unit
+    if op == "divide":
+        if other not in {"number", unit}:
             raise ValueError("Invalid divisor")
-        unit = "number" if unit == b.unit else unit
-        value = a.value / b.value
-    elif any(x.unit != unit for x in args):
+        return "number" if unit == other else unit
+    if any(x.unit != unit for x in args):
         raise ValueError("Incompatible units")
-    elif op in {"percentage", "change"}:
-        if b.value <= 0:
-            raise ValueError("Nonpositive base")
-        value = (a.value - (b.value if op == "change" else 0)) * 100 / b.value
-        unit = "%"
-    elif op == "points" and unit == "%":
-        value, unit = a.value - b.value, "points"
-    elif op == "subtract" and unit != "%":
-        value = a.value - b.value
-    elif op in {"average", "rolling_average"}:
-        value = sum(v.value for v in args) / len(args)
-    elif op in {"add", "rolling_sum"} and unit not in {"%", "points"}:
-        value = sum(v.value for v in args)
-    else:
-        raise ValueError("Unsupported operation for unit")
-    return Amount(value, unit, period)
+    if op in {"percentage", "change"}:
+        return "%"
+    if op == "points" and unit == "%":
+        return "points"
+    if (op in {"average", "rolling_average"} or (op == "subtract" and unit != "%")
+            or (op in {"add", "rolling_sum"} and unit not in {"%", "points"})):
+        return unit
+    raise ValueError("Unsupported operation for unit")
+
+
+def _apply(op: str, args: list[Amount]) -> Amount:
+    period = _period(op, args)
+    unit = _result_unit(op, args)
+    values = [Fraction(x.value, 100 if x.unit in {"%", "points"} else 1) for x in args]
+    value = exact_value(op, values)
+    return Amount(value * (100 if unit in {"%", "points"} else 1), unit, period)
 
 
 def expression_nodes(steps: list[Step], reading_count: int) -> dict[str, tuple]:
@@ -124,8 +130,24 @@ def expression_nodes(steps: list[Step], reading_count: int) -> dict[str, tuple]:
     return nodes
 
 
-def _check_shared_terms(steps: list[Step], reading_count: int) -> None:
+def _shared_adjustment(plan: Plan, ref: str, args: list[tuple], nodes: dict[str, tuple]) -> bool:
+    """Net matching adjustments only if the original base remains the divisor."""
+    if ref in plan.outputs or any(node[0] != "sum" for node in args):
+        return False
+    left, right = (set(node[1]) for node in args)
+    shared = left & right
+    if not shared or not left - shared or not right - shared:
+        return False
+    if {term for _, term in left - shared} & {term for _, term in right - shared}:
+        return False
+    return all(parent.operation in {"divide", "percentage"} and parent.inputs[0] == ref
+               and nodes[parent.inputs[1]] == args[0]
+               for parent in plan.steps if ref in parent.inputs)
+
+
+def _check_shared_terms(plan: Plan, reading_count: int) -> None:
     """Reject duplicate factors within a product and duplicate terms within a sum."""
+    steps = plan.steps
     nodes = expression_nodes(steps, reading_count)
     terms = {ref: {node} for ref, node in nodes.items() if ref.startswith("r")}
     for i, step in enumerate(steps, 1):
@@ -133,7 +155,7 @@ def _check_shared_terms(steps: list[Step], reading_count: int) -> None:
         # Inspect the whole product: (A × B) × B also uses B twice.
         args = nodes[ref][1] if step.operation == "multiply" else [nodes[r] for r in step.inputs]
         if len(set(args)) != len(args):
-            raise PlanError("reused_reference", step.inputs)
+            raise ValueError("reused_reference")
         if step.operation in {"multiply", "divide", "percentage", "change"}:
             # Distinct products can share a factor, and ratios can reuse a base.
             terms[ref] = {nodes[ref]}
@@ -141,7 +163,17 @@ def _check_shared_terms(steps: list[Step], reading_count: int) -> None:
             parts = [terms[r] for r in step.inputs]
             terms[ref] = set().union(*parts)
             if len(terms[ref]) != sum(map(len, parts)):
-                raise PlanError("reused_reference", step.inputs)
+                # Average the opening reading with a closing balance derived
+                # from it. Neither adding the balances nor repeating a
+                # subtotal is evidence of two distinct endpoints.
+                if step.operation == "average" and len(args) == 2 and any(
+                    opening[0].startswith("r") and closing[0] == "sum" and (1, opening) in closing[1]
+                    for opening, closing in (args, args[::-1])
+                ):
+                    continue
+                if step.operation == "subtract" and _shared_adjustment(plan, ref, args, nodes):
+                    continue
+                raise ValueError("reused_reference")
 
 
 def _validate(plan: Plan, reading_count: int, allow_shared: bool,
@@ -154,20 +186,20 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool,
 
     def take(refs: list[str]) -> None:
         if len(refs) != len(set(refs)) or any(ref not in leaves for ref in refs):
-            raise PlanError("invalid_reference", {r for r in refs if r not in leaves or refs.count(r) > 1})
+            raise ValueError("invalid_reference")
         uses.update(refs)
 
     steps = {}
     for i, step in enumerate(plan.steps, 1):
         many = step.operation in {"add", "average", "rolling_sum", "rolling_average"}
         if not 2 <= len(step.inputs) <= (32 if many else 2):
-            raise PlanError("invalid_arity", [f"s{i}"])
+            raise ValueError("invalid_arity")
         take(step.inputs)
         steps[f"s{i}"] = step
         leaves[f"s{i}"] = sum(leaves[r] for r in step.inputs)
     take(plan.outputs)
     if leaves.keys() != uses.keys():
-        raise PlanError("unused_reference", leaves.keys() - uses.keys())
+        raise ValueError("unused_reference")
     # Clients render each nested formula in full, not as a reference graph.
     if sum(leaves[r] for r in plan.outputs) > 128:
         raise ValueError("Expanded formula too large")
@@ -175,9 +207,9 @@ def _validate(plan: Plan, reading_count: int, allow_shared: bool,
     if not shared:
         return set(), set()
     if independent:
-        _check_shared_terms(plan.steps, reading_count)
+        _check_shared_terms(plan, reading_count)
     elif not allow_shared or any(uses[ref] != 2 for ref in shared):
-        raise PlanError("reused_reference", shared)
+        raise ValueError("reused_reference")
 
     # A deduction of x times a percentage requires exactly two uses of x.
     rates, weights, gross = set(), set(), {}
@@ -242,43 +274,3 @@ def execute(plan: Plan, readings: list[Amount], *, allow_shared: bool = False,
     if len(plan.outputs) > 1 and not consecutive([values[r] for r in plan.outputs]):
         raise ValueError("Incomplete sequence")
     return values
-
-
-def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list["Reading"],
-                  facts: dict[str, str], condition: str, operator: str, threshold: str,
-                  limit: Decimal, unit: str, kind: str = "level", allow_shared: bool = False,
-                  independent: bool = False, basis: int | None = None) -> dict:
-    """One final comparison and public trace for every source-binding strategy."""
-    from app.services.alert_measurements import _span
-    from app.services.monitoring import OPERATORS
-
-    values = execute(plan, amounts, allow_shared=allow_shared, independent=independent)
-    if operator not in OPERATORS or len(readings) != len(amounts):
-        raise ValueError("Invalid calculation inputs")
-    inputs = []
-    for r in readings:
-        quote = facts.get(r.fact_id, "")
-        if (r.status != "actual" or not _span(r.quantity, quote) or len(quote) > 4000
-                or len(r.metric) > 200 or len(r.quantity) > 120 or len(r.period) > 4000):
-            raise ValueError("Unverified source operand")
-        inputs.append(dict(quote=quote, quantity=r.quantity, metric=r.metric, period=r.period))
-    results = []
-    for ref in plan.outputs:
-        value = values[ref]
-        if basis is not None:
-            # The written quote basis is display/threshold metadata, never
-            # an operand the model can put into the arithmetic graph.
-            if (not independent or type(basis) is not int or not 0 < basis <= 10**12
-                    or kind != "level" or plan.outputs != [f"s{len(plan.steps)}"]
-                    or plan.steps[-1].operation != "divide" or value.unit != "number"
-                    or unit not in {"$", "£", "€"}
-                    or any(values[r].unit != unit for r in plan.steps[-1].inputs)):
-                raise ValueError("Invalid result basis")
-            value = Amount(value.value * basis, unit, value.period)
-        signed = -value.value if kind == "decrease" else value.value
-        if value.unit != unit or not OPERATORS[operator](signed, Fraction(limit)):
-            raise ValueError("Exit condition not met")
-        results.append(str(Amount(signed, unit, value.period).decimal()))
-    return dict(version=1, condition=condition, threshold=threshold, operator=operator,
-                **({"basis": basis} if basis is not None else {}),
-                unit=unit, kind=kind, results=results, inputs=inputs, plan=plan.model_dump())

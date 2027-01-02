@@ -4,7 +4,8 @@ from fractions import Fraction
 import re
 
 from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
-from app.services.calculation_engine import Amount, Plan, build_receipt, validate_shape
+from app.services.calculation_decision import build_receipt
+from app.services.calculation_engine import Amount, Plan, validate_shape
 from app.services.calculation_grounding import _period
 from app.services.condition_verification import (
     _ANNUAL, _COUNT, _COUNTS, _MONTH, _NAMED_QUARTER, _QUARTER, _YEAR, _terms, _test,

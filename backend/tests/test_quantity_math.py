@@ -96,6 +96,32 @@ def test_cannot_smuggle_unused_figures_through_cancelling_or_repeated_factors():
         assert not equivalent(p, p, inputs)
 
 
+def test_shared_exclusion_must_survive_in_the_adjusted_base():
+    inputs = [Quantity(n, "trip") for n in (220, 35, 20)]
+    paired = ("subtract r1 r3", "subtract r2 r3", "subtract s1 s2")
+    expanded = plan(*paired, "subtract r1 r3", "percentage s3 s4")
+    compact = plan("subtract r1 r2", "subtract r1 r3", "percentage s1 s2")
+    assert evaluate(expanded, inputs) == Quantity(Fraction(185, 2), "%")
+    assert equivalent(compact, expanded, inputs)
+    for p in (plan(*paired), plan(*paired, "percentage s3 r1"), plan(*paired, "divide s3 s2"),
+              plan("subtract r1 r3", "subtract r2 r3", "add s1 s2", "divide s3 s1")):
+        with pytest.raises(ValueError):
+            evaluate(p, inputs)
+    with pytest.raises(ValueError):
+        evaluate(expanded, [*inputs[:2], Quantity(220, "trip")])
+
+
+def test_average_of_opening_and_derived_closing_keeps_both_endpoints():
+    inputs = [Quantity(n, "machine") for n in (300, 60, 20)]
+    steps = ("add r1 r2", "subtract s1 r3")
+    avg = plan(*steps, "average r1 s2")
+    assert evaluate(avg, inputs) == Quantity(320, "machine")
+    assert equivalent(avg, plan(*steps, "average s2 r1"), inputs)
+    assert not equivalent(avg, plan(*steps, "average r2 s2"), inputs)
+    with pytest.raises(ValueError):
+        evaluate(plan(*steps, "add r1 s2"), inputs)
+
+
 def test_fractional_input_stays_exact_until_final_display():
     value = evaluate(plan("multiply r1 r2"), [Quantity(12, "unit"), Quantity(Fraction(1, 3), "fraction")])
     assert value == Quantity(4, "unit")

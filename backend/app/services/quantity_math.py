@@ -6,7 +6,8 @@ from itertools import product
 from math import prod
 import re
 
-from app.services.calculation_engine import Plan, validate_shape
+from app.services.calculation_engine import Plan, exact_value, validate_shape
+from app.services.currencies import CURRENCIES, CURRENCY_SYMBOLS
 
 
 @dataclass(frozen=True)
@@ -15,7 +16,7 @@ class Quantity:
     unit: str
 
 
-_ATOM = re.compile(r"[$£€]|[a-zA-Z][a-zA-Z0-9 _-]{0,62}")
+_ATOM = re.compile(rf"[{CURRENCY_SYMBOLS}]|[a-zA-Z][a-zA-Z0-9 _-]{{0,62}}")
 _SCALES = {"number": 1, "fraction": 1, "%": 100, "points": 100}
 
 
@@ -61,37 +62,40 @@ class _Term:
 
 def _apply(op: str, args: list[_Term]) -> _Term:
     a, b = args[:2]
+    value = exact_value(op, [term.value for term in args])
     if op in {"multiply", "divide"}:
-        if op == "divide" and b.value <= 0:
-            raise ValueError("Nonpositive divisor")
         dims = a.dimensions.copy()
         if op == "multiply":
             dims.update(b.dimensions)
-            value = a.value * b.value
         else:
             dims.subtract(b.dimensions)
-            value = a.value / b.value
         tree = _combine("product", a.expression, b.expression, 1 if op == "multiply" else -1)
         return _Term(value, dims, "number", tree)
     if any(t.dimensions != a.dimensions or t.scale != a.scale for t in args[1:]):
         raise ValueError("Incompatible quantity units")
-    if op in {"add", "subtract", "points", "average"}:
+    if op == "average":
+        # Endpoints are distinct observations, even if one depends on the other.
+        tree = ("average", len(args), ("sum", tuple(sorted((1, t.expression) for t in args))))
+        return _Term(value, a.dimensions, a.scale, tree)
+    if op in {"add", "subtract", "points"}:
         if op == "points" and a.scale != "%":
             raise ValueError("Expected percentage inputs")
         sign = -1 if op in {"subtract", "points"} else 1
-        value, tree = a.value, a.expression
+        tree = a.expression
+        if op == "subtract" and tree[0] == b.expression[0] == "sum":
+            # validate_shape proves any common adjustment remains in the
+            # divisor. Cancel only matching signed terms, never amounts.
+            left, right = set(tree[1]), set(b.expression[1])
+            common = left & right
+            if common:
+                kept = (left - common) | {(-s, t) for s, t in right - common}
+                return _Term(value, a.dimensions, a.scale, ("sum", tuple(sorted(kept))))
         for term in args[1:]:
             tree = _combine("sum", tree, term.expression, sign)
-            value += sign * term.value
-        if op == "average":
-            tree, value = ("average", len(args), tree), value / len(args)
         return _Term(value, a.dimensions, "points" if op == "points" else a.scale, tree)
     if op in {"percentage", "change"}:
-        if b.value <= 0:
-            raise ValueError("Nonpositive comparison base")
-        top = _apply("subtract", args) if op == "change" else a
-        return _Term(top.value / b.value, Counter(), "%",
-                     _combine("product", top.expression, b.expression, -1))
+        top = _combine("sum", a.expression, b.expression, -1) if op == "change" else a.expression
+        return _Term(value, Counter(), "%", _combine("product", top, b.expression, -1))
     # Rolling operators cannot be established without a separate period proof.
     raise ValueError("Unsupported typed operation")
 
@@ -104,7 +108,7 @@ def _compile(plan: Plan, readings: list[Quantity]) -> _Term:
     for i, q in enumerate(readings, 1):
         ref = f"r{i}"
         dims = _dimensions(q.unit)
-        currencies.update(dims.keys() & {"$", "£", "€"})
+        currencies.update(dims.keys() & CURRENCIES)
         if len(currencies) > 1 or type(q.value) not in {int, Fraction}:
             raise ValueError("Mixed currencies or inexact amount")
         scale = q.unit if q.unit in {"%", "points"} else "number"

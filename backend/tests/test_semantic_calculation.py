@@ -148,20 +148,20 @@ def test_single_observation_cannot_supply_its_own_period():
         request.extract(json.dumps(read))
 
 
-def test_literal_recovery_requires_unique_cited_written_factor():
+def test_written_factor_is_bound_without_relying_on_plan_literals():
     raw, ctx = example()
     why, definition, stop = ctx["conditions"]
     period = "Use a fixed 28-day period."
     ctx["conditions"] = (why, definition + " " + period, stop)
-    assert prepare_semantic(raw, ctx, literal_refs=("28",)) is None
+    assert prepare_semantic(raw, ctx) is None
     raw["condition_ids"].append("must2")
-    request = prepare_semantic(raw, ctx, literal_refs=("28",))
+    request = prepare_semantic(raw, ctx)
     assert request and "c1" in request.required
-    assert prepare_semantic(raw, ctx, literal_refs=("29",)) is None
-    assert prepare_semantic(raw, ctx, literal_refs=("r8",)) is None
+    with pytest.raises(ValueError):
+        request.extract(json.dumps(spec()))  # cannot silently drop the factor
     ctx["conditions"] = (why, definition + " " + period + " " + period, stop)
     raw["condition_ids"].append("must3")
-    assert prepare_semantic(raw, ctx, literal_refs=("28",)) is None
+    assert prepare_semantic(raw, ctx) is None
 
 
 def test_different_periods_do_not_mix_even_when_both_are_actuals():
@@ -242,8 +242,9 @@ def test_reader_cannot_add_an_uncited_forecast_as_an_operand():
 async def test_grounded_contradiction_is_final(monkeypatch):
     raw, ctx = example()
     from app.services.condition_verification import Verification
-    monkeypatch.setattr(ai_monitor, "extract_measurement", lambda *a, **kw: object())
-    monkeypatch.setattr(ai_monitor, "verify_condition", lambda **kw: Verification("contradicted", False))
+    from app.services import verification
+    monkeypatch.setattr(verification, "extract_measurement", lambda *a, **kw: object())
+    monkeypatch.setattr(verification, "verify_condition", lambda **kw: Verification("contradicted", False))
     call = AsyncMock(return_value=json.dumps(spec()))
     monkeypatch.setattr(ai_monitor, "_assessment", call)
     raw["plan"] = None
@@ -271,7 +272,7 @@ async def test_independent_audit_never_sees_an_answer(monkeypatch, mode):
     calls = AsyncMock(side_effect=[json.dumps(spec()), second])
     monkeypatch.setattr(ai_monitor, "_assessment", calls)
     result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
-    assert [c.kwargs for c in calls.await_args_list] == [{"semantic": "extract"}, {"semantic": "audit"}]
+    assert [c.kwargs for c in calls.await_args_list] == [{"name": "semantic_extract"}, {"name": "semantic_audit"}]
     for c in calls.await_args_list:
         assert not any(t in c.args[2] for t in ("125%", "85%", "divide("))
     if mode == "verified":

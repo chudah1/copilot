@@ -1,52 +1,25 @@
-import asyncio
 import json
 import logging
-from dataclasses import dataclass, replace
-from decimal import Decimal
 import re
+from dataclasses import dataclass, replace
+from functools import partial
+
 import anthropic
+
 from app.config import settings
 from app.services.ai_utils import strip_code_fences
-from app.services.alert_measurements import CLASSIFICATION_SCHEMA, extract_measurement
-from app.services.calculation_engine import Plan, PlanError
-from app.services.calculation_contract import ReadingPlan, prepare_contract, reader_system
-from app.services.calculation_proposal import PROPOSAL_SYSTEM, Proposal, check_proposal, claims_result, missing_plan
-from app.services.calculation_recovery import REPAIR_SCHEMA, REPAIR_SYSTEM, apply_repair, repair_prompt
-from app.services.calculation_grounding import bind_shared_rates, planned_measurement, verify_plan
+from app.services.alert_measurements import CLASSIFICATION_SCHEMA
+from app.services.calculation_contract import ReadingPlan, reader_system
 from app.services.calculation_rules import (
-    condition_references as _condition_references, references as _references,
-    sentences as _sentences, load_rules,
+    condition_references as _condition_references, references as _references, sentences as _sentences,
 )
-from app.services.condition_verification import Verification, verify_condition
-from app.services.financial_report import needs_report
 from app.services.model_usage import measured_call
-from app.services.plan_identity import needs_reconstruction
-from app.services.plan_reconstruction import IndependentCheck, RECONSTRUCTION_SYSTEM, Reconstruction, prepare_check
-from app.services.monitoring_pressure import pressure_observation, unsupported_relative_change
-from app.services.qualitative_exit import (
-    EXIT_SYSTEM, REVIEW_SYSTEM, ExitMatch, ReviewMatch, exit_check, requires_review, review_check,
-)
-from app.services.semantic_calculation import (
-    AUDIT_SYSTEM, EXTRACT_SYSTEM, Specification, prepare_review, prepare_semantic,
-)
+from app.services.plan_reconstruction import RECONSTRUCTION_SYSTEM, Reconstruction
+from app.services.qualitative_exit import EXIT_SYSTEM, REVIEW_SYSTEM, ExitMatch, ReviewMatch
+from app.services.semantic_calculation import AUDIT_SYSTEM, EXTRACT_SYSTEM, Specification
+from app.services.verification import ClassificationResult, assess, verify
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class ClassificationResult:
-    severity: str  # info | warning | thesis_breaking
-    analysis: str
-    # supports | threatens | neutral | "" — separate from severity so a
-    # low-severity event that clearly *validates* the thesis (e.g. an earnings
-    # call quote confirming a stated pillar) surfaces on the "Held up this
-    # week" positive channel instead of vanishing as an info/neutral FYI.
-    direction: str = ""
-    calculation: dict | None = None
-
-
-class _Contradicted(ClassificationResult):
-    """A grounded comparison already rules out a breach. Never seek another reading."""
 
 
 @dataclass
@@ -358,248 +331,30 @@ def _build_classification_prompt(
     )
 
 
-_SEVERITY_BY_BASIS = {
-    "unrelated": "skip", "context": "info", "pressure": "warning", "breach": "thesis_breaking",
+def _parse_classification_response(text: str, **context) -> ClassificationResult:
+    """Offline classification; never promote an outstanding check."""
+    return assess(json.loads(strip_code_fences(text)), context).result
+
+
+_READERS = {
+    "condition_assessment": (_CLASSIFY_SYSTEM, CLASSIFICATION_SCHEMA, 30.0),
+    "confirm_exit": (EXIT_SYSTEM, ExitMatch.model_json_schema(), 15.0),
+    "confirm_review_cue": (REVIEW_SYSTEM, ReviewMatch.model_json_schema(), 15.0),
+    "semantic_extract": (EXTRACT_SYSTEM, Specification.model_json_schema(), 25.0),
+    "semantic_audit": (AUDIT_SYSTEM, Specification.model_json_schema(), 25.0),
+    "calculation_compile": (reader_system("compile"), ReadingPlan.model_json_schema(), 25.0),
+    "calculation_audit": (reader_system("audit"), ReadingPlan.model_json_schema(), 25.0),
+    "calculation_reconstruction": (RECONSTRUCTION_SYSTEM, Reconstruction.model_json_schema(), 25.0),
 }
 
 
-def _cited(excerpt: object, fields: tuple[str | None, ...]) -> bool:
-    """Check provenance, not entailment. Never ground a breach in the model's own summary."""
-    if not isinstance(excerpt, str) or not excerpt.strip():
-        return False
-    quote = " ".join(excerpt.casefold().split()).rstrip(".!?")
-    if len(re.findall(r"\w+", quote)) < 2:
-        return False
-    # Don't accept partial numbers, a negated fragment, or a threshold
-    # stripped of its required duration. Allow adjacent complete sentences.
-    pattern = re.compile(rf"(?:^|(?<=[.!?]) ){re.escape(quote)}(?:[.!?](?= |$)|$)")
-    return any(pattern.search(" ".join(field.casefold().split())) for field in fields if field)
-
-
-_PERCENT = re.compile(r"(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%")
-_OBSERVATION_COUNT = re.compile(
-    r"\b(?:consecutive|straight|successive|repeated|sustained|single|even once|immediately|"
-    r"(?:one|two|three|four|\d+)\s+(?:quarters?|years?|months?|periods?|reports?))\b", re.I,
-)
-
-
-_FIXED_TEST = re.compile(
-    r"\b(?:binding|final|deadline|at (?:the )?close|by (?:the )?end|at (?:the )?end|"
-    r"one (?:miss|breach|result)|first (?:miss|breach)|once is enough)\b", re.I,
-)
-
-
-def _ordinary_target(condition: str, observation: str, trigger: str, ids: list[str],
-                     check: Verification | None) -> bool:
-    """A one-off operating miss does not set its own exit policy."""
-    if check and check.decisive:
-        return False
-    if trigger == "decisive" and (_FIXED_TEST.search(condition)
-                                  or (check is None and any(key.startswith("break") for key in ids))):
-        return False
-    if not ids and _OBSERVATION_COUNT.search(condition):  # Legacy, unstructured replies only.
-        return False
-    return check is not None or bool(_PERCENT.search(condition) and _PERCENT.search(observation))
-
-
-def _resolve_citation(ids: object, references: dict[str, str]) -> str:
-    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in references for i in ids):
-        return ""
-    selected = " ".join(text for key, text in references.items() if key in ids)
-    return selected if len(re.findall(r"\w+", selected)) >= 2 else ""
-
-
-def _verified_result_text(receipt: dict) -> str:
-    """Do not repeat arithmetic from model prose after correcting the proposed plan."""
-    def display(raw):
-        value = Decimal(raw)
-        # Quoted fees can be fractions of a cent. Never display a nonzero
-        # receipt as zero, even when the multiplier is very large.
-        places = max(4, (9 if receipt.get("basis") else 3) - value.adjusted())
-        digits = f"{value:,.{places}f}".rstrip("0").rstrip(".")
-        prefix = "about " if value != Decimal(digits.replace(",", "")) else ""
-        unit = receipt["unit"]
-        suffix = " " + receipt["unit_label"] if receipt.get("unit_label") else ""
-        if unit in {"£", "$", "€"}:
-            basis = receipt.get("basis")
-            return prefix + unit + digits + (f" per {unit}{basis:,}" if basis else suffix)
-        return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, suffix)
-
-    results = [display(v) for v in receipt["results"]]
-    op = receipt["plan"]["steps"][-1]["operation"]
-    label = {"rolling_average": "average", "rolling_sum": "total"}.get(op, "result")
-    summary = (f"The {label} was {results[0]}." if len(results) == 1
-               else f"The results were {', '.join(results[:-1])} and {results[-1]}.")
-    return f'{summary} Your condition: {receipt["condition"]}'
-
-
-def _parse_classification_response(
-    text: str, *, conditions: tuple[str | None, ...] = (), event: str = "",
-    ticker: str | None = None, company_name: str | None = None, calculation_rules: dict | None = None,
-    repairable: list[PlanError | IndependentCheck] | None = None,
-) -> ClassificationResult:
-    data = json.loads(strip_code_fences(text))
-    # Accept legacy replies during rollout, but never grandfather in an
-    # unverified urgent alert. Both providers use this boundary.
-    severity = _SEVERITY_BY_BASIS.get(data["basis"]) if "basis" in data else data.get("severity")
-    analysis = data.get("analysis")
-    if severity not in {"skip", "info", "warning", "thesis_breaking"} or not isinstance(analysis, str):
-        raise ValueError("Invalid classification payload")
-    direction_raw = data.get("direction")
-    direction = direction_raw if direction_raw in {"supports", "threatens", "neutral"} else ""
-    scope, stage = data.get("scope"), data.get("stage")
-    if scope == "unrelated":
-        return ClassificationResult("skip", "", "neutral")
-    if (data.get("basis") == "context" and stage == "completed" and scope == "direct"
-            and direction in {"supports", "threatens"}):
-        movement = pressure_observation(conditions, event)
-        if movement:
-            return ClassificationResult(
-                "warning", f"{movement} The result moved closer to your limit without crossing it.", "threatens",
-            )
-    if severity in {"warning", "thesis_breaking"} and (
-        direction in {"neutral", ""} or scope == "peer_results"
-        or (stage == "none" and (direction != "supports" or severity == "thesis_breaking"))
-    ):
-        return ClassificationResult("info", "", "neutral")
-    if severity != "thesis_breaking":
-        return ClassificationResult(severity, analysis, direction)
-
-    structured = any(key in data for key in ("condition_ids", "observation_ids", "trigger", "measurement", "plan"))
-    if structured:
-        trigger = data.get("trigger")
-        condition = _resolve_citation(data.get("condition_ids"), _condition_references(conditions))
-        observation = _resolve_citation(data.get("observation_ids"), _references(fact=event))
-        grounded = condition and observation and trigger in ("decisive", "target", "review")
-    else:
-        trigger = "target"
-        condition, observation = data.get("condition"), data.get("observation")
-        grounded = _cited(condition, conditions) and _cited(observation, (event,))
-    if (not grounded or scope not in ("direct", "competitive_move", "industry_proxy")
-            or stage not in ("completed", "precursor", "pending", "incomplete", "indirect")):
-        # A warning can also trigger email. Don't reuse the unverified
-        # conclusion as user-facing copy or as an adverse signal.
-        return ClassificationResult("info", "", "neutral")
-    check = None
-    receipt = None
-    if not structured and needs_report(_references(fact=observation), {"break": condition}):
-        return ClassificationResult("warning", observation, direction)
-    if structured and stage == "completed" and scope == "direct" and trigger != "review":
-        references = _condition_references(conditions)
-        report = _references(fact=event)
-        facts = {k: v for k, v in report.items() if k in data["observation_ids"]}
-        cited = {k: v for k, v in references.items() if k in data["condition_ids"]}
-        compiled = load_rules(conditions, calculation_rules)
-        extracted = None
-        plan = None
-        if data.get("plan") is not None:
-            try:
-                plan = Plan.model_validate(data["plan"])
-            except ValueError:
-                return ClassificationResult("warning", observation, direction)
-        # Do not let an unrelated financial statement veto a qualitative
-        # event. For arithmetic, however, inspect even uncited headers.
-        numeric = plan is not None or data.get("measurement") is not None or re.search(r"\d", condition + observation)
-        structured_report = needs_report(report, references) if numeric else needs_report(facts, cited)
-        if structured_report and plan is None:
-            return ClassificationResult("warning", observation, direction)
-        if not structured_report and data.get("measurement") is not None:
-            try:
-                measurement = planned_measurement(data["measurement"], plan, cited)
-                extracted = extract_measurement(measurement, facts=facts, conditions=cited)
-                if plan is not None:
-                    extracted = bind_shared_rates(extracted, plan, cited, facts)
-            except ValueError:
-                if data.get("plan") is None:
-                    return ClassificationResult("warning", observation, direction)
-        if extracted or data.get("measurement") is None:
-            check = verify_condition(
-                references=references, cited=data["condition_ids"], facts=list(facts.values()), extracted=extracted,
-                trigger=trigger, issuer_names=(ticker, company_name), compiled=compiled,
-            )
-        if check and check.status == "contradicted":
-            return _Contradicted("warning", observation, direction)
-        if plan is not None:
-            if not isinstance(data.get("measurement"), dict) or trigger != "decisive" or direction != "threatens":
-                return ClassificationResult("warning", observation, direction)
-            error = None
-            if not structured_report:
-                try:
-                    receipt = verify_plan(plan, extracted or data["measurement"], facts=facts,
-                                          compiled=compiled, conditions=cited)
-                except ValueError as exc:
-                    error = exc
-            if receipt is None:
-                if isinstance(error, PlanError) and error.code != "reused_reference" and repairable is not None:
-                    repairable.append(error)
-                elif repairable is not None and (structured_report or needs_reconstruction(plan)):
-                    try:
-                        repairable.append(prepare_check(
-                            plan, data["measurement"], conditions=references, cited=cited,
-                            facts=report, observed=facts,
-                        ))
-                    except ValueError:
-                        pass  # Unproven inputs or exit: keep the original warning.
-                logger.info("Calculation rejected; previous verification: %s", check.status if check else "none")
-                return ClassificationResult("warning", observation, direction)
-            logger.info("Calculation verified; previous verification: %s", check.status if check else "none")
-            # A valid formula does not make numbers in free-form prose trustworthy.
-            analysis = _verified_result_text(receipt)
-            check = Verification("verified", True)
-        elif check is None and requires_review(cited, event):
-            return ClassificationResult("warning", observation, direction)
-    if (
-        stage != "completed" or scope != "direct" or trigger == "review"
-        or (check is not None and check.blocks_breach)
-        or _ordinary_target(condition, observation, trigger, data.get("condition_ids", []), check)
-    ):
-        # A real quote about a rival's launch or a proposal isn't proof
-        # of damage. Do not reuse the model's unsupported conclusion.
-        return ClassificationResult("warning", observation, direction)
-    return _normalize_classification_result(ClassificationResult(severity, analysis, direction, receipt))
-
-
-def _normalize_classification_result(result: ClassificationResult) -> ClassificationResult:
-    # Neutral, missing and supportive direction cannot establish damage.
-    if result.direction != "threatens" and result.severity == "thesis_breaking":
-        return ClassificationResult(
-            severity="warning",
-            analysis=result.analysis,
-            direction=result.direction,
-        )
-    return result
-
-
-async def _assessment(client, provider, prompt, *, repair=False, reconstruct=False, propose=False, contract=None,
-                      review=False, exit_review=False, semantic=None):
-    name = "calculation_repair" if repair else "condition_assessment"
-    schema = REPAIR_SCHEMA if repair else CLASSIFICATION_SCHEMA
-    system = REPAIR_SYSTEM if repair else _CLASSIFY_SYSTEM
-    operation = name if repair else "classify_event"
-    timeout = 25.0 if repair else 30.0
-    if exit_review:
-        name = operation = "confirm_exit"
-        system, schema, timeout = EXIT_SYSTEM, ExitMatch.model_json_schema(), 15.0
-    elif semantic:
-        name = operation = "semantic_" + semantic
-        system = AUDIT_SYSTEM if semantic == "audit" else EXTRACT_SYSTEM
-        schema, timeout = Specification.model_json_schema(), 25.0
-    elif review:
-        name = operation = "confirm_review_cue"
-        system, schema, timeout = REVIEW_SYSTEM, ReviewMatch.model_json_schema(), 15.0
-    elif contract:
-        name = operation = f"calculation_{contract}"
-        system, schema, timeout = reader_system(contract), ReadingPlan.model_json_schema(), 25.0
-    elif reconstruct:
-        name = operation = "calculation_reconstruction"
-        system, schema, timeout = RECONSTRUCTION_SYSTEM, Reconstruction.model_json_schema(), 25.0
-    elif propose:
-        name = operation = "calculation_proposal"
-        system, schema, timeout = PROPOSAL_SYSTEM, Proposal.model_json_schema(), 25.0
+async def _assessment(client, provider, prompt, *, name="condition_assessment"):
+    system, schema, timeout = _READERS[name]
+    operation = "classify_event" if name == "condition_assessment" else name
     if provider == "openai":
         model = settings.openai_reasoning_model
         call = client.chat.completions.create(
-            model=model, max_completion_tokens=2048 if repair else 4096,
+            model=model, max_completion_tokens=4096,
             response_format={"type": "json_schema", "json_schema": {
                 "name": name, "strict": True, "schema": schema,
             }},
@@ -611,8 +366,8 @@ async def _assessment(client, provider, prompt, *, repair=False, reconstruct=Fal
     model = settings.anthropic_model
     call = client.messages.create(
         model=model, max_tokens=2048, system=system,
-        tools=[{"name": name, "description": "Derive the calculation." if reconstruct or propose or contract or semantic else
-                "Repair references." if repair else "Classify the reported evidence.",
+        tools=[{"name": name, "description": "Derive the calculation." if name.startswith(("calculation_", "semantic_")) else
+                "Classify the reported evidence.",
                 "input_schema": schema}],
         tool_choice={"type": "tool", "name": name},
         messages=[{"role": "user", "content": prompt}], timeout=timeout, temperature=0.0,
@@ -622,119 +377,8 @@ async def _assessment(client, provider, prompt, *, repair=False, reconstruct=Fal
     return json.dumps(tool.input) if tool else response.content[0].text.strip()
 
 
-async def _verify_expression(client, provider, request):
-    # A reader sees only the case and original report, never the classifier's
-    # summary, another reader's formula, or the calculator's result.
-    try:
-        async with asyncio.timeout(45):
-            first = await _assessment(client, provider, request.prompt, semantic="extract")
-            proof = request.calculate(request.extract(strip_code_fences(first)))
-            if proof:
-                audit = await _assessment(client, provider, request.prompt, semantic="audit")
-                return request.confirm(proof, strip_code_fences(audit))
-    except Exception as exc:
-        logger.info("Semantic calculation unverified: %s", type(exc).__name__)
-    return None
-
-
 async def _verify_assessment(client, provider, text, context):
-    errors = []
-    original = _parse_classification_response(text, repairable=errors, **context)
-    if isinstance(original, _Contradicted):
-        return ClassificationResult(original.severity, original.analysis, original.direction)
-    data = json.loads(strip_code_fences(text))
-    if (original.severity == "warning" and data.get("basis") == "pressure"
-            and data.get("trigger") == "review" and not data.get("observation_ids")
-            and not data.get("measurement") and not data.get("plan")
-            and unsupported_relative_change(original.analysis, context.get("event", ""), context.get("conditions", ()))):
-        if (data.get("scope") == "direct" and data.get("stage") == "completed"
-                and (request := prepare_review(context))
-                and (verified := await _verify_expression(client, provider, request))):
-            return ClassificationResult("warning", _verified_result_text(verified), "threatens")
-        return ClassificationResult("info", context.get("event", ""), "neutral")
-    if original.severity == "thesis_breaking" and not data.get("measurement") and not data.get("plan"):
-        if check := exit_check(data, context):
-            if check.prompt:
-                try:
-                    reply = await asyncio.wait_for(_assessment(client, provider, check.prompt, exit_review=True), 15)
-                    if check.confirmed(strip_code_fences(reply)):
-                        return original
-                except Exception as exc:
-                    logger.info("Qualitative exit unconfirmed: %s", type(exc).__name__)
-            return ClassificationResult("warning", context["event"], "threatens")
-    if original.severity == "info" and (cue := review_check(data, context)):
-        try:
-            reply = await asyncio.wait_for(_assessment(client, provider, cue.prompt, review=True), timeout=15)
-            if cue.confirmed(strip_code_fences(reply)):
-                return ClassificationResult("warning", context["event"], "threatens")
-        except Exception as exc:
-            logger.info("Review cue unconfirmed: %s", type(exc).__name__)
-        return original
-    literals = (tuple(errors[0].refs) if errors and isinstance(errors[0], PlanError)
-                and errors[0].code == "invalid_reference" else ())
-    # An unbound written factor requires a source-indexed translation, not
-    # the legacy contract that only knows the classifier's listed figures.
-    request = (prepare_semantic(data, context, literal_refs=literals)
-               if literals and original.severity == "warning" else None)
-    if (not request and original.severity in {"info", "warning"}
-            and not (errors and isinstance(errors[0], IndependentCheck))):
-        contract = prepare_contract(data, context)
-        if contract:
-            if claims_result(original.analysis, context["event"]):
-                original = replace(original, analysis=context["event"],
-                                   direction="neutral" if original.severity == "info" else original.direction)
-            try:
-                replies = await asyncio.wait_for(asyncio.gather(*(
-                    _assessment(client, provider, contract.prompt, contract=role) for role in ("compile", "audit")
-                )), timeout=25)
-                receipt = contract.confirm(*(strip_code_fences(r) for r in replies))
-                if receipt:
-                    return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
-            except Exception as exc:
-                logger.info("Calculation contract unverified: %s", type(exc).__name__)
-            return original
-    if not errors and original.severity == "warning":
-        request = prepare_semantic(data, context)
-    if request:
-        if receipt := await _verify_expression(client, provider, request):
-            return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
-        return replace(original, analysis=context["event"])
-    if not errors:
-        prompt = missing_plan(data, context)
-        if not prompt:
-            return original
-        # Neither the proposed expression nor the classifier's prose is a
-        # verdict. If unverified, preserve attention but don't claim a result.
-        if claims_result(original.analysis, context["event"]):
-            original = replace(original, analysis=context["event"],
-                               direction="neutral" if original.severity == "info" else original.direction)
-        try:
-            reply = await asyncio.wait_for(_assessment(client, provider, prompt, propose=True), timeout=25)
-            error = check_proposal(prompt, strip_code_fences(reply))
-        except Exception as exc:
-            logger.info("No verified calculation proposal: %s", type(exc).__name__)
-            return original
-    else:
-        error = errors[0]
-    if isinstance(error, IndependentCheck):
-        try:
-            reply = await asyncio.wait_for(_assessment(client, provider, error.prompt, reconstruct=True), timeout=25)
-            receipt = error.confirm(strip_code_fences(reply))
-            return ClassificationResult("thesis_breaking", _verified_result_text(receipt), "threatens", receipt)
-        except Exception as exc:
-            logger.info("Independent formula unverified: %s", type(exc).__name__)
-            return original
-    try:
-        prompt = repair_prompt(data, error, context["conditions"], context["event"])
-        reply = await asyncio.wait_for(_assessment(client, provider, prompt, repair=True), timeout=25)
-        candidate = apply_repair(data, error, strip_code_fences(reply))
-        verified = _parse_classification_response(json.dumps(candidate), **context)
-        if verified.calculation and verified.severity == "thesis_breaking":
-            logger.info("Calculation recovered: %s", error.code)
-            return verified
-    except Exception as exc:
-        logger.info("Calculation repair declined: %s (%s)", error.code, type(exc).__name__)
-    return original
+    return await verify(json.loads(strip_code_fences(text)), context, partial(_assessment, client, provider))
 
 
 async def classify_event(

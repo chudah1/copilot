@@ -54,7 +54,7 @@ async def test_two_blind_reads_bind_the_same_sources_before_comparison(monkeypat
     monkeypatch.setattr(ai_monitor, "_assessment", calls)
     result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), context)
     assert calls.await_count == 2
-    assert [c.kwargs["contract"] for c in calls.await_args_list] == ["compile", "audit"]
+    assert [c.kwargs["name"] for c in calls.await_args_list] == ["calculation_compile", "calculation_audit"]
     for call in calls.await_args_list:
         assert all(x not in call.args[2] for x in ("90", "45", "60", "8%", "supports", "s1"))
         assert "[f5:" in call.args[2]
@@ -108,6 +108,26 @@ def test_weighted_rate_is_a_composition_of_reported_bases_and_rates():
     assert plan.steps[-2].inputs == ["f1", "f3"]
     with pytest.raises(ValueError):
         compile_expression("weighted(f1, f2, f3)", "%")
+
+
+@pytest.mark.parametrize("prefix", ["¥", "CHF ", "GHS ", "₹"])
+def test_currency_must_cancel_with_the_same_unit_before_reporting_a_ratio(prefix):
+    from app.services.calculation_contract import prepare_contract
+
+    raw, ctx = example()
+    ctx["conditions"] = ("Suppliers get paid promptly.",
+                         "Annual cash cover is cash divided by average supplier debt.",
+                         "I sell if annual cash cover falls below 1.5 times.")
+    ctx["event"] = (f"The annual report showed cash of {prefix}44 million. "
+                    f"Supplier debt opened at {prefix}30 million and closed at {prefix}50 million.")
+    contract = prepare_contract(raw, ctx)
+    first = json.dumps(read("divide(f1,average(f2,f3))", excluded=[]))
+    second = json.dumps(read("divide(f1,average(f3,f2))", excluded=[]))
+    result = contract.confirm(first, second)
+    assert result["unit"] == "number" and result["results"] == ["1.1"]
+    assert result["inputs"][0]["quantity"] == f"{prefix}44 million"
+    ctx["event"] = ctx["event"].replace(prefix, "$", 1)
+    assert prepare_contract(raw, ctx) is None
 
 
 @pytest.mark.parametrize("quote,accepted", [

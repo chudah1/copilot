@@ -7,7 +7,8 @@ both sides of a quotient. No model prose or proposed results are used.
 import re
 
 from app.services.alert_measurements import Measurement, _span
-from app.services.calculation_engine import Amount, Plan, build_receipt, validate_shape
+from app.services.calculation_decision import build_receipt
+from app.services.calculation_engine import Amount, Plan, validate_shape
 from app.services.condition_verification import _terms
 from app.services.plan_operands import Operand, bind_operands, period_key
 from app.services.plan_predicate import Predicate, bind_predicate

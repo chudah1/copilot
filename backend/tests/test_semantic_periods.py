@@ -1,6 +1,9 @@
 import pytest
 
-from app.services.semantic_periods import required_periods
+from app.services.calculation_engine import Plan, Step
+from app.services.calculation_rules import compiled_exit
+from app.services.figure_catalog import figures
+from app.services.semantic_periods import required_periods, verify_comparison
 
 
 QUARTERS = "Two quarters in a row below €20m apiece and I sell."
@@ -47,6 +50,8 @@ def test_count_and_comparison_do_not_conflict():
     ("I sell if the average over two consecutive quarters dips below 20.", 2),
     ("I sell below 15 for two quarters in a row or three consecutive quarters below 20.", 2),
     ("Below 20 for five consecutive quarters.", 5),
+    ("I sell below 10% for two half-years.", 1),
+    ("I sell below 10% after two bad quarters.", 1),
 ])
 def test_count_must_match_a_single_supported_run(stop, count):
     with pytest.raises(ValueError):
@@ -74,3 +79,70 @@ def test_ambiguous_or_incomplete_quarters_do_not_count(event):
 def test_unclear_or_combined_halves_do_not_count(event):
     with pytest.raises(ValueError):
         required_periods(HALVES, 2, event)
+
+
+@pytest.mark.parametrize("measure,comparison,report", [
+    ("annual", "year on year", "Quarterly yield fell from 24% to 20% between Q1 and Q2."),
+    ("annual", "year on year", "Annual yield fell from 24% to 20% over three years."),
+    ("quarterly", "from the prior quarter", "Annual yield fell from 24% to 20% over the last year."),
+    ("quarterly", "from the prior quarter", "Yield fell from 24% to 20% between Q1 and Q3."),
+    ("quarterly", "from the prior quarter", "Yield fell from 24% to 20% between Q1 and Q4."),
+    ("quarterly", "from the prior quarter", "Monthly yield fell from 24% to 20% this month."),
+    ("annual", "year on year", "Annual yield fell from 24% to 20% between 2023 and 2026."),
+    ("quarterly", "year on year", "Yield fell from 24% to 20% between Q1 and Q2."),
+])
+def test_matching_source_order_does_not_prove_the_written_comparison_period(measure, comparison, report):
+    rule = compiled_exit(dict(conditions=("", f"Track {measure} yield.",
+        f"I sell if yield falls by more than 3 percentage points {comparison}.")))
+    plan = Plan(steps=[Step(operation="points", inputs=["f2", "f1"])], outputs=["s1"])
+    facts = {"fact1": report}
+    with pytest.raises(ValueError):
+        verify_comparison(plan, figures(facts, "f"), facts, rule)
+
+
+def test_same_quarter_last_year_is_an_annual_comparison_of_quarterly_results():
+    rule = compiled_exit(dict(conditions=("", "Track quarterly yield.",
+        "I sell if yield falls by more than 3 percentage points year on year.")))
+    facts = {"fact1": "Quarterly yield fell from 24% to 20% year on year."}
+    plan = Plan(steps=[Step(operation="points", inputs=["f2", "f1"])], outputs=["s1"])
+    verify_comparison(plan, figures(facts, "f"), facts, rule)
+
+
+@pytest.mark.parametrize("cadence,report,current,prior", [
+    ("annual", "Revenue was £12 in 2022 and £16 in 2023.", "f3", "f1"),
+    ("annual", "Revenue was £12 in 2023 and £16 in 2022.", "f1", "f3"),
+    ("annual", "In 2022 we took £12. In 2023 we took £16.", "f4", "f2"),
+    ("annual", "We shipped 12 units last year and 16 units this year.", "f2", "f1"),
+    ("annual", "This year we shipped 12 units, versus 16 units last year.", "f1", "f2"),
+    ("quarterly", "In the June quarter last year we shipped 12 units. This June quarter we shipped 16.",
+     "f2", "f1"),
+])
+def test_dated_levels_are_bound_locally_in_either_order(cadence, report, current, prior):
+    from app.services.calculation_rules import references
+
+    rule = compiled_exit(dict(conditions=("", f"Track {cadence} sales.",
+        "I sell if sales decrease by more than 3% year on year.")))
+    facts = references(fact=report)
+    catalog = figures(facts, "f")
+    plan = Plan(steps=[Step(operation="change", inputs=[current, prior])], outputs=["s1"])
+    verify_comparison(plan, catalog, facts, rule)
+    plan.steps[0].inputs.reverse()
+    with pytest.raises(ValueError):
+        verify_comparison(plan, catalog, facts, rule)
+
+
+@pytest.mark.parametrize("report,current,prior", [
+    ("In 2023 and 2024, we sold 16 and 12 units.", "f3", "f4"),
+    ("In the March quarter last year we sold 12. This June quarter we sold 16.", "f2", "f1"),
+    ("Sales were 12 in 2023 and 16 in 2024.", "f4", "f2"),
+    ("We sold 12 and 16 units in 2024.", "f2", "f1"),
+])
+def test_calendar_metadata_and_ambiguous_labels_are_not_levels(report, current, prior):
+    from app.services.calculation_rules import references
+
+    rule = compiled_exit(dict(conditions=("", "Track quarterly sales.",
+        "I sell if sales decrease by more than 3% year on year.")))
+    facts = references(fact=report)
+    plan = Plan(steps=[Step(operation="change", inputs=[current, prior])], outputs=["s1"])
+    with pytest.raises(ValueError):
+        verify_comparison(plan, figures(facts, "f"), facts, rule)

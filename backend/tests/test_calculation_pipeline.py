@@ -33,7 +33,7 @@ async def test_unfamiliar_formula_uses_source_identity_and_both_plans(monkeypatc
     monkeypatch.setattr(ai_monitor, "_assessment", call)
     result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
     call.assert_awaited_once()
-    assert call.await_args.kwargs == {"reconstruct": True}
+    assert call.await_args.kwargs == {"name": "calculation_reconstruction"}
     assert all(x not in call.await_args.args[2] for x in ("500", "310", "75", "99%", "threatens", "s1"))
     assert result.severity == "thesis_breaking" and "23%" in result.analysis
     receipt = CalculationReceipt.model_validate(result.calculation)
@@ -46,23 +46,22 @@ async def test_unfamiliar_formula_uses_source_identity_and_both_plans(monkeypatc
                                   "disagree", "unavailable", "forecast", "peer", "unrelated", "no_exit"])
 async def test_a_missing_plan_is_not_a_verdict_about_a_written_formula(monkeypatch, mode):
     raw, ctx = margin()
-    proposal = {k: raw[k] for k in ("measurement", "plan", "observation_ids", "condition_ids")}
+    proposal = dict(excluded=[], prior=[], expression="divide(subtract(f1,f3,f5),f1)")
     raw.update(basis="context", direction="supports", condition_ids=[], observation_ids=[],
                measurement=None, plan=None, analysis="The margin stayed above the limit at 99%.")
-    witness = formula("subtract r1 r2", "subtract s1 r3", "percentage s2 r1")
+    witness = proposal.copy()
     if mode in {"warning", "pressure"}:
         raw.update(basis="pressure", direction="threatens")
         if mode == "warning":
             witness = None
     elif mode == "stale":
-        proposal["measurement"]["readings"][0]["period"] = "2025"
+        ctx["event"] = ctx["event"].replace("$75 in 2026", "$75 in 2025")
     elif mode == "safe":
         ctx["event"] = ctx["event"].replace("$310", "$210")
-        proposal["measurement"]["readings"][2]["quantity"] = "$210"
     elif mode == "abstain":
-        proposal = dict(measurement=None, plan=None, observation_ids=[], condition_ids=[])
+        proposal["expression"] = None
     elif mode == "disagree":
-        witness = formula("add r1 r2", "subtract s1 r3", "percentage s2 r1")
+        witness["expression"] = "divide(subtract(f1,f3,f5),f3)"
     elif mode == "forecast":
         ctx["event"] = ctx["event"].replace("Annual fees were", "Annual fees are forecast at")
     elif mode == "peer":
@@ -72,18 +71,17 @@ async def test_a_missing_plan_is_not_a_verdict_about_a_written_formula(monkeypat
     elif mode == "no_exit":
         ctx["conditions"] = (*ctx["conditions"][:2], "I'll check again later.")
     call = AsyncMock(side_effect=[TimeoutError() if mode == "unavailable" else json.dumps(proposal),
-                                  json.dumps({"plan": witness})])
+                                  json.dumps(witness)])
     monkeypatch.setattr(ai_monitor, "_assessment", call)
     result = await ai_monitor._verify_assessment(None, "openai", json.dumps(raw), ctx)
-    if mode in {"forecast", "peer", "unrelated", "no_exit"}:
+    if mode in {"forecast", "peer", "unrelated", "no_exit", "stale"}:
         call.assert_not_called()
     else:
-        assert call.await_count == (2 if mode in {"confirmed", "disagree", "warning", "pressure"} else 1)
+        assert call.await_count == 2
         prompt = call.await_args_list[0].args[2]
         assert "99%" not in prompt and "supports" not in prompt and "fact1" in prompt
-        if call.await_count == 2:
-            assert call.await_args.kwargs == {"reconstruct": True}
-            assert "500" not in call.await_args.args[2]
+        assert call.await_args.kwargs == {"name": "calculation_audit"}
+        assert call.await_args.args[2] == prompt and "500" not in prompt
         assert "99%" not in result.analysis
     if mode in {"confirmed", "pressure"}:
         assert result.severity == "thesis_breaking" and result.calculation["results"] == ["23"]
@@ -179,8 +177,7 @@ def test_aggregate_counts_input_periods_or_one_result_but_never_invents_a_quarte
         readings=[dict(fact_id=f"fact{i}", metric=label, quantity=q, period=quarters[i-1], status="actual")
                   for i, label, q in [(1, "sales", "$50"), (1, "returns", "$12"),
                                       (2, "sales", "$90"), (2, "returns", "$23")]])
-    pending = []
-    ai_monitor._parse_classification_response(json.dumps(raw), repairable=pending, **ctx)
+    pending = ai_monitor.assess(raw, ctx).check
     assert bool(pending) == eligible
     if eligible:
-        assert pending[0].confirm(json.dumps({"plan": raw["plan"]}))["results"] == ["75"]
+        assert pending.confirm(json.dumps({"plan": raw["plan"]}))["results"] == ["75"]

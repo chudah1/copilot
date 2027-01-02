@@ -6,6 +6,18 @@ import pytest
 from app.services.calculation_engine import Amount, Plan, Step, execute, validate_shape
 
 
+def test_comparison_distinguishes_a_signed_change_from_an_already_ordered_drop():
+    from app.services.calculation_decision import compare
+    from app.services.quantity_math import Quantity
+
+    rule = dict(kind="decrease", operator=">", limit=Decimal("2.5"))
+    assert compare(Quantity(Fraction(-8, 3), "%"), unit="%", **rule) == Fraction(8, 3)
+    assert compare(Quantity(Fraction(8, 3), "$"), unit="$", prior_first=True, **rule) == Fraction(8, 3)
+    assert compare(Amount(Fraction(-5, 2), "points", 1), unit="points", **rule) is None
+    with pytest.raises(ValueError, match="unit"):
+        compare(Quantity(Fraction(-8, 3), "%"), unit="points", **rule)
+
+
 @pytest.mark.parametrize("prior,accepted", [(5, True), (4, False), (7, False)])
 def test_percentage_point_change_tracks_adjacent_periods(prior, accepted):
     args = [(22, "%", 6), (30, "%", prior)]
@@ -17,7 +29,7 @@ def test_percentage_point_change_tracks_adjacent_periods(prior, accepted):
 
 
 def test_receipt_requires_each_exact_input_and_the_unrounded_breach():
-    from app.services.calculation_engine import build_receipt
+    from app.services.calculation_decision import build_receipt
     from app.services.alert_measurements import Reading
 
     plan = Plan(steps=[Step(operation="percentage", inputs=["r1", "r2"])], outputs=["s1"])
@@ -45,7 +57,7 @@ def calculate(args, *steps, outputs=None, allow_shared=False, independent=False)
 def test_reconstructed_plan_can_reuse_a_subtotal_as_the_basis_of_a_ratio():
     from app.schemas.calculation import CalculationReceipt
     from app.services.alert_measurements import Reading
-    from app.services.calculation_engine import build_receipt
+    from app.services.calculation_decision import build_receipt
 
     plan = Plan(steps=[Step(operation="add", inputs=["r1", "r2"]),
                        Step(operation="subtract", inputs=["s1", "r3"]),
@@ -82,6 +94,31 @@ def test_reconstructed_plan_can_share_a_factor_across_distinct_products():
     assert execute(plan, amounts, independent=True)["s4"] == Amount(6, "£", 2)
     with pytest.raises(ValueError, match="Mismatched periods"):
         execute(plan, [*amounts[:-1], Amount(30, "£", 1)], independent=True)
+
+
+def test_common_adjustment_and_endpoint_average_need_independent_verification():
+    args = [(220, "number", 1), (35, "number", 1), (20, "number", 1)]
+    net = [("subtract", "r1 r3"), ("subtract", "r2 r3"), ("subtract", "s1 s2"),
+           ("percentage", "s3 s1")]
+    endpoints = [("add", "r1 r2"), ("subtract", "s1 r3"), ("average", "s2 r1")]
+    for steps in (net, endpoints):
+        for legacy in (False, True):
+            with pytest.raises(ValueError):
+                calculate(args, *steps, allow_shared=legacy)
+    assert calculate(args, *net, independent=True)["s4"] == Amount(Fraction(185, 2), "%", 1)
+    assert calculate(args, *endpoints, independent=True)["s3"] == Amount(Fraction(455, 2), "number", 1)
+
+
+def test_period_and_dimension_checks_preserve_the_same_exact_rate_difference():
+    from app.services.quantity_math import Quantity, evaluate
+
+    plan = Plan(steps=[Step(operation=op, inputs=refs.split()) for op, refs in [
+        ("percentage", "r1 r2"), ("percentage", "r3 r4"), ("points", "s1 s2"),
+    ]], outputs=["s3"])
+    amounts = [Amount(n, "$", period) for n, period in [(1, 2), (3, 2), (2, 1), (5, 1)]]
+    typed = evaluate(plan, [Quantity(a.value, a.unit) for a in amounts])
+    assert typed == Quantity(Fraction(-20, 3), "points")
+    assert execute(plan, amounts)["s3"] == Amount(typed.value, typed.unit, 2)
 
 
 def test_independent_product_cannot_apply_the_same_factor_twice():

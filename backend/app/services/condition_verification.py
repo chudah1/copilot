@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 
 from app.services.monitoring import OPERATORS
 from app.services.alert_calculations import derive, ordered_pair
+from app.services.currencies import CURRENCY_CODES, CURRENCY_SYMBOLS
 
 if TYPE_CHECKING:
     from app.services.alert_measurements import Extracted
@@ -26,7 +27,8 @@ _COMPARISONS = {
 _BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=True)) + r")|([<>]=?))\s*(?:that\s+)?$")
 _AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
 _QUANTITY = re.compile(
-    r"(?<![\w.])(?P<currency>[$£€]?)\s*(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
+    rf"(?<![\w.])(?P<currency>(?:[{CURRENCY_SYMBOLS}]|(?i:{CURRENCY_CODES})(?=\s))?)\s*"
+    r"(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
     r"(?:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b"
     r"|(?<=\d)(?:bn|mn|[kmb])\b))?"
 )
@@ -48,6 +50,10 @@ _CONSEQUENCE = re.compile(
 )
 _QUARTER = re.compile(r"\b(?:q[1-4]|quarters?|quarterly)\b")
 _COUNT = re.compile(r"\b(one|two|three|four|five|six|[1-9]\d*)[ -](?:(?:consecutive|successive|straight|back-to-back|adjacent|reported|completed) ){0,2}(quarters?|months?|years?|periods?)\b")
+_MULTIPLE_RESULTS = re.compile(
+    r"\b(?:[2-9]|\d{2,3}) (?:[a-z-]+ ){0,2}(?:half[ -]years|halves)\b"
+    r"|\b(?:after|in|for|during) (?:[2-9]|\d{2,3}) (?:[a-z-]+ ){1,2}(?:quarters|years|months|periods)\b"
+)
 _COUNTS = {word: i for i, word in enumerate("one two three four five six".split(), 1)}
 _DOWN = re.compile(r"\b(?:fall|falls|fell|fallen|down|drop(?:s|ped)?|declin(?:e|ed|es)|decrease[ds]?|shrank)\b")
 _UP = re.compile(r"\b(?:rise|rises|rose|up|grow|grew|increase[ds]?|gain(?:ed|s)?)\b")
@@ -81,7 +87,7 @@ def _value(match: re.Match) -> tuple[Decimal, str]:
         return value, "points"
     if unit in ("percent", "%"):
         return value, "%"
-    return value, match["currency"] or "number"
+    return value, match["currency"].upper() or "number"
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,22 @@ def _comparison(text: str, number: re.Match) -> str | None:
     return _COMPARISONS[after[1]] if after else None
 
 
+def comparison_kind(prefix: str, word: str) -> str:
+    """'Falls below' is a level. 'A fall of over' measures the change itself."""
+    prefix = re.sub(r"\bstrictly\s*$", "", prefix)
+    if ((word in ("below", "above", "under", "over", "exceed")
+         and not re.search(r"\b(?:by|of)\s*$", prefix)) or re.search(r"\bto\s*$", prefix)):
+        return "level"
+    # The directional verb must govern the comparison. "Gains cover less
+    # than" isn't an increase, whereas "grew by less than" is.
+    cleaned = re.sub(r"\s+(?:of|by)\s*$", "", prefix.rstrip())
+    cleaned = re.sub(r"\s+(?:(year|quarter|month)[ -](?:on|over)[ -]\1|yoy|qoq|mom)$", "", cleaned)
+    motion = cleaned.rsplit(" ", 1)[-1]
+    decrease = _DOWN.fullmatch(motion) or re.fullmatch(r"contraction|contracts?|contracted", motion)
+    increase = _UP.fullmatch(motion) or re.fullmatch(r"expansion|expands?|expanded", motion)
+    return "decrease" if decrease else "increase" if increase else "level"
+
+
 def _test(text: str, *, stop: bool) -> _Test | None:
     text = _CONSEQUENCE.split(text.lower(), maxsplit=1)[0]
     for number in _QUANTITY.finditer(text):
@@ -134,12 +156,12 @@ def _test(text: str, *, stop: bool) -> _Test | None:
         period = (count[2].rstrip("s") if count else "year" if _ANNUAL.search(text)
                   else "quarter" if _QUARTER.search(text) else "")
         n = (_COUNTS.get(count[1]) or int(count[1])) if count else 1
-        # A decline by X is negative growth; a decline *to* X is a level.
         change = text[:number.start()]
-        direction = 0
-        if not re.search(r"\b(?:to|below|above|under|over)\s*$", change):
-            direction = -1 if (_DOWN.search(change) or (unit == "points" and
-                              re.search(r"\b(?:trails?|lags?|behind|underperforms?)\b", change))) else 1 if _UP.search(change) else 0
+        before = _BEFORE.search(change)
+        kind = comparison_kind(change[:before.start()], before[1] or before[2]) if before else comparison_kind(change, op)
+        direction = {"decrease": -1, "increase": 1, "level": 0}[kind]
+        if unit == "points" and re.search(r"\b(?:trails?|lags?|behind|underperforms?)\b", change):
+            direction = -1
         metric = _terms(re.split(r"\b(?:including|excluding)\b", text)[0])
         year = _YEAR.search(text)
         month = _MONTH.search(text)

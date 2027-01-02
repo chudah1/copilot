@@ -118,12 +118,10 @@ def test_applied_fraction_requires_matching_physical_units(unit, eligible):
         readings=[dict(fact_id=f"fact{i}", metric=m, quantity=q, period="Q3", status="actual")
                   for i, m, q in [(1, "first tank", "600 litres"), (1, "second", "500 litres"),
                                   (2, "lab rejected", f"100 {unit}"), (3, "share", "80%")]])
-    checks = []
-    result = ai_monitor._parse_classification_response(
-        json.dumps(raw), conditions=terms, event=event, repairable=checks)
-    assert result.severity == "warning" and bool(checks) is eligible
+    assessment = ai_monitor.assess(raw, dict(conditions=terms, event=event))
+    assert assessment.result.severity == "warning" and bool(assessment.check) is eligible
     if eligible:
-        receipt = checks[0].confirm(json.dumps({"plan": raw["plan"]}))
+        receipt = assessment.check.confirm(json.dumps({"plan": raw["plan"]}))
         assert receipt["results"] == ["800"]
 
 
@@ -144,8 +142,7 @@ def test_fixed_credit_must_share_the_contract_period(period, eligible):
             dict(fact_id="fact2", metric=m, quantity=q, period="spring cohort", status="actual")
             for m, q in [("East", "100"), ("at", "$90"), ("West", "50"), ("at", "$60")]
         ] + [dict(fact_id="fact3", metric="Refunds", quantity="$300", period=period, status="actual")])
-    checks = []
-    ai_monitor._parse_classification_response(json.dumps(raw), conditions=terms, event=event, repairable=checks)
-    assert bool(checks) is eligible
+    assessment = ai_monitor.assess(raw, dict(conditions=terms, event=event))
+    assert bool(assessment.check) is eligible
     if eligible:
-        assert checks[0].confirm(json.dumps({"plan": raw["plan"]}))["results"] == ["78"]
+        assert assessment.check.confirm(json.dumps({"plan": raw["plan"]}))["results"] == ["78"]

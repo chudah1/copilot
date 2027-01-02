@@ -5,7 +5,8 @@ from calendar import month_name
 import re
 
 from app.services.alert_measurements import Extracted, Measurement, _span, extract_measurement
-from app.services.calculation_engine import Amount, Plan, Step, build_receipt, execute
+from app.services.calculation_decision import ConditionNotMet, build_receipt
+from app.services.calculation_engine import Amount, Plan, Step, execute
 from app.services.plan_identity import needs_reconstruction
 from app.services.calculation_rules import window_size
 from app.services.condition_verification import (
@@ -235,6 +236,12 @@ def _canonical_window(plan, window, text):
         # The written window determines how its individual observations
         # are aggregated. Never add percentages and present them as a mean.
         aliases["add"] = "rolling_average"
+    # A simple window has exactly one possible set of inputs. Use the
+    # ordered observations; execute and _shape check every period and metric.
+    if (len(plan.steps) == 1 and plan.outputs == ["s1"] and plan.steps[0].operation in aliases
+            and len(plan.steps[0].inputs) == window):
+        return Plan(steps=[Step(operation=aliases[plan.steps[0].operation],
+                                inputs=[f"r{i+1}" for i in range(window)])], outputs=["s1"])
     steps = [step.model_copy(update={"operation": aliases[step.operation]})
              if f"s{i}" == plan.outputs[0] and step.operation in aliases else step
              for i, step in enumerate(plan.steps, 1)]
@@ -381,6 +388,8 @@ def verify_plan(plan: Plan, measurement: dict | Extracted, *, conditions: dict[s
         if data is None:
             data = extract_measurement(measurement, conditions=conditions, facts=facts)
         return _verify_standard(plan, data, conditions, facts, compiled)
+    except ConditionNotMet:
+        raise
     except ValueError:
         # A numerical result alone never proves the roles. An alternative
         # proof must independently ground both the inputs and the exit.

@@ -32,10 +32,10 @@ def _proposal():
 
 def test_applied_rates_need_independent_multiplication_and_exact_operands():
     raw, ctx = _proposal()
-    checks = []
-    result = ai_monitor._parse_classification_response(json.dumps(raw), repairable=checks, **ctx)
+    assessment = ai_monitor.assess(raw, ctx)
+    result = assessment.result
     assert result.severity == "warning" and result.calculation is None
-    check, = checks
+    check = assessment.check
     assert "multiply" not in check.prompt and "percentage" not in check.prompt
     valid = formula("multiply r1 r2", "multiply s1 r3", "subtract s1 s2", "add s3 r4")
     receipt = check.confirm(json.dumps({"plan": valid}))
@@ -60,9 +60,9 @@ def test_applied_rate_recovery_cannot_supply_missing_proof(invalid):
     else:
         ctx["event"] = ctx["event"].replace("40 litres", "60 litres")
         rows[-1]["quantity"] = "60 litres"
-    checks = []
-    result = ai_monitor._parse_classification_response(json.dumps(raw), repairable=checks, **ctx)
-    assert result.severity == "warning" and result.calculation is None and not checks
+    assessment = ai_monitor.assess(raw, ctx)
+    result = assessment.result
+    assert result.severity == "warning" and result.calculation is None and not assessment.check
 
 
 def test_valid_ratios_and_derived_percentages_are_never_reinterpreted():

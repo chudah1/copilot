@@ -11,35 +11,42 @@ from pydantic import BaseModel, ConfigDict
 
 from app.schemas.calculation import CalculationReceipt
 from app.services.alert_measurements import Measurement, _span
+from app.services.calculation_decision import compare
 from app.services.calculation_engine import Amount, Plan, Step
-from app.services.calculation_rules import condition_references, references
-from app.services.condition_verification import _BEFORE, _terms
+from app.services.calculation_rules import compiled_terms, condition_references, references
+from app.services.condition_verification import _BEFORE, _YEAR, _terms
 from app.services.contract_scope import validate_scope
-from app.services.contract_terms import _FIRST_WINDOW, Terms, terms
+from app.services.contract_terms import _FIRST_WINDOW, Terms
+from app.services.currencies import CURRENCIES
 from app.services.figure_catalog import Figure, figures, masked
 from app.services.financial_report import needs_report
-from app.services.monitoring import OPERATORS
 from app.services.plan_operands import normalize_numbers, require_reported
 from app.services.quantity_math import Quantity, equivalent, evaluate
 from app.services.quantity_units import source_quantities
 from app.services.relative_change import validate_absolute_periods, validate_change
 from app.services.replacement_cost import replacement_baseline, validate_replacement
+from app.services.semantic_periods import verify_single_period
 
 
 _TOKEN = re.compile(r"\s*([a-z]+[0-9]*|[(),])")
 
 
-def compile_expression(expression: str, unit: str) -> Plan:
-    """Parse a closed grammar, never Python. Only the server creates step IDs."""
+def _tokens(expression: str):
     _require(0 < len(expression) <= 2048)
-    tokens, pos, steps = [], 0, []
+    tokens, pos = [], 0
     expression = expression.strip()
     while pos < len(expression):
         token = _TOKEN.match(expression, pos)
         _require(token)
         tokens.append(token[1])
         pos = token.end()
-    stream = iter(tokens)
+    return iter(tokens)
+
+
+def compile_expression(expression: str, unit: str, *, prior: str | None = None) -> Plan:
+    """Parse a closed grammar. Separate period inputs cannot alter the comparison."""
+    steps = []
+    stream = _tokens(expression)
 
     def emit(op, args):
         _require(len(steps) < 24)
@@ -84,7 +91,15 @@ def compile_expression(expression: str, unit: str) -> Plan:
             name = "percentage"
         return emit(name, args)
 
-    output = visit(0)
+    if prior is None:
+        output = visit(0)
+    else:
+        _require(unit in {"points", "%"})
+        current = visit(1)
+        _require(next(stream, None) is None)
+        stream = _tokens(prior)
+        previous = visit(1)
+        output = emit("points" if unit == "points" else "change", [current, previous])
     _require(next(stream, None) is None and steps)
     return Plan(steps=steps, outputs=[output])
 
@@ -277,7 +292,7 @@ def _bind(plan: Plan, ids: list[str], prior: set[str] | None, kind: str, signs: 
         groups[f"s{i}"] = set().union(*(groups[ref] for ref in step.inputs))
         steps.append(step.model_copy(update={"inputs": [slots.get(ref, ref) for ref in step.inputs]}))
     if kind != "level":
-        _require(steps and steps[-1].operation in {"subtract", "change"} and len(steps[-1].inputs) == 2)
+        _require(steps and steps[-1].operation in {"subtract", "change", "points"} and len(steps[-1].inputs) == 2)
         left, right = (groups[r] for r in plan.steps[-1].inputs)
         reverse = kind == "decrease" and steps[-1].operation == "subtract"
         previous, current = (left, right) if reverse else (right, left)
@@ -357,12 +372,11 @@ class Contract:
         left, right = (_bind(plan, ids, prior, kind, self.signs) for plan in plans)
         _require(equivalent(left, right, readings))
         result = evaluate(left, readings)
-        _require(result.unit == self.rule.unit)
         if self.rule.kind != "level" and result.unit == "%":
             _require(left.steps[-1].operation == right.steps[-1].operation == "change")
-            if self.rule.kind == "decrease":
-                result = Quantity(-result.value, result.unit)
-        if not OPERATORS[self.rule.operator](result.value, self.rule.value):
+        signed = compare(result, unit=self.rule.unit, limit=self.rule.value, operator=self.rule.operator,
+                         kind=self.rule.kind, prior_first=left.steps[-1].operation == "subtract")
+        if signed is None:
             return None
         unit = result.unit.partition("/")[0]
         inputs = []
@@ -374,7 +388,7 @@ class Contract:
             version=1, condition=self.sources[self.figures[self.rule.limit].key],
             threshold=self.rule.threshold, operator=self.rule.operator, kind=kind,
             unit=unit if unit in {"$", "€", "£", "%", "points"} else "number", unit_label=self.rule.label,
-            results=[str(Amount(result.value, unit, None).decimal())], inputs=inputs, plan=left,
+            results=[str(Amount(signed, unit, None).decimal())], inputs=inputs, plan=left,
         ).model_dump(exclude_none=True)
 
 
@@ -452,7 +466,7 @@ def _candidate(data, rule, constants, facts, written, catalog, duration, quantit
         # Conversion ratios and elapsed period lengths are metadata, not
         # forecasts. The unit must be independently parsed at this exact span.
         metadata = (q.unit == rule.unit and q.unit in {"day", "week", "month", "quarter", "year"}
-                    or "/" in q.unit and q.unit[0] not in "$£€"
+                    or "/" in q.unit and q.unit.partition("/")[0] not in CURRENCIES
                     and set(q.unit.split("/")) <= {v.unit for v in quantities.values()})
         _require(reading.status == "actual" or (reading.status == "other" and metadata))
         used.update(possible)
@@ -481,13 +495,20 @@ def prepare_contract(data: dict, context: dict) -> Contract | None:
         definition = " ".join(written.values())
         _require(len(_terms(definition) & _terms(event)) >= 2)
         catalog = figures(facts, "f")
-        currencies = {f.unit for f in catalog.values() if f.unit in {"$", "£", "€"}}
+        currencies = {f.unit for f in catalog.values() if f.unit in CURRENCIES}
         _require(len(currencies) <= 1)
         constants = figures(written, "c", currency=next(iter(currencies), None))
-        rule = terms(conditions, written, constants)
-        if not rule or not 2 <= len(catalog) <= 32:
+        rule = compiled_terms(context, written, constants)
+        if not rule:
             return None
-        _require(not re.search(r"\b(?:19|20)\d{2}\b", event))
+        if _YEAR.search(event):
+            _require(rule.kind == "level" and data["basis"] != "breach")
+            verify_single_period(written, facts)
+            # A year in a date is metadata, not an operand or an exclusion.
+            catalog = {r: f for r, f in catalog.items() if not (
+                _YEAR.fullmatch(f.quote) and re.search(r"\b(?:in|for|during|of)\s+$", facts[f.key][:f.start], re.I)
+            )}
+        _require(2 <= len(catalog) <= 32)
         validate_scope(written, facts, rule, why=conditions[0] or "")
         if rule.kind != "level":
             _require(rule.unit != "points" and re.search(

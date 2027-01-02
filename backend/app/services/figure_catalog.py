@@ -1,10 +1,12 @@
 """Inventory source spans before asking a reader to assign financial roles."""
+from calendar import month_abbr, month_name, monthrange
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import re
 from unicodedata import category
 
 from app.services.condition_verification import _MONTH, _SCALE, _YEAR
+from app.services.currencies import CURRENCIES, CURRENCY_CODES, CURRENCY_SYMBOLS
 from app.services.plan_operands import _tokens
 
 
@@ -16,6 +18,7 @@ class Figure:
     quote: str
     value: Fraction
     unit: str
+    column: str | None = None
 
 
 _DENOMINATORS = {"half": 2, "halves": 2, "third": 3, "quarter": 4, "fourth": 4, "fifth": 5,
@@ -23,25 +26,68 @@ _DENOMINATORS = {"half": 2, "halves": 2, "third": 3, "quarter": 4, "fourth": 4, 
 _PART = re.compile(r"[\s-]+((?:quarter(?=\s+of\b))|" +
                    "|".join(k for k in _DENOMINATORS if k != "quarter") + r")s?\b(?![ -](?:quarter|year|month))", re.I)
 _SLASH = re.compile(r"\s*/\s*(\d+)\b")
+_MONTHS = {name.lower(): i for names in (month_name, month_abbr) for i, name in enumerate(names) if i}
+_MONTH_LABEL = r"\b(?:" + "|".join(_MONTHS) + r")\b"
+_COLUMNS = re.compile(rf"({_MONTH_LABEL})\s*/\s*({_MONTH_LABEL})\s*,?\s+respectively\s*:", re.I)
+_CELL = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+_RANGE = re.compile(rf"({_MONTH_LABEL})\s+(\d{{1,2}})\s*[-–—]\s*(\d{{1,2}})\b", re.I)
+_PERCENTILE = re.compile(r"\d{1,3}(?:st|nd|rd|th)\s+percentile\b", re.I)
+_DURATION = re.compile(r"\s+\d+[-‑‐](?:second|minute|hour|day|week|month|quarter|year)\b", re.I)
+_MINOR = re.compile(r"\s+cents?\b", re.I)
 _REFERENCE = re.compile(r"\[\s*(?:[fcrs]\d+|(?:fact|must|break)\d+)\s*[:\]]", re.I)
-_SIGN = re.compile(r"(?:[+−–—($£€-]|\b(?:minus|negative|USD|EUR|GBP|JPY|CAD|AUD|INR|CNY))\s*$", re.I)
+_SIGN = re.compile(rf"(?:[+−–—({CURRENCY_SYMBOLS}-]|\b(?:minus|negative|{CURRENCY_CODES}))\s*$", re.I)
+_MONEY = re.compile(rf"([{CURRENCY_SYMBOLS}]|{CURRENCY_CODES}\b)\s*", re.I)
 _EXTRA = re.compile(
     r"\w|[.,]\d|[%‰‱⁄]|\s*/\s*\d|\s+\d|\s+(?:hundreds?|thousands?|millions?|billions?|trillions?|"
-    r"cents?|per[ -]cent|percent(?:age)?|bps|basis points?|dollars?|pounds?|euros?|USD|EUR|GBP)\b", re.I)
+    rf"cents?|per[ -]cent|percent(?:age)?|bps|basis points?|dollars?|pounds?|euros?|{CURRENCY_CODES})\b", re.I)
 
 
-def _read(source: str, currency: str | None, mass: bool):
+def _calendar_ranges(source):
+    """Only an inclusive schedule supplies a duration. Its endpoints are never operands."""
+    next_day = None
+    for match in _RANGE.finditer(source):
+        month, first, last = _MONTHS[match[1].lower()], int(match[2]), int(match[3])
+        tail = source[match.end():]
+        if (not 1 <= first <= last <= monthrange(2000, month)[1] or _EXTRA.match(tail)
+                or re.match(r"\s+exclusive\b", tail, re.I)):
+            raise ValueError("Invalid date range")
+        inclusive = (month, first) == next_day or re.match(r"\s+inclusive\b", tail, re.I)
+        next_day = (month, last + 1) if inclusive else None
+        yield match, last - first + 1 if inclusive else None
+
+
+def _read(source: str, currency: str | None, mass: bool, columns, data_start):
     consumed = 0
+    ranges = {m.start(2): (m, days) for m, days in _calendar_ranges(source)}
+    column = None
     for start, end, value, unit in _tokens(source):
         if start < consumed:  # denominator of a single exact fraction
             continue
+        if start in ranges:
+            date, days = ranges[start]
+            consumed = date.end()
+            if days is not None:
+                yield date.start(), date.end(), Fraction(days), "day", None
+            continue
         literal = source[start:end]
-        if (_SIGN.search(source[:start]) or value < 0 or re.match(r"[$£€]?\s*[+-]", literal)
-                or (literal.startswith(("$", "£", "€")) and (unit != literal[0] or literal.lower().endswith("x")))
+        money = _MONEY.match(literal)
+        if (_SIGN.search(source[:start]) or value < 0 or literal.startswith(("+", "-"))
+                or (money and (unit != money[1].upper() or literal.lower().endswith("x")
+                               or literal[money.end():].startswith(("+", "-"))))
                 or len(re.findall(r"\d", literal)) > 24):
             raise ValueError("Ambiguous source number")
+        if literal.isdigit() and value <= 100 and _PERCENTILE.match(source, start):
+            continue
         part = _PART.match(source, end)
         slash = _SLASH.match(source, end)
+        if columns and start >= data_start and slash and re.match(r"\s+/\s+\d", source[end:]):
+            if column or not _CELL.fullmatch(literal):
+                raise ValueError("Ambiguous column count or scale")
+            yield start, end, value, unit, columns[0]
+            column = columns[1]
+            continue
+        if column and (not _CELL.fullmatch(literal) or part or slash or re.match(r"\s+of\b", source[end:], re.I)):
+            raise ValueError("Ambiguous column or fraction")
         if part or slash:
             if unit != "number" or value.denominator != 1 or (slash and not literal.isdigit()):
                 raise ValueError("Invalid fraction numerator")
@@ -52,13 +98,16 @@ def _read(source: str, currency: str | None, mass: bool):
             else:
                 denominator, end = _DENOMINATORS[part[1].lower()], part.end()
             value, unit = value / denominator, "fraction"
-        if unit == "number" and currency == "$" and (minor := re.compile(r"\s+cents?\b", re.I).match(source, end)):
+        if unit == "number" and currency == "$" and (minor := _MINOR.match(source, end)):
             end, value, unit = minor.end(), value / 100, "$"
         weight = mass and unit == "number" and re.match(r"\s+pounds?\s+(?:per|of|to the)\b", source[end:], re.I)
-        if end - start > 120 or (_EXTRA.match(source, end) and not weight):
+        if end - start > 120 or (_EXTRA.match(source, end) and not weight and not _DURATION.match(source, end)):
             raise ValueError("Incomplete or unsupported quantity")
         consumed = end
-        yield start, end, value, unit
+        yield start, end, value, unit, column
+        column = None
+    if column:
+        raise ValueError("Missing second column")
 
 
 def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None) -> dict[str, Figure]:
@@ -67,15 +116,28 @@ def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None
         raise ValueError("Invalid figure catalog")
     result = {}
     mass = any(re.search(r"\bpounds?\s+(?:per|to the)\s+[a-z]", s, re.I) for s in sources.values())
+    if currency is None and prefix == "f" and set(re.findall(r"[$£€]", " ".join(sources.values()))) == {"$"}:
+        currency = "$"
+    columns = None
     for key, source in sources.items():
         if (len(source) > 4000 or len(source.lower()) != len(source) or _REFERENCE.search(source)
                 or re.search(r"(?<!\d)\.\d", source)
-                or any(category(ch) == "Sc" and ch not in "$£€" for ch in source)):
+                or any(category(ch) == "Sc" and ch not in CURRENCY_SYMBOLS for ch in source)):
             raise ValueError("Invalid figure source")
-        for start, end, value, unit in _read(source, currency, mass):
+        data_start = 0
+        for heading in _COLUMNS.finditer(source):
+            if columns or _MONTHS[heading[1].lower()] == _MONTHS[heading[2].lower()]:
+                raise ValueError("Ambiguous period heading")
+            columns = heading.groups()
+            data_start = heading.end()
+        for start, end, value, unit, column in _read(source, currency, mass, columns, data_start):
+            # Extra currencies can cancel in the report. They cannot become
+            # a money result the public receipt cannot represent.
+            if prefix == "c" and unit in CURRENCIES and unit not in {"$", "£", "€"}:
+                raise ValueError("Unsupported written currency")
             if len(result) >= 64:
                 raise ValueError("Too many source quantities")
-            result[f"{prefix}{len(result) + 1}"] = Figure(key, start, end, source[start:end], value, unit)
+            result[f"{prefix}{len(result) + 1}"] = Figure(key, start, end, source[start:end], value, unit, column)
     return result
 
 

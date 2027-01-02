@@ -3,14 +3,15 @@ from calendar import month_abbr, month_name
 from fractions import Fraction
 import re
 
+from app.services.currencies import CURRENCIES as _CURRENCIES
 from app.services.figure_catalog import Figure
+from app.services.plan_operands import normalize_numbers
 from app.services.quantity_math import Quantity, _dimensions
 from app.services.quantity_units import _COUNT, _DURATION, _MASS, _PER, _PHRASE, _unit, source_quantities
 
 
-_CURRENCIES = {"$", "£", "€"}
 _MONTH = r"\b(?:" + "|".join((*month_abbr[1:], *month_name[1:])) + r")\b\.?"
-_CALENDAR = re.compile(rf"(?:{_MONTH}|\b(?:quarter|q|fy))\s*$", re.I)
+_CALENDAR = re.compile(rf"(?:{_MONTH}|\b(?:q|fy))\s*$", re.I)
 _DATE = re.compile(rf"\s+{_MONTH}", re.I)
 _ANNUAL = re.compile(r"\b(?:annual(?:ly)?(?! (?:report|meeting))|yearly|(?:twelve|12)[ -]months?)\b", re.I)
 _PERIOD = re.compile(r"\s+(?:(?:a|an|each|every)\s+)(day|week|month|year|hour|minute|second)\b"
@@ -22,10 +23,100 @@ _DAYS = re.compile(r"\s+(?:of (?:those|these|the) |(?:[a-z]+[ -]){1,2})days?\b",
 _SAME_BASIS = re.compile(r"\bsame (daily|weekly|monthly|yearly)(?: [a-z]+){0,2} basis\b", re.I)
 _PERIOD_NAMES = {"daily": "day", "weekly": "week", "monthly": "month", "yearly": "year"}
 _ENERGY_SCALE = {"Wh": 1, "kWh": 10**3, "MWh": 10**6, "GWh": 10**9, "TWh": 10**12}
+_CLOCK_SCALE = {"second": 1, "half-minute": 30, "minute": 60, "half-hour": 1800, "hour": 3600}
+_HALF = re.compile(r"(?:paid\s+)?half[- ](minute|hour)\b", re.I)
 _ENERGY = re.compile(r"(?:(?i:gross|net)\s+)?([kMGT]?Wh)\b")
 _TIME = re.compile(r"\b(" + "|".join(sorted(_DURATION)) + r")s?\b", re.I)
 _AT_PRICE = re.compile(rf"\s+({_PHRASE})\s+at\s+", re.I)
 _ADJUSTMENT = re.compile(rf"\s+{_PHRASE}\s+and\s+", re.I)
+_CONTRAST = re.compile(r"\s*,?\s*(?:(?:up|down)\s+from|versus|vs\.?|compared (?:with|to))\s+", re.I)
+_SERIES = re.compile(r"\s+(?:in|for|during) the (?:first|second|third|fourth|last)"
+                     r"(?: (?:day|week|month|quarter|year|half))?\s*,?\s+(?:and\s+)?", re.I)
+
+
+def rate_label(limit: Figure, sources: dict[str, str], numerator: str, denominator: str) -> str:
+    """Preserve a written 'units a day' basis only when it matches both dimensions."""
+    rate = _PER_PERIOD.match(sources[limit.key], limit.end)
+    if not rate or _atom(rate[1]) != numerator or rate[2].lower() != denominator:
+        raise ValueError("Unverified rate label")
+    return f"{rate[1]} per {denominator}"
+
+
+def shared_unit(figure: Figure, source: str, catalog: dict[str, Figure]) -> str | None:
+    """Parallel periods and direct contrasts can omit a unit, never a scale."""
+    if figure.unit != "number" or not re.match(r"(?:[,.;]|$|\s+(?:at|in|on|for|during|last|a year)\b)",
+                                                source[figure.end:], re.I):
+        return None
+    previous = [f for f in catalog.values() if f.key == figure.key and f.end < figure.start]
+    if not previous or previous[-1].unit != "number":
+        return None
+    end = figure.start
+    for prior in reversed(previous):
+        if prior.unit != "number":
+            return None
+        gap = source[prior.end:end]
+        label = _COUNT.match(gap)
+        tail = gap[label.end():] if label else gap
+        if label and (_CONTRAST.fullmatch(tail) or _SERIES.fullmatch(tail)):
+            return label[1]
+        if not _SERIES.fullmatch(tail):
+            return None
+        end = prior.start
+    return None
+
+
+def check_count_basis(plan, ids, quantities, catalog, sources, basis):
+    """Tie a per-item price to the counted population, not just any scalar divisor."""
+    if plan.steps[-1].operation != "divide":
+        raise ValueError("Expected a price per item")
+    refs = {f"r{i}": {ref} for i, ref in enumerate(ids, 1)}
+    for i, step in enumerate(plan.steps, 1):
+        refs[f"s{i}"] = set().union(*(refs[r] for r in step.inputs))
+    denominator = refs[plan.steps[-1].inputs[1]]
+    if not all(quantities[r].unit == "number" for r in denominator):
+        raise ValueError("Expected a count")
+    words = set(basis.lower().split())
+    labels = []
+    for ref in ids:
+        if ref not in denominator:
+            continue
+        fig = catalog[ref]
+        source = sources[fig.key]
+        noun = _COUNT.match(source, fig.end) or re.search(
+            rf"\b({_PHRASE})\s+(?:total(?:l)?ed|were|stood at|reached)\s+$", source[:fig.start], re.I)
+        if noun:
+            labels.append(set(_unit(noun[1]).split()))
+    # An opening count can anchor unlabelled movements in the same balance,
+    # but a bare second divisor cannot borrow its neighbour's population.
+    if len(labels) != len(denominator):
+        divisor = plan.steps[-1].inputs[1]
+        if not divisor.startswith("s"):
+            raise ValueError("Missing count population")
+        step = plan.steps[int(divisor[1:]) - 1]
+        # A subset stated as "of which" is in the parent count's unit.
+        # Both readers must subtract that subset from the cited total.
+        if step.operation == "subtract" and all(r.startswith("r") for r in step.inputs):
+            total, part = (catalog[ids[int(r[1:]) - 1]] for r in step.inputs)
+            if total.key == part.key and total.end < part.start:
+                gap = sources[total.key][total.end:part.start]
+                if (label := _COUNT.match(gap)) and _unit(label[1]) == basis.split()[-1] and re.fullmatch(
+                        r"\s*,?\s+of (?:which|those|these)\s+", gap[label.end():], re.I):
+                    return
+        if (step.operation != "average" or len(step.inputs) != 2 or len(labels) != 1
+                or not (refs[step.inputs[0]] & refs[step.inputs[1]])):
+            raise ValueError("Unverified count movement")
+    if labels and all(words <= label for label in labels):
+        return
+    # A partition can be described as counts of deliveries rather than
+    # items. Require its distinct subgroup labels in the written definition.
+    definition = " ".join(v.lower() for k, v in sources.items() if k.startswith("must"))
+    if len(labels) == len(denominator) > 1:
+        common = set.intersection(*labels)
+        groups = [label - common for label in labels]
+        if (common & words and len({frozenset(group) for group in groups}) == len(groups)
+                and all(group and group <= set(re.findall(r"[a-z]+", definition)) for group in groups)):
+            return
+    raise ValueError("Unverified count population")
 
 
 def _atom(name: str) -> str:
@@ -59,7 +150,12 @@ def _currency_unit(source: str, figure: Figure, parsed: str, annual_flow: bool) 
         base = _atom(rate[1])
         if energy := _ENERGY.match(rate[1]):
             base = energy[1]  # Preserve the source's case-sensitive SI prefix.
+        elif half := _HALF.fullmatch(rate[1]):
+            base = "half-" + half[1].lower()
         elif duration := _TIME.search(rate[1]):
+            if len(_TIME.findall(rate[1])) != 1 or re.search(
+                    r"\d|\b(?:half|quarter)[ -]", normalize_numbers(rate[1]), re.I):
+                raise ValueError("Ambiguous time denominator")
             base = duration[1].lower()
         return figure.unit + "/" + base
     if parsed != figure.unit:  # Direct comparison with a previously stated rate.
@@ -78,6 +174,8 @@ def _currency_unit(source: str, figure: Figure, parsed: str, annual_flow: bool) 
 def _local_unit(figure: Figure, source: str, parsed: str, annual_flow: bool) -> str:
     """Additional local forms not encoded by the basic per-unit parser."""
     before, after = source[:figure.start], source[figure.end:]
+    if figure.column and re.match(r"\s+/\s+\d", after):
+        return parsed  # The slash separates period columns, not units.
     if "/" not in parsed and _RATE.match(after):
         raise ValueError("Unresolved rate")
     if figure.unit in _CURRENCIES:
@@ -90,6 +188,7 @@ def _local_unit(figure: Figure, source: str, parsed: str, annual_flow: bool) -> 
         return parsed
     if figure.unit == "number":
         if (_CALENDAR.search(before) or _DATE.match(after)
+                or (re.search(r"\bquarter\s*$", before, re.I) and re.fullmatch("[1-4]", figure.quote))
                 or re.fullmatch(r"(?:19|20)\d{2}", figure.quote)):
             raise ValueError("Calendar label is not a measurement")
         if conversion := _CONVERSION.match(after):
@@ -196,27 +295,62 @@ def _parallel_durations(selected, sources, local):
             continue
         verb = re.search(r"\b([a-z]+)\s*$", text[:prior.start], re.I)
         repeated = verb and re.search(rf"\b{verb[1]}\s*$", between, re.I)
-        scope = re.match(r"\s+(in|at|for|from)\b", text[fig.end:], re.I)
+        scope = re.match(r"\s+(in|at|for|from|by)\b", text[fig.end:], re.I)
         if repeated or (scope and re.search(rf"\b{scope[1]}\b.+\band\s*$", between, re.I)):
             local[ref] = duration
 
 
-def _energy_basis(values, limit_id):
-    """Use the limit's energy unit, then an explicit price basis, then a reported amount."""
+def _rescale(values, limit_id):
+    """Convert exact SI denominations and clock units, keeping the written limit's basis."""
     units = [values[limit_id].unit, *(q.unit for q in values.values() if "/" in q.unit),
              *(q.unit for q in values.values())]
-    target = next((name for unit in units for name in unit.split("/") if name in _ENERGY_SCALE), None)
-    if not target:
-        return
+    energy = next((name for unit in units for name in unit.split("/") if name in _ENERGY_SCALE), None)
+    clocks = {name for unit in units for name in unit.split("/") if name in _CLOCK_SCALE and "-" not in name}
+    clock = values[limit_id].unit.split("/")[-1]
+    if clock not in _CLOCK_SCALE:
+        clock = min(clocks, key=_CLOCK_SCALE.get, default="second")
     for ref, q in values.items():
         parts = q.unit.split("/")
         for i, part in enumerate(parts):
-            if part in _ENERGY_SCALE and part != target:
-                scale = Fraction(_ENERGY_SCALE[part], _ENERGY_SCALE[target])
-                parts[i] = target
-                unit = "/".join(parts)
-                _dimensions(unit)
-                values[ref] = Quantity(q.value * scale if i == 0 else q.value / scale, unit)
+            if part in _ENERGY_SCALE:
+                target, scale = energy, Fraction(_ENERGY_SCALE[part], _ENERGY_SCALE[energy])
+            elif part in _CLOCK_SCALE:
+                target, scale = clock, Fraction(_CLOCK_SCALE[part], _CLOCK_SCALE[clock])
+            else:
+                continue
+            if part == target:
+                continue
+            parts[i] = target
+            unit = "/".join(parts)
+            _dimensions(unit)
+            q = values[ref] = Quantity(q.value * scale if i == 0 else q.value / scale, unit)
+
+
+def _price_basis(figures, sources, local, limit_id):
+    """Only a corroborated rate can fill an elided denominator."""
+    reported = {u for r, u in local.items() if r.startswith("f") and "/" in u}
+    for ref, unit in local.items():
+        if unit not in _CURRENCIES:
+            continue
+        fig = figures[ref]
+        source = sources[fig.key]
+        if ref == limit_id and re.search(r"\b(?:this|that|the same) (?:rate|price|cost|margin|spread|amount)\b",
+                                         source[:fig.start], re.I):
+            matching = [f for f in figures.values() if f.key.startswith("must")
+                        and f.unit == unit and f.value == fig.value]
+            if len(matching) == 1:
+                definition = matching[0]
+                text = sources.get(definition.key, "")
+                if text[definition.start:definition.end] != definition.quote:
+                    raise ValueError("Unverified written rate")
+                basis = _currency_unit(text, definition, unit, False)
+                if basis in reported:
+                    local[ref] = basis
+        elif article := re.match(r"\s+an? ([a-z-]+)(?=\s+(?:before|after|and|for|on)\b|[.,;]|$)",
+                                 source[fig.end:], re.I):
+            basis = unit + "/" + _unit(article[1])
+            if basis in reported:
+                local[ref] = basis
 
 
 def inferred_quantities(figures: dict[str, Figure], sources: dict[str, str],
@@ -233,6 +367,16 @@ def inferred_quantities(figures: dict[str, Figure], sources: dict[str, str],
     annual = parsed[limit_id].unit == "year"
     local = {ref: _local_unit(f, sources[f.key], parsed[ref].unit, annual)
              for ref, f in selected.items()}
+    for ref, f in selected.items():
+        if local[ref] == "number" and (shared := shared_unit(f, sources[f.key], selected)):
+            local[ref] = _atom(shared)
+        elif local[ref] == "number" and "/" in local[limit_id]:
+            # A source can name the numerator of a daily rate without
+            # itself quoting a rate. Do not infer one from an unlabelled count.
+            noun = _COUNT.match(sources[f.key], f.end)
+            if noun and _atom(noun[1]) == local[limit_id].partition("/")[0]:
+                local[ref] = _atom(noun[1])
+    _price_basis(figures, sources, local, limit_id)
     _shared_basis(selected, sources, local)
     _parallel_rates(selected, sources, local)
     _parallel_durations(selected, sources, local)
@@ -247,5 +391,5 @@ def inferred_quantities(figures: dict[str, Figure], sources: dict[str, str],
             raise ValueError("Unsupported measurement unit")
         _dimensions(unit)
         values[ref] = Quantity(value, unit)
-    _energy_basis(values, limit_id)
+    _rescale(values, limit_id)
     return values
