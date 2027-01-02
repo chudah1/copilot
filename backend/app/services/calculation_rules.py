@@ -8,7 +8,7 @@ import re
 
 from app.services.condition_verification import _Test, _test
 
-VERSION = 2
+VERSION = 3
 _WINDOW = re.compile(r"\b(?:combined|sum|add up|rolling|trailing|together|aggregate\w*|"
                      r"(?:total\w*|average\w*|mean)\b.*\b(?:over|across)|"
                      r"(?:quarters?|months?|years?)\s+(?:total|average))\b")
@@ -129,7 +129,7 @@ def compiled_terms(context, written, constants):
     conditions = context["conditions"]
     stored = context.get("calculation_rules")
     if not _current(conditions, stored) or any(
-            f.unit == "$" and f.quote.lower().endswith(("cent", "cents")) for f in constants.values()):
+            f.quote.lower().endswith(("cent", "cents", "penny", "pence")) for f in constants.values()):
         # Includes legacy subunit quotes (e.g. cents) that require the report currency.
         return terms(conditions, written, constants)
     rule = _restore(stored["exit"])

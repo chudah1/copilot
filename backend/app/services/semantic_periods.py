@@ -31,6 +31,7 @@ _QUARTER = re.compile(
 )
 _RELATIVE = re.compile(r"\b(this|current|last|prior|previous|preceding) (quarter|month|year)\b")
 _NAMED_PERIOD = re.compile(rf"\b(this|current|last|prior|previous|preceding) ({_MONTH})(?: quarter)?\b")
+_MONTH_QUARTER = re.compile(rf"\b(?:(last|prior|previous|preceding) )?({_MONTH}) quarter\b")
 _DATED_YEAR = re.compile(rf"\b(?:in|for|during|year|fy|q[1-4])\s+({_YEAR.pattern})")
 _SEPARATOR = re.compile(r"[,;](?!\d)|\b(?:and|but|while|whereas|versus|vs)\b")
 
@@ -101,6 +102,26 @@ def _comparison_window(rule: WrittenExit, text: str) -> None:
         _quarters(text, 2)
 
 
+def _paired_quarter(rule, sources, facts):
+    """A bare quarter heading can pair with last year's explicit same quarter."""
+    if rule.cadence != "quarter" or not _YOY.search((rule.definition + " " + rule.condition).lower()):
+        return None
+    headings = []
+    for key, sentence in sources.items():
+        if not key.startswith("fact"):
+            continue
+        source = sentence.lower()
+        if (_YEAR.search(source) or _RELATIVE.search(source) or _NAMED_QUARTER.search(source)
+                or re.search(r"\b(?:next|upcoming|future|earlier|ago|following|this|current)\b", source)):
+            return None
+        for m in _MONTH_QUARTER.finditer(source):
+            headings.append((key, _MONTHS[m[2]], bool(m[1])))
+    if (len(headings) == 2 and {h[0] for h in headings} == facts and len(facts) == 2
+            and headings[0][1] == headings[1][1] and headings[0][2] != headings[1][2]):
+        return next(key for key, _, prior in headings if not prior)
+    return None
+
+
 def _period_roles(source, entries, years):
     """Bind dates locally, whether they precede or follow each observation."""
     markers = [(m.start(), m[1] in {"this", "current"})
@@ -141,6 +162,7 @@ def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str,
     text = " ".join(s.lower() for key, s in sources.items() if key in facts)
     _comparison_window(rule, text)
     years = set(_DATED_YEAR.findall(text))
+    paired_current = _paired_quarter(rule, sources, facts)
     # A named heading governs following observations until another heading.
     # A local comparison overrides that heading, never a reader-supplied date.
     last = None
@@ -151,6 +173,8 @@ def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str,
         entries = [(r, f) for r, f in catalog.items() if r in used and f.key == key]
         source = sentence.lower()
         heading, local = _period_roles(source, entries, years)
+        if key == paired_current and heading is None and not local:
+            heading = True
         if heading is not None or local:
             last = heading
         roles = {}

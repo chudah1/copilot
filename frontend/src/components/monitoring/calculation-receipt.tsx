@@ -24,10 +24,11 @@ function amount(value: string, { unit, unit_label, threshold, basis }: Calculati
   const raw = Number(value);
   const magnitude = bps ? raw * 100 : raw;
   const limit = Number(threshold.replaceAll(",", "").match(/-?\d+(?:\.\d+)?/)?.[0]);
-  const suffix = basis ? ` per ${unit}${basis.toLocaleString("en-GB")}` : unit_label ? ` ${unit_label}` : "";
+  const prefix = /^[A-Z]{3}$/.test(unit) ? `${unit} ` : unit;
+  const suffix = basis ? ` per ${prefix}${basis.toLocaleString("en-GB")}` : unit_label ? ` ${unit_label}` : "";
   const format = (number: string, asBps: boolean) => asBps ? `${number} bps`
     : unit === "%" ? `${number}%` : unit === "points" ? `${number} percentage points`
-    : (unit === "number" ? number : unit + number) + suffix;
+    : (unit === "number" ? number : prefix + number) + suffix;
   if (magnitude === 0 && /^-?0+(?:\.0+)?(?:E[+-]?\d+)?$/.test(value)) return format("0", bps);
   if (!Number.isFinite(magnitude) || Math.abs(magnitude) > Number.MAX_SAFE_INTEGER || magnitude === 0) {
     return format(value, false);
@@ -51,8 +52,8 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
   const receipt = event.calculation;
   if (event.severity !== "thesis_breaking" || receipt?.version !== 1) return null;
 
-  const { inputs, results, plan, threshold, operator, kind, basis } = receipt;
-  const scale = basis ? basis.toLocaleString("en-GB") : "";
+  const { inputs, results, plan, threshold, operator, kind } = receipt;
+  const multiplier = (receipt.scale ?? receipt.basis)?.toLocaleString("en-GB");
   const factors = inputs.filter(input => input.metric === "Written factor");
   const reported = inputs.filter(input => input.metric !== "Written factor");
   const terms = new Map(inputs.map((input, i) => {
@@ -77,7 +78,7 @@ export function CalculationDetails({ event }: { event: Pick<MonitoringEvent, "se
         <p>{receipt.condition}</p>
         {plan.outputs.map((ref, i) => (
           <div key={ref} className="tabular-nums">
-            <p>{basis ? `${terms.get(ref)} × ${scale}` : terms.get(ref)?.replace(/^\((.*)\)$/, "$1")}</p>
+            <p>{multiplier ? `${terms.get(ref)} × ${multiplier}` : terms.get(ref)?.replace(/^\((.*)\)$/, "$1")}</p>
             <p className="font-medium">{resultLabel[kind]}: {amount(results[i], receipt)} · {comparison[operator]} {threshold}</p>
           </div>
         ))}

@@ -4,6 +4,7 @@ from decimal import Decimal
 import re
 
 from app.services.alert_measurements import Measurement, _metric_span, _span
+from app.services.currencies import CURRENCIES
 from app.services.condition_verification import (
     _ANNUAL, _MONTH, _QUANTITY, _QUARTER, _YEAR, _comparison, _quarter_number, _terms, _test, _value,
 )
@@ -113,7 +114,7 @@ def bind_predicate(test: Measurement, conditions: dict[str, str]) -> Predicate:
         _require(sum(k.startswith("must") and bool(_test(v, stop=False)) for k, v in text.items()) == 1)
         operator = _INVERSE.get(rule.op)
         _require(operator)
-        _linked_exit(text[test.condition_id], stop, operator, _normalize(test.threshold), rule.unit in {"$", "£", "€"})
+        _linked_exit(text[test.condition_id], stop, operator, _normalize(test.threshold), rule.unit in CURRENCIES)
         if _QUANTITY.search(stop):
             exit_rule = _rule(stop, stop=True)
             _require((exit_rule.threshold, exit_rule.unit, exit_rule.direction, exit_rule.count,

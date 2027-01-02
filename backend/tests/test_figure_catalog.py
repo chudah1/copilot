@@ -61,8 +61,68 @@ def test_currency_prefix_is_part_of_the_cited_amount(prefix):
     fig = catalog["f1"]
     assert (fig.quote, fig.unit, fig.value) == (quote, prefix.strip(), 2_350_000)
     assert masked(source, catalog)["fact1"] == f"Collections totalled [f1:{prefix.strip()}]."
-    with pytest.raises(ValueError, match="Unsupported written currency"):
-        figures({"break1": f"I sell below {quote}."}, "c")
+    limit = figures({"break1": f"I sell below {quote}."}, "c")["c1"]
+    assert (limit.quote, limit.unit, limit.value) == (quote, fig.unit, fig.value)
+
+
+@pytest.mark.parametrize("prefix,code", [
+    ("R$", "BRL"), ("US$", "USD"), ("A$", "AUD"), ("C$", "CAD"),
+    ("HK$", "HKD"), ("NZ$", "NZD"), ("S$", "SGD"),
+])
+def test_compound_currency_designators_keep_their_exact_quote_and_match_only_their_code(prefix, code):
+    facts = {"fact1": f"Sales were {prefix}1.25m, compared to $800."}
+    catalog = figures(facts, "f")
+    limit = figures({"break1": f"Sales below {code} 1,250,000."}, "c")["c1"]
+    assert (catalog["f1"].value, catalog["f1"].unit) == (limit.value, code)
+    assert limit.unit == code and catalog["f2"].unit == "$"
+    assert catalog["f1"].quote == f"{prefix}1.25m"
+    assert masked(facts, catalog)["fact1"] == f"Sales were [f1:{code}], compared to [f2:$]."
+
+
+def test_currency_code_does_not_swallow_a_verb_or_unrelated_number():
+    facts = {"fact1": "Try 20 samples, then try 5 more costing TRY 150 or usd 5."}
+    assert [(f.quote, f.unit) for f in figures(facts, "f").values()] == [
+        ("20", "number"), ("5", "number"), ("TRY 150", "TRY"), ("usd 5", "USD")]
+
+
+@pytest.mark.parametrize("scale,factor", [
+    ("crore", 10**7), ("lakhs", 10**5), ("bn", 10**9), ("mn", 10**6), ("k", 1000),
+])
+def test_currency_scale_is_never_dropped_or_applied_to_the_physical_quantity(scale, factor):
+    quote = f"INR 500 {scale}"
+    source = {"fact1": f"We sold 120 parcels for {quote}."}
+    amounts = figures(source, "f")
+    assert (amounts["f1"].quote, amounts["f1"].value) == ("120", 120)
+    assert (amounts["f2"].quote, amounts["f2"].value) == (quote, 500 * factor)
+    assert masked(source, amounts)["fact1"] == "We sold [f1:number] parcels for [f2:INR]."
+
+
+def test_minor_amounts_require_a_compatible_major_currency():
+    sterling = figures({"break1": "Cost above 2.5 pence."}, "c", currency="GBP")["c1"]
+    assert (sterling.quote, sterling.value, sterling.unit) == ("2.5 pence", Fraction(1, 40), "£")
+    facts = {"fact1": "Sales were C$30 and fees were 12 cents per item."}
+    assert [f.unit for f in figures(facts, "f").values()] == ["CAD", "CAD"]
+    with pytest.raises(ValueError):
+        figures({"break1": "Cost above 5 euro cents."}, "c", currency="USD")
+    with pytest.raises(ValueError):
+        figures({"fact1": "Sales were R$30 and fees were 12 cents per item."}, "f")
+
+
+@pytest.mark.parametrize("suffix", ["euro cents", "euro cent", "eurocents"])
+def test_explicit_minor_amounts_are_exact_and_mask_the_entire_unit(suffix):
+    quote = f"0.9 {suffix}"
+    source = {"break1": f"Cost above {quote} per item."}
+    catalog = figures(source, "c")
+    fig = catalog["c1"]
+    assert (fig.quote, fig.unit, fig.value) == (quote, "€", Fraction(9, 1000))
+    assert masked(source, catalog)["break1"] == "Cost above [c1:€] per item."
+    assert figures({"fact1": "Cost was EUR 0.009 per item."}, "f")["f1"].unit == fig.unit
+
+
+@pytest.mark.parametrize("invalid", ["ZZ$3", "USD R$3", "R$-3", "US$5%", "R$4 euro cents", "€5 cents"])
+def test_malformed_currency_is_never_read_as_an_unqualified_amount(invalid):
+    with pytest.raises(ValueError):
+        figures({"fact1": f"Costs totalled {invalid}."}, "f")
 
 
 def test_minor_units_only_when_currency_is_bound_and_physical_weights_need_a_basis():

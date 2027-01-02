@@ -150,12 +150,13 @@ export interface ConfirmDecompositionRequest {
 export interface CalculationReceipt {
   version: 1;
   basis?: number | null;
+  scale?: number | null;
   unit_label?: string | null;
   condition: string;
   threshold: string;
   operator: "<" | "<=" | ">" | ">=" | "==";
   kind: "level" | "increase" | "decrease";
-  unit: "$" | "£" | "€" | "number" | "%" | "points";
+  unit: string; // "number", "%", "points", or the verified source currency (code or symbol).
   results: string[];
   inputs: { metric: string; quantity: string; period: string; quote: string }[];
   plan: {

@@ -3,6 +3,7 @@ from collections import defaultdict
 import re
 
 from app.services.alert_measurements import Measurement
+from app.services.currencies import CURRENCIES
 from app.services.calculation_engine import Plan, expression_nodes, validate_shape
 from app.services.calculation_grounding import _NON_ADDITIVE
 from app.services.calculation_periods import source_periods
@@ -88,7 +89,7 @@ def table_periods(test: Measurement, rule: Predicate, operands: list[Operand],
         _require(length == 6)
     cells, used = {}, set()
     for i, (reading, amount) in enumerate(zip(test.readings, operands, strict=True), 1):
-        _require(reading.status == "actual" and amount.unit in {"$", "£", "€"})
+        _require(reading.status == "actual" and amount.unit in CURRENCIES)
         header, sep, _ = facts.get(reading.fact_id, "").partition(":")
         _require(sep and header.strip().lower() == reading.period.strip().lower())
         metric = reading.metric.strip().lower()

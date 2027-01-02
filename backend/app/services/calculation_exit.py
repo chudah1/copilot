@@ -6,6 +6,7 @@ from app.services.calculation_engine import Plan, expression_nodes
 from app.services.condition_verification import (
     _AFTER, _BEFORE, _COUNT, _QUANTITY, _comparison, _terms, _test, _value,
 )
+from app.services.currencies import currency_unit
 from app.services.plan_operands import _HALF
 from app.services.financial_basis import has_scaled_basis
 from app.services.plan_predicate import (
@@ -86,7 +87,7 @@ def _link(target: str, stop: str, operator: str, quote: str) -> None:
         subject -= {"rate", "share", "ratio", "average", "margin", "shortfall", "cohort"}
     if "net" in subject:
         # The shared linkage proof distinguishes a deduction from "less than".
-        _linked_exit(target, stop, operator, quote, bool(re.search(r"[$£€]", quote)))
+        _linked_exit(target, stop, operator, quote, any(n["currency"] for n in _QUANTITY.finditer(quote)))
     else:
         _require(subject <= _terms(target))
 
@@ -98,7 +99,7 @@ def _comparison_in(text: str, *, stop: bool):
     n = numbers[0]
     _require(not (_BEFORE.search(text[:n.start()]) and _AFTER.match(text[n.end():])))
     rule = _test(text, stop=stop)
-    _require(rule and (not n["currency"] or n["currency"] == rule.unit))
+    _require(rule and (not n["currency"] or currency_unit(n["currency"]) == rule.unit))
     # "Below 30% of last year's margin" is not a 30% margin floor.
     if rule.unit == "%" and not rule.direction:
         _require(not re.match(r"\s+of (?:the |its )?(?:last|previous|prior|preceding|earlier)\b", text[n.end():]))

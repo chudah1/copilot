@@ -152,7 +152,7 @@ def _paired_rates(facts, catalog):
     """Identify adjacent source pairs, independent of their magnitudes or the exit."""
     pairs = []
     for (base, left), (rate, right) in zip(catalog.items(), list(catalog.items())[1:]):
-        if left.key != right.key or left.unit not in {"$", "£", "€", "number"} or right.unit != "%":
+        if left.key != right.key or left.unit not in CURRENCIES | {"number"} or right.unit != "%":
             continue
         gap = facts[left.key][left.end:right.start]
         if re.fullmatch(r"\s+(?:[\w-]+\s+){0,6}(?:at|with|carrying)\s+", gap, re.I):
@@ -387,7 +387,7 @@ class Contract:
         return CalculationReceipt(
             version=1, condition=self.sources[self.figures[self.rule.limit].key],
             threshold=self.rule.threshold, operator=self.rule.operator, kind=kind,
-            unit=unit if unit in {"$", "€", "£", "%", "points"} else "number", unit_label=self.rule.label,
+            unit=unit if unit in CURRENCIES | {"%", "points"} else "number", unit_label=self.rule.label,
             results=[str(Amount(signed, unit, None).decimal())], inputs=inputs, plan=left,
         ).model_dump(exclude_none=True)
 

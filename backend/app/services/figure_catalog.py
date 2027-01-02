@@ -6,7 +6,7 @@ import re
 from unicodedata import category
 
 from app.services.condition_verification import _MONTH, _SCALE, _YEAR
-from app.services.currencies import CURRENCIES, CURRENCY_CODES, CURRENCY_SYMBOLS
+from app.services.currencies import CURRENCY_CODES, CURRENCY_PATTERN, CURRENCY_SYMBOLS, currency_unit
 from app.services.plan_operands import _tokens
 
 
@@ -33,13 +33,15 @@ _CELL = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 _RANGE = re.compile(rf"({_MONTH_LABEL})\s+(\d{{1,2}})\s*[-–—]\s*(\d{{1,2}})\b", re.I)
 _PERCENTILE = re.compile(r"\d{1,3}(?:st|nd|rd|th)\s+percentile\b", re.I)
 _DURATION = re.compile(r"\s+\d+[-‑‐](?:second|minute|hour|day|week|month|quarter|year)\b", re.I)
-_MINOR = re.compile(r"\s+cents?\b", re.I)
+_MINOR = re.compile(r"\s+(?:(?P<euro>euro[ -]?)?cents?|(?P<sterling>penny|pence))\b", re.I)
+_CENT_UNITS = {"$", "€", "USD", "AUD", "CAD", "HKD", "NZD", "SGD"}
 _REFERENCE = re.compile(r"\[\s*(?:[fcrs]\d+|(?:fact|must|break)\d+)\s*[:\]]", re.I)
-_SIGN = re.compile(rf"(?:[+−–—({CURRENCY_SYMBOLS}-]|\b(?:minus|negative|{CURRENCY_CODES}))\s*$", re.I)
-_MONEY = re.compile(rf"([{CURRENCY_SYMBOLS}]|{CURRENCY_CODES}\b)\s*", re.I)
+_SIGN = re.compile(rf"(?:[+−–—({CURRENCY_SYMBOLS}-]|\b(?i:minus|negative)|\b(?:{CURRENCY_CODES}))\s*$")
+_MONEY = re.compile(rf"(?<![\w.])({CURRENCY_PATTERN})\s*")
 _EXTRA = re.compile(
-    r"\w|[.,]\d|[%‰‱⁄]|\s*/\s*\d|\s+\d|\s+(?:hundreds?|thousands?|millions?|billions?|trillions?|"
-    rf"cents?|per[ -]cent|percent(?:age)?|bps|basis points?|dollars?|pounds?|euros?|{CURRENCY_CODES})\b", re.I)
+    r"\w|[.,]\d|[%‰‱⁄]|\s*/\s*\d|\s+\d|\s+(?:hundreds?|thousands?|millions?|billions?|trillions?|crores?|lakhs?|"
+    rf"(?:euro[ -]?)?cents?|penny|pence|per[ -]cent|percent(?:age)?|bps|basis points?|dollars?|pounds?|"
+    rf"euros?|(?-i:{CURRENCY_CODES}))\b", re.I)
 
 
 def _calendar_ranges(source):
@@ -72,7 +74,7 @@ def _read(source: str, currency: str | None, mass: bool, columns, data_start):
         literal = source[start:end]
         money = _MONEY.match(literal)
         if (_SIGN.search(source[:start]) or value < 0 or literal.startswith(("+", "-"))
-                or (money and (unit != money[1].upper() or literal.lower().endswith("x")
+                or (money and (unit != currency_unit(money[1]) or literal.lower().endswith("x")
                                or literal[money.end():].startswith(("+", "-"))))
                 or len(re.findall(r"\d", literal)) > 24):
             raise ValueError("Ambiguous source number")
@@ -98,8 +100,12 @@ def _read(source: str, currency: str | None, mass: bool, columns, data_start):
             else:
                 denominator, end = _DENOMINATORS[part[1].lower()], part.end()
             value, unit = value / denominator, "fraction"
-        if unit == "number" and currency == "$" and (minor := _MINOR.match(source, end)):
-            end, value, unit = minor.end(), value / 100, "$"
+        if unit == "number" and (minor := _MINOR.match(source, end)):
+            explicit = "€" if minor["euro"] else "£" if minor["sterling"] else None
+            if ((explicit and currency and explicit != currency)
+                    or (not explicit and currency not in _CENT_UNITS)):
+                raise ValueError("Ambiguous minor currency")
+            end, value, unit = minor.end(), value / 100, explicit or currency
         weight = mass and unit == "number" and re.match(r"\s+pounds?\s+(?:per|of|to the)\b", source[end:], re.I)
         if end - start > 120 or (_EXTRA.match(source, end) and not weight and not _DURATION.match(source, end)):
             raise ValueError("Incomplete or unsupported quantity")
@@ -116,8 +122,12 @@ def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None
         raise ValueError("Invalid figure catalog")
     result = {}
     mass = any(re.search(r"\bpounds?\s+(?:per|to the)\s+[a-z]", s, re.I) for s in sources.values())
-    if currency is None and prefix == "f" and set(re.findall(r"[$£€]", " ".join(sources.values()))) == {"$"}:
-        currency = "$"
+    if currency:
+        currency = currency_unit(currency)
+    elif prefix == "f":
+        units = {currency_unit(m[1]) for s in sources.values() for m in _MONEY.finditer(s)}
+        if len(units) == 1:
+            currency = units.pop()
     columns = None
     for key, source in sources.items():
         if (len(source) > 4000 or len(source.lower()) != len(source) or _REFERENCE.search(source)
@@ -131,10 +141,6 @@ def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None
             columns = heading.groups()
             data_start = heading.end()
         for start, end, value, unit, column in _read(source, currency, mass, columns, data_start):
-            # Extra currencies can cancel in the report. They cannot become
-            # a money result the public receipt cannot represent.
-            if prefix == "c" and unit in CURRENCIES and unit not in {"$", "£", "€"}:
-                raise ValueError("Unsupported written currency")
             if len(result) >= 64:
                 raise ValueError("Too many source quantities")
             result[f"{prefix}{len(result) + 1}"] = Figure(key, start, end, source[start:end], value, unit, column)

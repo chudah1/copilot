@@ -3,6 +3,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from app.services.alert_measurements import Reading, _span
+from app.services.currencies import CURRENCIES
 from app.services.calculation_engine import Amount, Plan, execute
 from app.services.monitoring import OPERATORS
 from app.services.quantity_math import Quantity
@@ -51,7 +52,7 @@ def build_receipt(plan: Plan, amounts: list[Amount], *, readings: list[Reading],
             if (not independent or type(basis) is not int or not 0 < basis <= 10**12
                     or kind != "level" or plan.outputs != [f"s{len(plan.steps)}"]
                     or plan.steps[-1].operation != "divide" or value.unit != "number"
-                    or unit not in {"$", "£", "€"}
+                    or unit not in CURRENCIES
                     or any(values[r].unit != unit for r in plan.steps[-1].inputs)):
                 raise ValueError("Invalid result basis")
             value = Amount(value.value * basis, unit, value.period)

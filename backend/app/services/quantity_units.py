@@ -20,7 +20,7 @@ _SYMBOL = re.compile(r"[kMGTmu]?(?:W|Wh|J|Hz|B)")
 
 
 def _unit(word: str) -> str:
-    if _SYMBOL.fullmatch(word):
+    if word in CURRENCIES or _SYMBOL.fullmatch(word):
         return word  # SI prefix case changes magnitude. Never infer a conversion.
     word = " ".join(word.lower().split())
     if word in {"us short tons", "us short ton"}:

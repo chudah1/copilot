@@ -65,13 +65,44 @@ def shared_unit(figure: Figure, source: str, catalog: dict[str, Figure]) -> str 
     return None
 
 
-def check_count_basis(plan, ids, quantities, catalog, sources, basis):
-    """Tie a per-item price to the counted population, not just any scalar divisor."""
+def _division_groups(plan, ids):
     if plan.steps[-1].operation != "divide":
-        raise ValueError("Expected a price per item")
+        raise ValueError("Expected a ratio")
     refs = {f"r{i}": {ref} for i, ref in enumerate(ids, 1)}
     for i, step in enumerate(plan.steps, 1):
         refs[f"s{i}"] = set().union(*(refs[r] for r in step.inputs))
+    return refs
+
+
+def check_count_rate(plan, ids, catalog, sources, label):
+    """Each side of a pooled rate must count one distinct written population."""
+    grouped = _division_groups(plan, ids)
+    top, base = (grouped[r] for r in plan.steps[-1].inputs)
+    numerator = _unit(label.split(" per ")[0])
+    definition = " ".join(s.lower() for k, s in sources.items() if k.startswith("must"))
+    if label.startswith("per ") or top & base:
+        raise ValueError("Missing or overlapping count populations")
+    groups = []
+    for refs in (top, base):
+        names = set()
+        for ref in refs:
+            f = catalog[ref]
+            name = _COUNT.match(sources[f.key], f.end)
+            if not name:
+                raise ValueError("Missing count label")
+            names.add(_unit(name[1]))
+        groups.append(names)
+    events, populations = groups
+    longest = max(populations, key=len)
+    if (events != {numerator} or events & populations
+            or not all(name == longest or longest.endswith(" " + name) for name in populations)
+            or not re.search(r"\b" + re.escape(longest) + r"s?\b", definition)):
+        raise ValueError("Count labels do not match written roles")
+
+
+def check_count_basis(plan, ids, quantities, catalog, sources, basis):
+    """Tie a per-item price to the counted population, not just any scalar divisor."""
+    refs = _division_groups(plan, ids)
     denominator = refs[plan.steps[-1].inputs[1]]
     if not all(quantities[r].unit == "number" for r in denominator):
         raise ValueError("Expected a count")
@@ -110,6 +141,21 @@ def check_count_basis(plan, ids, quantities, catalog, sources, basis):
     # A partition can be described as counts of deliveries rather than
     # items. Require its distinct subgroup labels in the written definition.
     definition = " ".join(v.lower() for k, v in sources.items() if k.startswith("must"))
+    # A change of name needs a link in the source, not an inferred synonym.
+    # Require a unique count, its written basis, and a cited amount in the
+    # immediately following sentence explicitly referring to that group.
+    if len(denominator) == len(labels) == 1:
+        key = catalog[next(iter(denominator))].key
+        following = f"fact{int(key[4:]) + 1}"
+        link = re.match(r"^(?:these|those) ([a-z-]+)\s+([a-z]+)\b", sources.get(following, ""), re.I)
+        bases = {_unit(m[1]) for m in _PER.finditer(" " + definition)}
+        if (link and _unit(link[1]) == basis and len(bases) == 1
+                and link[2].lower().endswith("ed")
+                and not re.search(r"\b" + re.escape(basis) + r"s?\b", sources[key], re.I)
+                and set(next(iter(bases)).split()) == labels[0]
+                and sum(f.key == key and f.unit == "number" for f in catalog.values()) == 1
+                and any(catalog[r].key == following and catalog[r].unit in _CURRENCIES for r in ids)):
+            return
     if len(labels) == len(denominator) > 1:
         common = set.intersection(*labels)
         groups = [label - common for label in labels]

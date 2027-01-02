@@ -2,6 +2,7 @@
 import re
 
 from app.services.alert_measurements import Measurement, _span
+from app.services.currencies import CURRENCIES
 from app.services.calculation_engine import Plan
 from app.services.condition_verification import _terms
 from app.services.plan_operands import Operand, _PRICE_LINK, _date, period_key
@@ -125,7 +126,7 @@ def weighted_periods(test: Measurement, predicate: Predicate, plan: Plan,
         if predicate.unit == "number":
             _adjusted_weight(top, bottom, steps, leaves, facts, predicate.text)
         else:
-            _require(predicate.unit in {"£", "$", "€"})
+            _require(predicate.unit in CURRENCIES)
             _weighted_price(top, bottom, steps, leaves, facts, predicate.text.lower(), predicate.unit)
     except KeyError as exc:
         raise ValueError("Missing weight or operand") from exc

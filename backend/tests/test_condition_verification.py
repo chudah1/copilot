@@ -287,6 +287,23 @@ def test_two_distinct_annual_observations():
     assert _classify(*case, ["Exports were £7 million in 2024.", "Exports were $6 million in 2025."]).severity == "warning"
 
 
+@pytest.mark.parametrize("threshold,amount", [
+    ("20 pence", "10 cents"), ("20", "10 euro cents"), ("20", "10 CAD"),
+    ("20", "ZZ$10"), ("TRY 20", "try 10"), ("20 dollars", "10 cents"),
+    ("€20", "€10 cents"), ("CAD 20", "CAD 10 USD"), ("$20", "CAD $10"),
+])
+def test_direct_checks_cannot_ignore_currency_qualifiers(threshold, amount):
+    result = _classify("Packaging costs are stable.", f"Packaging costs below {threshold}.",
+                       [f"Packaging costs were {amount}."], ids=("break1",))
+    assert result.severity == "warning"
+
+
+def test_direct_checks_still_accept_complete_currency_designators():
+    result = _classify("Packaging costs are stable.", "Packaging costs below CAD 20.",
+                       ["Packaging costs were C$10."], ids=("break1",))
+    assert result.severity == "thesis_breaking"
+
+
 def test_measurements_stay_with_their_own_clause_and_year():
     case = ("Sales grow.", "UK sales below 12 million in 2027 end my case.")
     assert _classify(*case, ["In 2027 UK sales were 11 million and overseas sales were 14 million."]).severity == "thesis_breaking"

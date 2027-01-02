@@ -6,6 +6,7 @@ import logging
 import re
 
 from app.services.ai_utils import strip_code_fences
+from app.services.currencies import CURRENCIES, currency_prefix
 from app.services.alert_measurements import extract_measurement
 from app.services.calculation_contract import Contract, prepare_contract
 from app.services.calculation_decision import ConditionNotMet
@@ -107,9 +108,10 @@ def _verified_result_text(receipt: dict) -> str:
         prefix = "about " if value != Decimal(digits.replace(",", "")) else ""
         unit = receipt["unit"]
         suffix = " " + receipt["unit_label"] if receipt.get("unit_label") else ""
-        if unit in {"£", "$", "€"}:
+        if unit in CURRENCIES:
             basis = receipt.get("basis")
-            return prefix + unit + digits + (f" per {unit}{basis:,}" if basis else suffix)
+            money = currency_prefix(unit)
+            return prefix + money + digits + (f" per {money}{basis:,}" if basis else suffix)
         return prefix + digits + {"%": "%", "points": " percentage points"}.get(unit, suffix)
 
     results = [display(v) for v in receipt["results"]]
@@ -233,7 +235,7 @@ def _assess_exit(data: dict, context: dict, warning: ClassificationResult, writt
     numeric = proposed or raw is not None or re.search(r"\d", condition + warning.analysis)
     table = needs_report(report, written) if numeric else needs_report(facts, cited)
     if table and not proposed:
-        return Assessment(warning)
+        return Assessment(warning, prepare_semantic(data, context))
     compiled = load_rules(conditions, context.get("calculation_rules"))
     plan = extracted = None
     if proposed:
@@ -277,7 +279,7 @@ def _assess_exit(data: dict, context: dict, warning: ClassificationResult, writt
         except ValueError:
             pass
     if table:
-        return Assessment(warning)
+        return Assessment(warning, prepare_semantic(data, context))
     if (proposed or (raw is not None and extracted is None) or (check and check.blocks_breach)
             or (check is None and requires_review(cited, event))
             or _ordinary_target(condition, warning.analysis, trigger, data["condition_ids"], check)):

@@ -19,7 +19,9 @@ from app.services.condition_verification import (
 from app.services.contract_terms import _EXIT, _comparison_prefix
 from app.services.currencies import CURRENCIES
 from app.services.figure_catalog import Figure, apply_denominations, figures
+from app.services.financial_basis import count_basis
 from app.services.financial_report import needs_report
+from app.services.financial_tables import detect_table
 from app.services.plan_operands import normalize_numbers, require_reported
 from app.services.plan_identity import normalize_rates
 from app.services.quantity_math import Quantity, equivalent, equivalent_allocation, equivalent_distribution, evaluate
@@ -27,7 +29,7 @@ from app.services.quantity_units import _DURATION, _MASS, _SYMBOL, _unit
 from app.services.semantic_periods import (
     required_periods, verify_comparison, verify_paired_columns, verify_single_period,
 )
-from app.services.semantic_units import check_count_basis, inferred_quantities, rate_label, shared_unit
+from app.services.semantic_units import check_count_basis, check_count_rate, inferred_quantities, rate_label, shared_unit
 
 
 class _Strict(BaseModel):
@@ -112,7 +114,8 @@ def _net_difference(plan: Plan, quantities: dict[str, Quantity]) -> Plan:
         return plan
     _check(len(common) == 1 and next(iter(common))[0] == 1)
     _check(all(any(s < 0 for s, _ in side) for side in (left, right)))
-    _check({quantities[r].unit for _, r in left + right} in ({"$"}, {"£"}, {"€"}))
+    currencies = {quantities[r].unit for _, r in left + right}
+    _check(len(currencies) == 1 and currencies <= CURRENCIES)
     _check(quantities[next(iter(common))[1]].value > 0)
     remaining = [(sign * direction, r) for direction, side in [(1, left), (-1, right)]
                  for sign, r in side if (sign, r) not in common]
@@ -179,6 +182,7 @@ class SemanticRequest:
     pairs: tuple[tuple[str, str], ...]
     review: bool = False
     rule: WrittenExit | None = None
+    count_rate: tuple[int, str] | None = None
 
     def _expressions(self, tests: list[TestExpression]):
         unit = self.catalog[self.limit_id].unit
@@ -203,6 +207,14 @@ class SemanticRequest:
         formulas, used, kinds = [], set(), set()
         for kind, expression in self._expressions(spec.tests):
             kinds.add(kind)
+            if self.count_rate:
+                # Only sums of disjoint totals, never averages of group rates,
+                # model-supplied factors, or a second use of the same count.
+                steps = expression.steps
+                _check(kind == "level" and steps[-1].operation == "divide"
+                       and all(s.operation == "add" for s in steps[:-1]))
+                inputs = [r for s in steps for r in s.inputs]
+                _check(len(set(inputs)) == len(inputs))
             leaves = {r for step in expression.steps for r in step.inputs if not r.startswith("s")}
             _check(leaves <= self.required and sum(r.startswith("f") for r in leaves) >= 2)
             for count, amount in self.pairs:
@@ -210,7 +222,7 @@ class SemanticRequest:
                     _check(any(step.operation == "multiply" and set(step.inputs) == {count, amount}
                                for step in expression.steps))
             used.update(leaves)
-            if limit.unit in {"$", "£", "€"} and len(leaves) < sum(
+            if limit.unit in CURRENCIES and len(leaves) < sum(
                     r in leaves for step in expression.steps for r in step.inputs):
                 expression = _net_difference(expression, inferred_quantities(
                     self.catalog, self.sources, leaves, self.limit_id))
@@ -241,14 +253,25 @@ class SemanticRequest:
 
     def calculate(self, bound: Bound) -> Proof | None:
         refs = {r for formula in bound.formulas for r in formula.ids}
-        quantities = inferred_quantities(self.catalog, self.sources, refs, self.limit_id)
+        sources = self.sources
+        if self.count_rate:
+            # The suffix is a display scale, not a physical unit of the inputs.
+            key = bound.limit.key
+            sources = {**sources, key: sources[key][:bound.limit.end]}
+        quantities = inferred_quantities(self.catalog, sources, refs, self.limit_id)
         limit, outputs = quantities[self.limit_id], []
         label = None
+        if self.count_rate:
+            _check(all(r.startswith("f") and quantities[r].unit == "number"
+                       and self.catalog[r].unit == "number" for r in refs))
+            label = self.count_rate[1]
+            for formula in bound.formulas:
+                check_count_rate(formula.plan, formula.ids, self.catalog, self.sources, label)
         # Counts such as "new deliveries" and "used deliveries" are
         # populations, not conversion factors. Both readers must derive
         # the per-item value by dividing money by a reported count.
         if (self.rule and self.rule.label and self.rule.label.startswith("per ")
-                and self.rule.unit in {"$", "£", "€"} and "/" in self.rule.contract_unit):
+                and self.rule.unit in CURRENCIES and "/" in self.rule.contract_unit):
             basis = self.rule.contract_unit.split("/")[1]
             if (basis not in _MASS | _DURATION and not _SYMBOL.fullmatch(basis)
                     and all(quantities[r].unit in {"number", self.rule.unit} for r in refs)
@@ -277,6 +300,8 @@ class SemanticRequest:
         for formula in bound.formulas:
             readings = [quantities[ref] for ref in formula.ids]
             result = evaluate(formula.plan, readings)
+            if self.count_rate:
+                result = Quantity(result.value * self.count_rate[0], result.unit)
             if bound.kind != "level" and result.unit in {"%", "points"}:
                 _check(formula.plan.steps[-1].operation == ("points" if result.unit == "points" else "change"))
             signed = compare(result, unit=limit.unit, limit=limit.value, operator=self.operator,
@@ -298,7 +323,7 @@ class SemanticRequest:
             _check(equivalent(*plans) or equivalent_allocation(*plans) or equivalent_distribution(*plans))
         unit, _, denominator = proof.outputs[0].result.unit.partition("/")
         label = "per " + denominator if denominator else proof.label
-        if unit not in {"$", "£", "€", "%", "points", "number"}:
+        if unit not in CURRENCIES | {"%", "points", "number"}:
             if denominator:
                 if self.rule and self.rule.label and " per " in self.rule.label:
                     label = self.rule.label
@@ -315,6 +340,7 @@ class SemanticRequest:
         return CalculationReceipt(
             version=1, condition=self.condition, threshold=proof.bound.limit.quote + (" " + label if label else ""),
             operator=self.operator, kind=proof.bound.kind, unit=unit, unit_label=label, inputs=inputs,
+            scale=self.count_rate[0] if self.count_rate else None,
             results=[str(Amount(o.result.value, unit, None).decimal()) for o in proof.outputs],
             plan=_combine_plans(proof.bound.formulas, ids),
         ).model_dump(exclude_none=True)
@@ -378,7 +404,8 @@ def _group_pairs(facts, catalog, required):
             yield count, amount
 
 
-def _request(context, written, facts, catalog, required, limit_id, count, *, review=False, rule=None):
+def _request(context, written, facts, catalog, required, limit_id, count, *, review=False, rule=None,
+             count_rate=None):
     limit = catalog[limit_id]
     if rule:
         _check(not review and count == 1 and rule.condition_id == limit.key)
@@ -404,6 +431,9 @@ def _request(context, written, facts, catalog, required, limit_id, count, *, rev
                                   "Durations and rates already share a time basis.")
     if review:
         payload["condition_to_test"] = condition
+    if count_rate:
+        payload["binding"] = ("Return the unscaled ratio of reported totals using divide. "
+                              "The server applies the written count scale once.")
     if rule:
         payload["limit"] = rule.threshold
         payload["measurement"] = dict(comparison=rule.comparison, cadence=rule.cadence, basis=rule.label)
@@ -422,7 +452,7 @@ def _request(context, written, facts, catalog, required, limit_id, count, *, rev
             )
     prompt = json.dumps(payload, ensure_ascii=False)
     return SemanticRequest(prompt, written | facts, catalog, frozenset(required), limit_id, operator,
-                           condition, periods, pairs, review, rule)
+                           condition, periods, pairs, review, rule, count_rate)
 
 
 def prepare_review(context: dict) -> SemanticRequest | None:
@@ -462,7 +492,7 @@ def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
         conditions, event = context["conditions"], context["event"]
         _check(len(conditions) == 3 and conditions[2] and event and len(event) <= 12000)
         written, facts = condition_references(conditions), references(fact=event)
-        _check(not needs_report(facts, written))
+        _check(not detect_table(facts))
         # Leave rolling or explicitly pooled observation windows with the
         # period verifier, even if the classifier labelled the pool one result.
         definition = normalize_numbers((conditions[1] or "").lower())
@@ -479,8 +509,13 @@ def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
         constants = figures({k: v for k, v in written.items() if not k.startswith("why")}, "c",
                             currency=next(iter(currencies), None))
         (limit_id,) = [r for r, f in constants.items() if f.key.startswith("break")
-                       and f.key in data["condition_ids"] and _cited(f, sources[f.key], test.threshold)]
+                       and f.key in data["condition_ids"] and _cited(f, sources[f.key], test.threshold)
+                       and not re.search(r"\bper\s+$", sources[f.key][:f.start], re.I)]
         rule = compiled_exit(context)
+        count_rate = None
+        if needs_report(facts, written):
+            _check(test.count == 1 and test.kind == "level" and not rule)
+            count_rate = count_basis(constants[limit_id], written, facts)
         if constants[limit_id].unit == "points":
             _check(rule and rule.comparison == "points")
         # A dated forward valuation is a measurement of a snapshot, not
@@ -576,6 +611,7 @@ def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
                            and _unit(r.metric) == rule.contract_unit.split()[-1].split("/")[-1]
                            and re.search(r"\bseparately\b", sentence, re.I)
                            and not re.search(r"\b(?:revis|restat|correct)\w*", sentence, re.I))
-        return _request(context, written, facts, catalog, required, limit_id, test.count, rule=rule)
+        return _request(context, written, facts, catalog, required, limit_id, test.count,
+                        rule=rule, count_rate=count_rate)
     except (KeyError, ValueError, TypeError, ArithmeticError):
         return None

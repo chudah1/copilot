@@ -2,6 +2,7 @@
 from collections import Counter
 
 from app.services.calculation_engine import Amount, Plan, expression_nodes, validate_shape
+from app.services.currencies import CURRENCIES
 
 
 def needs_reconstruction(plan: Plan) -> bool:
@@ -29,7 +30,7 @@ def normalize_applied_rates(plan: Plan, amounts: list[Amount]) -> Plan:
     rates = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit == "%" and 0 <= a.value <= 100}
     if not rates:
         return plan
-    bases = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit in {"number", "$", "£", "€"}}
+    bases = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit in CURRENCIES | {"number"}}
     steps = []
     for i, step in enumerate(plan.steps, 1):
         if (step.operation in {"percentage", "multiply"} and len(step.inputs) == 2

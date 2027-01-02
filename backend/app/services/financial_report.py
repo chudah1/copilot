@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from app.services.alert_measurements import Measurement, Reading, _span
+from app.services.currencies import CURRENCIES
 from app.services.calculation_engine import Amount, Plan
 from app.services.calculation_periods import source_periods
 from app.services.condition_verification import _NAMED_QUARTER
@@ -38,7 +39,7 @@ def _included_credit(source, entries, plan, cited):
     _require(len(entries) == 2)
     (i, base, total), (j, credit, part) = sorted(entries, key=lambda e: e[2].start)
     _require(base.status == "actual" and credit.status != "forecast" and
-             total.unit in {"$", "£", "€"} and total.unit == part.unit and 0 < part.value <= total.value)
+             total.unit in CURRENCIES and total.unit == part.unit and 0 < part.value <= total.value)
     _require(re.fullmatch(r"\s+included\s+", source[total.end:part.start], re.I))
     require_reported(source[:part.end])
     tail = source[part.end:].lower()
@@ -138,7 +139,7 @@ def extract_report(test: Measurement, rule: Predicate, facts: dict[str, str],
         test, operands = _prose(test, cited, facts, observed, plan)
         quotes = facts
         periods = source_periods(test, rule, operands, facts, plan)
-    if (len({op.unit for op in operands if op.unit in {"$", "£", "€"}}) > 1
+    if (len({op.unit for op in operands if op.unit in CURRENCIES}) > 1
             or any(op.value < 0 or (op.unit == "%" and op.value > 100) for op in operands)):
         raise ValueError("Invalid financial amounts or mixed currencies")
     readings = [r.model_copy(update={"quantity": facts[r.fact_id][op.start:op.end]})

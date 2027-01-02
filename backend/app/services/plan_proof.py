@@ -7,6 +7,7 @@ both sides of a quotient. No model prose or proposed results are used.
 import re
 
 from app.services.alert_measurements import Measurement, _span
+from app.services.currencies import CURRENCIES
 from app.services.calculation_decision import build_receipt
 from app.services.calculation_engine import Amount, Plan, validate_shape
 from app.services.condition_verification import _terms
@@ -42,7 +43,7 @@ def uses_composition(test, plan, conditions):
 
 def _annual_ratio(test, rule, ops, facts, steps, top, base):
     """Ratio of totals, never a mean of subperiod ratios."""
-    _require(rule.cadence == "year" and rule.count == 1 and rule.unit in {"$", "£", "€"},
+    _require(rule.cadence == "year" and rule.count == 1 and rule.unit in CURRENCIES,
              "Expected annual price per unit")
     definition = rule.text.lower().split(". ")[0]
     numerator, cue, denominator = definition.partition(" per ")

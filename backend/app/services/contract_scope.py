@@ -2,6 +2,7 @@
 import re
 
 from app.services.calculation_grounding import _NET
+from app.services.currencies import CURRENCIES
 from app.services.condition_verification import _ANNUAL, _DOWN, _QUARTER, _UP, _terms
 from app.services.contract_terms import (
     Terms, _EXIT, _FIRST_WINDOW, _WINDOW_REF, _comparison_prefix,
@@ -44,7 +45,7 @@ def _result_label(extra: set[str], subject: str, definition: str, event: str,
                     and word in rationale and len(word) >= 4
                     and any(w != word and w.endswith(word) for w in _terms(definition))
                     and re.search(r"\bper " + word + r"\s*[.]?$", subject))
-    if rule.unit in {"$", "£", "€"}:
+    if rule.unit in CURRENCIES:
         # An explicitly named transaction can describe a cost difference.
         effect = re.search(r"\b([a-z]+) (?:added|adds) (?:over|above|more than)\s+to "
                            r"(?:the |my )?(?:annual |quarterly )?(?:bill|costs?|total)\b", subject)

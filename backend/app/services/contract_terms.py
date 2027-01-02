@@ -4,6 +4,7 @@ from fractions import Fraction
 import re
 
 from app.services.calculation_exit import _ACTION, _NEGATED_ACTION, _QUALIFIER
+from app.services.currencies import CURRENCIES
 from app.services.calculation_rules import condition_references
 from app.services.condition_verification import (
     _AFTER, _ANNUAL, _BEFORE, _COMPARISONS, _COUNT, _MULTIPLE_RESULTS, _QUARTER, _UNCONFIRMED, comparison_kind,
@@ -61,7 +62,7 @@ def _quantity(f: Figure, text: str, definition: str):
     unit, value, end, label = f.unit, f.value, f.end, None
     if unit == "fraction":
         unit, value = "%", value * 100
-    elif unit in ("$", "£", "€"):
+    elif unit in CURRENCIES:
         if basis := _PER.match(text, end):
             end, label = basis.end(), "per " + basis[1]
             unit += "/" + basis[1]

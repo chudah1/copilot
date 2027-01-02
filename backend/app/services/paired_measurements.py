@@ -5,7 +5,7 @@ import re
 from app.services.alert_measurements import Measurement, _period, _span
 from app.services.calculation_decision import build_receipt
 from app.services.calculation_engine import Amount, Plan, Step
-from app.services.condition_verification import _COUNT, _QUANTITY, _UNCONFIRMED, _terms, _test, _value
+from app.services.condition_verification import _COUNT, _QUANTITY, _UNCONFIRMED, _needs_currency_check, _terms, _test, _value
 
 
 def _require(ok):
@@ -148,10 +148,11 @@ def resolve_pairs(raw: dict, plan: Plan, *, conditions: dict[str, str], facts: d
         ids = [r.fact_id for r in test.readings]
         gap = int(ids[2][4:]) - int(ids[0][4:])
         _require(ids[0] == ids[1] and ids[2] == ids[3] and abs(gap) == 1)
+        _require(not any(_needs_currency_check(facts[k]) for k in ids[::2]))
         rows = [facts[k].lower() for k in ids[::2]]
         pairs = [_money(rows[i], test.readings[i*2:i*2+2]) for i in range(2)]
         numbers = [n for pair in pairs for n in pair]
-        _require(len({n["currency"] for n in numbers}) == 1)
+        _require(len({_value(n)[1] for n in numbers}) == 1)
         (stop,) = [v for k, v in conditions.items() if k.startswith("break")]
         definition = " ".join(v for k, v in conditions.items() if k.startswith("must")).lower()
         _require(test.condition_id in conditions)
@@ -178,7 +179,7 @@ def resolve_pairs(raw: dict, plan: Plan, *, conditions: dict[str, str], facts: d
                      and target.op == test.operator and test.condition_id.startswith("must")
                      and {">=": "<", "<=": ">", "<": ">=", ">": "<="}.get(target.op) == rule.op)
             periods, canonical = _levels(test, rows, pairs, definition, stop.lower(), rule, plan)
-        amounts = [Amount(Fraction(_value(n)[0]), n["currency"], p) for n, p in zip(numbers, periods, strict=True)]
+        amounts = [Amount(Fraction(v), unit, p) for (v, unit), p in zip(map(_value, numbers), periods, strict=True)]
         return build_receipt(canonical, amounts, readings=test.readings, facts=facts, condition=stop,
                              operator=rule.op, threshold=limit[0].strip(), limit=rule.threshold,
                              unit=rule.unit, kind=test.kind)

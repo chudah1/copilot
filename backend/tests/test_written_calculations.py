@@ -38,6 +38,73 @@ async def check(raw, ctx, formula, second=None):
     return result
 
 
+@pytest.mark.parametrize("currency,threshold,unit", [
+    ("CHF ", "CHF 3.50", "CHF"), ("¥", "¥3.50", "¥"), ("R$", "BRL 3.50", "BRL"),
+    ("€", "350 euro cents", "€"),
+])
+async def test_net_unit_price_preserves_currency_and_written_limit(currency, threshold, unit):
+    raw, ctx = proposal(
+        "Track net receipts per parcel after fees.",
+        f"I sell if net receipts fall below {threshold} per parcel.",
+        f"Receipts were {currency}460 before fees of {currency}130. We delivered 100 parcels.",
+        [(1, currency + "460"), (1, currency + "130"), (2, "100")], threshold + " per parcel",
+    )
+    formula = "divide(subtract(f1,f2),f3)"
+    result = await check(raw, ctx, formula)
+    assert result.severity == "thesis_breaking"
+    receipt = CalculationReceipt.model_validate(result.calculation)
+    assert (receipt.results, receipt.unit, receipt.unit_label) == (["3.3"], unit, "per parcel")
+    assert receipt.threshold == threshold + " per parcel"
+    assert unit in result.analysis
+    ctx["event"] = ctx["event"].replace("100 parcels", "100 employees")
+    assert not (await check(raw, ctx, formula)).calculation
+
+
+@pytest.mark.parametrize("scale", ["thousand", "1,000"])
+async def test_pooled_count_rate_uses_only_the_investors_scale(scale):
+    raw, ctx = proposal(
+        "Pool all branch incidents and visits before calculating the rate.",
+        f"I sell if the rate exceeds 7 incidents per {scale}.",
+        "East recorded 5 incidents in 400 visits. West recorded 3 incidents in 600 visits.",
+        [(1, "5"), (1, "400"), (2, "3"), (2, "600")], f"7 incidents per {scale}", operator=">",
+    )
+    formula = "divide(add(f1,f3),add(f2,f4))"
+    result = await check(raw, ctx, formula)
+    assert result.severity == "thesis_breaking"
+    receipt = CalculationReceipt.model_validate(result.calculation)
+    assert (receipt.results, receipt.unit_label, receipt.scale) == (["8"], "incidents per thousand", 1000)
+    assert not (await check(raw, ctx, "divide(add(f1,f3),add(f2,f2,f4))")).calculation
+    assert not (await check(raw, ctx, "add(divide(f1,f2),divide(f3,f4))")).calculation
+    assert not (await check(raw, ctx, "divide(add(f2,f4),add(f1,f3))")).calculation
+    assert not (await check(raw, ctx, "divide(add(f1,f4),add(f2,f3))")).calculation
+    mismatched = dict(ctx, event=ctx["event"].replace("600 visits", "600 employees"))
+    assert not (await check(raw, mismatched, formula)).calculation
+    why, definition, stop = ctx["conditions"]
+    for invalid in [(why, definition, stop[:-1] + " dollars."),
+                    (why, definition + " Count incidents per million.", stop)]:
+        assert not (await check(raw, dict(ctx, conditions=invalid), formula)).calculation
+    ctx["event"] = ctx["event"].replace("5 incidents", "5 incidents per thousand")
+    assert not (await check(raw, ctx, formula)).calculation
+
+
+@pytest.mark.parametrize("link,verified", [
+    ("Those shipments", True), ("Other shipments", False), ("Those orders", False),
+    ("Those shipments in the previous quarter", False), ("Those shipments to Europe only", False),
+])
+async def test_price_population_needs_a_source_link_between_different_names(link, verified):
+    raw, ctx = proposal(
+        "Track net receipts per parcel after fees.",
+        "I sell if net receipts fall below CAD 4 per shipment.",
+        f"We sold 120 parcels for C$500. {link} incurred C$50 in fees.",
+        [(1, "120"), (1, "C$500"), (2, "C$50")], "CAD 4 per shipment",
+    )
+    result = await check(raw, ctx, "divide(subtract(f2,f3),f1)")
+    assert bool(result.calculation) is verified
+    if verified:
+        ctx["event"] = ctx["event"].replace("C$500.", "C$500 but consolidated them into fewer shipments.")
+        assert not (await check(raw, ctx, "divide(subtract(f2,f3),f1)")).calculation
+
+
 def rates(limit="35 basis points"):
     return proposal(
         "Compare annual collections divided by billings year over year.",

@@ -6,7 +6,7 @@ import re
 
 from app.services.alert_measurements import Measurement, Reading, _span
 from app.services.condition_verification import (
-    _ANNUAL, _MONTH, _NAMED_QUARTER, _QUANTITY, _UNCONFIRMED, _YEAR, _quarter_number, _value,
+    _ANNUAL, _MONTH, _NAMED_QUARTER, _QUANTITY, _SOURCE_QUANTITY, _UNCONFIRMED, _YEAR, _quarter_number, _value,
 )
 
 
@@ -64,8 +64,8 @@ def _tokens(source: str):
         starts[match.end() - len(digits)] = match.start()
         return digits.rjust(len(match[0]))
 
-    normalized = _WORDS.sub(pad, source.lower())
-    for match in _QUANTITY.finditer(normalized):
+    normalized = _WORDS.sub(pad, source)
+    for match in _SOURCE_QUANTITY.finditer(normalized):
         start = match.start() if match["currency"] else starts.get(match.start("number"), match.start("number"))
         end = match.end()
         value, unit = _value(match)

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 
 from app.services.monitoring import OPERATORS
 from app.services.alert_calculations import derive, ordered_pair
-from app.services.currencies import CURRENCY_CODES, CURRENCY_SYMBOLS
+from app.services.currencies import CURRENCY_CODES, CURRENCY_PATTERN, CURRENCY_SYMBOLS, currency_unit
 
 if TYPE_CHECKING:
     from app.services.alert_measurements import Extracted
@@ -26,13 +26,23 @@ _COMPARISONS = {
 }
 _BEFORE = re.compile(r"(?:\b(" + "|".join(sorted(_COMPARISONS, key=len, reverse=True)) + r")|([<>]=?))\s*(?:that\s+)?$")
 _AFTER = re.compile(r"\s*(or (?:more|less|higher|lower|better|above|below))\b")
-_QUANTITY = re.compile(
-    rf"(?<![\w.])(?P<currency>(?:[{CURRENCY_SYMBOLS}]|(?i:{CURRENCY_CODES})(?=\s))?)\s*"
+_QUANTITY_PATTERN = (
+    rf"(?<![\w.])(?P<currency>{CURRENCY_PATTERN})?\s*"
     r"(?P<number>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b"
-    r"|(?<=\d)(?:bn|mn|[kmb])\b))?"
+    r"(?i:\s*(?P<unit>percentage points?|percent\b|%|basis points?|bps\b|million\b|billion\b|thousand\b|x\b"
+    r"|crores?\b|lakhs?\b|(?:bn|mn)\b|(?(currency)[kmb]|(?<=\d)[kmb])\b))?"
+)
+# The older text checks consume normalized lowercase clauses. Keep case for
+# source-bound amounts: "try 10" is not a Turkish lira amount.
+_QUANTITY = re.compile(_QUANTITY_PATTERN, re.I)
+_SOURCE_QUANTITY = re.compile(_QUANTITY_PATTERN)
+_MONEY_BEFORE = re.compile(rf"(?:[{CURRENCY_SYMBOLS}]|\b{CURRENCY_CODES})\s*$")
+_MONEY_SUFFIX = re.compile(
+    rf"\s*(?:[{CURRENCY_SYMBOLS}]|(?:euro[ -]?)?cents?\b|(?:pence|penny|dollars?|pounds?|euros?|{CURRENCY_CODES})\b)",
+    re.I,
 )
 _SCALE = {"million": 10**6, "billion": 10**9, "thousand": 1000,
+          "crore": 10**7, "crores": 10**7, "lakh": 10**5, "lakhs": 10**5,
           "k": 1000, "m": 10**6, "mn": 10**6, "b": 10**9, "bn": 10**9}
 _UNCONFIRMED = re.compile(
     r"\b(?:guidance|forecasts?|forecasting|guides?|guided|expects?|expected|projects?|projected|"
@@ -79,7 +89,7 @@ def _terms(text: str) -> set[str]:
 
 
 def _value(match: re.Match) -> tuple[Decimal, str]:
-    unit = match["unit"] or ""
+    unit = (match["unit"] or "").lower()
     value = Decimal(match["number"].replace(",", "")) * _SCALE.get(unit, 1)
     if unit in ("bps", "basis point", "basis points"):
         return value / 100, "points"
@@ -87,7 +97,7 @@ def _value(match: re.Match) -> tuple[Decimal, str]:
         return value, "points"
     if unit in ("percent", "%"):
         return value, "%"
-    return value, match["currency"].upper() or "number"
+    return value, currency_unit(match["currency"]) if match["currency"] else "number"
 
 
 @dataclass(frozen=True)
@@ -399,6 +409,17 @@ def _check_measurement(extracted: "Extracted", tests: dict[str, _Test | None],
     return Verification("verified", rule.stop and (trigger == "decisive" or rule.count > 1))
 
 
+def _needs_currency_check(source: str) -> bool:
+    """Leave incomplete currency tokens and minor units to the source-bound calculator."""
+    for amount in _QUANTITY.finditer(source):
+        if (not _SOURCE_QUANTITY.fullmatch(amount[0])
+                or _MONEY_SUFFIX.match(source, amount.end())
+                or _MONEY_BEFORE.search(source[:amount.start()])
+                or (amount["currency"] and _value(amount)[1] != currency_unit(amount["currency"]))):
+            return True
+    return False
+
+
 def verify_condition(
     *, references: dict[str, str], cited: list[str], facts: list[str], trigger: str,
     issuer_names: tuple[str | None, ...] = (),
@@ -410,6 +431,10 @@ def verify_condition(
     Never require an unrelated exit clause for a separately decisive event.
     Citation IDs are validated by the caller before reaching this point.
     """
+    if (any(_needs_currency_check(fact) for fact in facts)
+            or any(_needs_currency_check(text) for key, text in references.items()
+                   if key in cited or key.startswith("break"))):
+        return _INCOMPLETE
     # Only the supplied issuer's possessive is redundant. Never strip
     # arbitrary proper nouns: they can identify a geography or business line.
     original = references

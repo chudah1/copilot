@@ -2,6 +2,7 @@
 import re
 
 from app.services.calculation_engine import Plan
+from app.services.currencies import CURRENCIES
 from app.services.contract_terms import Terms
 from app.services.figure_catalog import Figure
 
@@ -32,7 +33,7 @@ def replacement_baseline(written: dict[str, str], facts: dict[str, str],
                          catalog: dict[str, Figure], rule: Terms, pairs: tuple) -> tuple[str, ...]:
     definition = " ".join(v for k, v in written.items() if k.startswith("must")).lower()
     stop = " ".join(v for k, v in written.items() if k.startswith("break")).lower()
-    if not (rule.unit in {"$", "£", "€"} and re.search(r"\breplacement\b", definition)
+    if not (rule.unit in CURRENCIES and re.search(r"\breplacement\b", definition)
             and re.search(r"\b(?:old|original|former|previous)\b", definition)
             and re.search(r"\b(?:adds?|added)\b", stop)):
         return ()

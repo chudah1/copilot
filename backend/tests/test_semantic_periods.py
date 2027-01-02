@@ -116,6 +116,8 @@ def test_same_quarter_last_year_is_an_annual_comparison_of_quarterly_results():
     ("annual", "This year we shipped 12 units, versus 16 units last year.", "f1", "f2"),
     ("quarterly", "In the June quarter last year we shipped 12 units. This June quarter we shipped 16.",
      "f2", "f1"),
+    ("quarterly", "Our March quarter sales were 16. Last March quarter sales were 12.", "f1", "f2"),
+    ("quarterly", "Last September quarter sales were 12. The Sep quarter sales were 16.", "f2", "f1"),
 ])
 def test_dated_levels_are_bound_locally_in_either_order(cadence, report, current, prior):
     from app.services.calculation_rules import references
@@ -136,6 +138,13 @@ def test_dated_levels_are_bound_locally_in_either_order(cadence, report, current
     ("In the March quarter last year we sold 12. This June quarter we sold 16.", "f2", "f1"),
     ("Sales were 12 in 2023 and 16 in 2024.", "f4", "f2"),
     ("We sold 12 and 16 units in 2024.", "f2", "f1"),
+    ("June quarter sales were 12. March quarter sales were 16.", "f2", "f1"),
+    ("June quarter sales were 12. June quarter sales were 16.", "f2", "f1"),
+    ("Last June quarter sales were 12. Last June quarter sales were 16.", "f2", "f1"),
+    ("June quarter sales were 12. Last March quarter sales were 16.", "f1", "f2"),
+    ("June quarter sales were 12. Last June quarter sales were 16. June quarter sales were 19.", "f1", "f2"),
+    ("June quarter sales were 12 in 2023. Last June quarter sales were 16.", "f1", "f3"),
+    ("Next June quarter sales were 12. Last June quarter sales were 16.", "f1", "f2"),
 ])
 def test_calendar_metadata_and_ambiguous_labels_are_not_levels(report, current, prior):
     from app.services.calculation_rules import references

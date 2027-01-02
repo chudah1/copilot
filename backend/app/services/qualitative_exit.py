@@ -153,12 +153,12 @@ _COMPLETED = re.compile(r"\b(?:closed|completed|finali[sz]ed|took effect|came in
 
 def _redundant_context(sentence: str, facts: dict[str, str], original: frozenset[str], cited: set[str]) -> bool:
     """A completion notice can be redundant when both readers cite the current outcome."""
-    if len(cited) != 1 or not cited < original or len(original) != 2:
+    if not cited or not cited < original or len(original - cited) != 1:
         return False
     if (not _EXIT.search(sentence.lower()) or _QUALIFIER.search(sentence.lower()) or _BRANCH.search(sentence)
             or re.search(r"\d|\b(?:before|after|until|within|by|during|since)\b", sentence, re.I)):
         return False
-    shared, = cited
+    shared = next(k for k in facts if k in cited)
     omitted, = original - cited
     lead, outcome = facts[omitted], facts[shared]
     claim = outcome.split(";", 1)[0]
@@ -166,11 +166,23 @@ def _redundant_context(sentence: str, facts: dict[str, str], original: frozenset
     if (list(facts).index(omitted) >= list(facts).index(shared)
             or not _COMPLETED.search(lead) or not _CURRENT.search(lead) or not _CURRENT.search(claim)
             or _QUALIFIER.search(lead.lower()) or _BRANCH.search(lead) or re.search(r"[,:\d]", lead)
-            or len(subject & _terms(claim)) < 2 or _QUALIFIER.search(claim.lower())):
+            or _QUALIFIER.search(claim.lower()) or _SCOPE.search(lead)
+            or re.search(r"\b(?:until|during|before|after|trial|temporary|temporarily|limited|partial)\b", lead, re.I)):
         return False
+    if len(cited) == 1:
+        if len(subject & _terms(claim)) < 2:
+            return False
+    else:
+        # A scoped outcome can be split across sentences: one establishes
+        # exclusivity, another names its subject. Keep both; only the plain
+        # introductory notice can be absent from the second reader's proof.
+        if (set(facts) != original or not _SCOPE.search(sentence) or not _SCOPE.search(claim)
+                or not any(subject & _terms(facts[k]) for k in cited - {shared})
+                or not re.search(r"\b(?:today|immediately|now)[.!]?$", lead, re.I)):
+            return False
     # Do not drop a condition-specific fact, a correction or a competing account.
     for key, fact in facts.items():
-        if (_CONTESTED.search(fact) or (key != shared and subject & _terms(fact))
+        if (_CONTESTED.search(fact) or (key not in cited and subject & _terms(fact))
                 or re.search(r"\b(?:pending|except|unless|subject to|conditional|contingent)\b", fact, re.I)):
             return False
     try:

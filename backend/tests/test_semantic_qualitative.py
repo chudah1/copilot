@@ -93,6 +93,28 @@ def test_readers_can_omit_only_redundant_confirmation_of_a_present_fact(lead, ch
     assert not check.confirmed(json.dumps(answer | {"fact_ids": ["fact1"]}))
 
 
+@pytest.mark.parametrize("lead, qualifier, confirmed", [
+    ("The agreement took effect today.", "The board has no vote on distribution.", True),
+    ("The agreement took effect today.", "The board has no vote on prices.", False),
+    ("The agreement took effect today.", "The board's vote on distribution is pending.", False),
+    ("The agreement took effect today.", "The regulator disputed the loss of distribution.", False),
+    ("The agreement closed today for a trial.", "The board has no vote on distribution.", False),
+    ("The distribution agreement closed today.", "The board has no vote on distribution.", False),
+    ("The agreement took effect today until June.", "The board has no vote on distribution.", False),
+])
+def test_joint_evidence_can_stand_without_a_pure_completion_notice(lead, qualifier, confirmed):
+    raw, context, answer = example()
+    stop = "I sell if a competitor gains sole control of distribution."
+    context["conditions"] = ("A growing network.", "Control matters.", f"A bid is fine. {stop}")
+    context["event"] = f"{lead} A reseller now has exclusive rights to assign routes. {qualifier}"
+    raw["observation_ids"] = ["fact1", "fact2", "fact3"]
+    answer.update(exit_quote=stop, fact_ids=["fact3", "fact2"])
+    check = exit_check(raw, context)
+    assert check.confirmed(json.dumps(answer)) is confirmed
+    assert not check.confirmed(json.dumps(answer | {"fact_ids": ["fact2"]}))
+    assert not check.confirmed(json.dumps(answer | {"fact_ids": ["fact1", "fact2"]}))
+
+
 @pytest.mark.parametrize("outcome", [
     "A rival now expects to control the port operating rights.",
     "A rival now controls the port operating rights except for freight.",
