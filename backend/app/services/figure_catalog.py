@@ -147,14 +147,31 @@ def figures(sources: dict[str, str], prefix: str, *, currency: str | None = None
     return result
 
 
+def check_revisions(facts, numbers, used):
+    """A later correction can invalidate a calculation without repeating its metric."""
+    for key, text in facts.items():
+        if re.search(r"\b(?:withdrawn|retracted|rescinded|invalidated)\b", text, re.I):
+            raise ValueError("Withdrawn evidence")
+        if re.search(r"\b(?:correct|revis|restat|supersed)\w*", text, re.I):
+            refs = {r for r, f in numbers.items() if f.key == key}
+            if not refs or not refs.issubset(used):
+                raise ValueError("Unresolved correction")
+
+
 def masked(sources: dict[str, str], catalog: dict[str, Figure]) -> dict[str, str]:
     """Keep original sentence and occurrence order, never arithmetic or magnitudes."""
+    return annotate(sources, catalog, mask_values=True)
+
+
+def annotate(sources: dict[str, str], catalog: dict[str, Figure], *, mask_values=False) -> dict[str, str]:
+    """Mark each occurrence at its source offset without changing the receipt text."""
     output = dict(sources)
     for ref, figure in reversed(catalog.items()):
         source = output.get(figure.key, "")
         if source[figure.start:figure.end] != figure.quote:
             raise ValueError("Source no longer matches catalog")
-        output[figure.key] = source[:figure.start] + f"[{ref}:{figure.unit}]" + source[figure.end:]
+        label = figure.unit if mask_values else figure.quote
+        output[figure.key] = source[:figure.start] + f"[{ref}:{label}]" + source[figure.end:]
     return output
 
 

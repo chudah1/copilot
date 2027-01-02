@@ -18,7 +18,7 @@ from app.services.condition_verification import _BEFORE, _YEAR, _terms
 from app.services.contract_scope import validate_scope
 from app.services.contract_terms import _FIRST_WINDOW, Terms
 from app.services.currencies import CURRENCIES
-from app.services.figure_catalog import Figure, figures, masked
+from app.services.figure_catalog import Figure, check_revisions, figures, masked
 from app.services.financial_report import needs_report
 from app.services.plan_operands import normalize_numbers, require_reported
 from app.services.quantity_math import Quantity, equivalent, evaluate
@@ -524,6 +524,7 @@ def prepare_contract(data: dict, context: dict) -> Contract | None:
             _require(data.get("measurement") is None and data.get("plan") is None)
             _require(window or re.search(r"\b(?:share|ratio|less|minus|per|divid\w*|average|sum|weighted|net of)\b",
                                          definition, re.I))
+        check_revisions(facts, catalog, required)
         signs = _signed_adjustments(written, facts, catalog)
         pairs = _paired_rates(facts, catalog)
         baseline = replacement_baseline(written, facts, catalog, rule, pairs)

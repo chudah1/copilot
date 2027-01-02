@@ -20,11 +20,12 @@ def single_result(plan: Plan, count: int) -> Plan:
     return plan
 
 
-def normalize_applied_rates(plan: Plan, amounts: list[Amount]) -> Plan:
+def normalize_applied_rates(plan: Plan, amounts: list[Amount], *, either_order=False) -> Plan:
     """Repair an ill-typed proposal only; the blind reader must independently multiply.
 
     percentage(a, b) is a ratio of like units. A directly quoted rate
-    in the second slot cannot be a divisor for an amount. Never infer
+    cannot form a ratio with money. Only a source-indexed audit can
+    confirm a product when the rate comes first. Never infer
     rates from a bare number or propagate an inferred ratio as a base.
     """
     rates = {f"r{i}" for i, a in enumerate(amounts, 1) if a.unit == "%" and 0 <= a.value <= 100}
@@ -34,7 +35,8 @@ def normalize_applied_rates(plan: Plan, amounts: list[Amount]) -> Plan:
     steps = []
     for i, step in enumerate(plan.steps, 1):
         if (step.operation in {"percentage", "multiply"} and len(step.inputs) == 2
-                and step.inputs[0] in bases and step.inputs[1] in rates):
+                and ((step.inputs[0] in bases and step.inputs[1] in rates)
+                     or (either_order and step.inputs[1] in bases and step.inputs[0] in rates))):
             if step.operation == "percentage":
                 step = step.model_copy(update={"operation": "multiply"})
             bases.add(f"s{i}")

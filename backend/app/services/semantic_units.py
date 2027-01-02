@@ -241,7 +241,8 @@ def _local_unit(figure: Figure, source: str, parsed: str, annual_flow: bool) -> 
             raise ValueError("Calendar label is not a measurement")
         if conversion := _CONVERSION.match(after):
             # “shares issued to the sellers” describes an action, not a conversion.
-            if conversion[1].lower().endswith("ed"):
+            if conversion[1].lower().endswith("ed") or (
+                    parsed != "number" and conversion[1].startswith(parsed + " ")):
                 return parsed
             return _atom(conversion[1]) + "/" + _atom(conversion[2])
         if rate := _PER_PERIOD.match(after):
@@ -283,6 +284,19 @@ def _shared_basis(selected, sources, local):
             local[left], local[right] = expected_volume, expected_price
 
 
+def paired_basis(first: Figure, second: Figure, source: str) -> str | None:
+    """In 'from $x to $y per unit' the final unit governs both quoted prices."""
+    if (first.key != second.key or first.unit not in _CURRENCIES or first.unit != second.unit
+            or not re.search(r"\bfrom\s+$", source[:first.start], re.I)
+            or not re.fullmatch(r"\s+to\s+", source[first.end:second.start], re.I)):
+        return None
+    tail = source[second.end:]
+    rate = _PER.match(tail) or re.match(r"\s+an? ([a-z-]+)\b", tail, re.I)
+    if rate and re.match(r"(?:$|[.,;!?]|\s+(?:under|before|after|on|in|for|and|during)\b)", tail[rate.end():], re.I):
+        return rate[0]
+    return None
+
+
 def _parallel_rates(selected, sources, local):
     """Resolve elided rates only for coordinated charges or repeated count/price pairs."""
     groups = {}
@@ -295,6 +309,12 @@ def _parallel_rates(selected, sources, local):
         if a.unit == "number" and (pair := _AT_PRICE.fullmatch(between)):
             group = _unit(pair[1].split()[-1])
             groups.setdefault(group, []).append(right)
+        elif basis := paired_basis(a, b, text):
+            if local[right] == b.unit:
+                local[right] = b.unit + "/" + _atom(basis.split()[-1])
+            if local[left] not in (a.unit, local[right]):
+                raise ValueError("Conflicting rate denominators")
+            local[left] = local[right]
         elif a.unit == b.unit and local[left] == a.unit and _ADJUSTMENT.fullmatch(between):
             # “£x [charge] and £y [charge] per [basis]” shares a trailing modifier.
             label = _COUNT.match(text, b.end)

@@ -16,18 +16,21 @@ from app.services.calculation_grounding import _canonical_change
 from app.services.calculation_rules import WrittenExit, compiled_exit
 from app.services.condition_verification import _NAMED_QUARTER, _YEAR
 from app.services.currencies import CURRENCIES
-from app.services.figure_catalog import Figure, apply_denominations, figures
+from app.services.figure_catalog import Figure, annotate, apply_denominations, check_revisions, figures
 from app.services.financial_basis import count_basis, has_scaled_basis
 from app.services.financial_tables import detect_table
-from app.services.plan_identity import normalize_rates, same_expression
+from app.services.plan_identity import normalize_applied_rates, normalize_rates, same_expression
 from app.services.plan_operands import require_reported
-from app.services.quantity_math import Quantity, equivalent, evaluate
+from app.services.plan_reconstruction import unique_readings
+from app.services.quantity_math import Quantity, equivalent, equivalent_allocation, equivalent_distribution, evaluate
 from app.services.quantity_units import _MASS, _unit
-from app.services.semantic_calculation import Formula, TestExpression, _cited, _combine_plans, _predicate
+from app.services.semantic_calculation import (
+    Formula, TestExpression, _cited, _combine_plans, _predicate, cited_group,
+)
 from app.services.semantic_periods import (
     _RELATIVE, _comparison_window, required_periods, verify_comparison, verify_single_period,
 )
-from app.services.semantic_units import audit_quantities, check_count_basis
+from app.services.semantic_units import audit_quantities, check_count_basis, paired_basis
 
 
 class Audit(BaseModel):
@@ -50,13 +53,17 @@ Check issuer, metric, units, population, exclusions, dates, maturity and every o
 Require actual completed results. Reject forecasts, unresolved contradictions, missing or ambiguous
 figures, mismatched units or periods, and unsupported assumptions. If unsure return insufficient,
 scope_matches false, tests [] and an empty limit_id.
+Each [ID:quote] marks one occurrence. Match the business role and period of each input.
+Identify the base, then each required addition or deduction. Keep the original base when
+it also serves as the denominator. Reuse its ID, never a different figure of the same value.
 Derive each expression directly from the report, using only f IDs and add(a,b,...),
 subtract(a,b), multiply(a,b), divide(a,b), average(a,b,...). Never use literals, c IDs or
 intermediate IDs. Use divide for ratios; the server applies percent or per-count scaling.
-For a level use period "single", or return separate tests in chronological order for an
-explicit run of consecutive periods, using their exact report labels. For a movement give
-two levels, period "current" then "prior", even for a fall. Each can be a single f ID or
-an expression. Do not compute the difference. Preserve each period's base, exclude unrelated
+The periods array specifies output slots only, not evidence. For each slot, return that
+exact label in order. Use "single" for one level, never a date. For a movement give two
+levels, "current" then "prior", even for a fall. Verify the requested periods against
+the written test and report; reject the request if they do not fit. Each level can be
+a single f ID or an expression. Do not compute the difference. Preserve each period's base, exclude unrelated
 figures and avoid counting a component twice."""
 
 
@@ -86,13 +93,20 @@ def _source_id(reading, facts, catalog):
     _require(reading.status == "actual")
     matches = [ref for ref, f in catalog.items() if f.key == reading.fact_id
                and _cited(f, source, reading.quantity)]
+    if len(matches) > 1 and tuple(matches) == cited_group(reading, source, catalog):
+        return None  # This operand has no single value. Rebuild from the original spans.
     if reading.period and (_NAMED_QUARTER.search(reading.period.lower()) or _YEAR.search(reading.period)):
         _require(any(_span(reading.period, text) for text in facts.values()))
     if not matches:
+        items = [(r, f) for r, f in catalog.items() if f.key == reading.fact_id]
+        for (ref, first), (_, second) in zip(items, items[1:]):
+            basis = paired_basis(first, second, source)
+            if basis and reading.quantity == first.quote + basis:
+                matches.append(ref)
         # In a parallel series the source may state a common noun only once.
         # Preserve the actual numeric span; never copy a model-supplied label.
-        for ref, f in catalog.items():
-            if f.key != reading.fact_id or f.unit != "number":
+        for ref, f in items:
+            if f.unit != "number":
                 continue
             suffix = reading.quantity.removeprefix(f.quote)
             if (suffix != reading.quantity and re.fullmatch(r" [A-Za-z-]+", suffix)
@@ -203,7 +217,13 @@ class NumericalAudit:
         _rate_units(self.label, units, self.figures, sources, self.limit_id)
         quantities = {r: units[r] for r in self.ids}
         if not same_expression(plan, self.proposal, len(self.ids)):
-            _require(len(formulas) == 1 and equivalent(plan, self.proposal, list(quantities.values())))
+            # Only the proposal may confuse a percentage of a base with a ratio.
+            # The independent expression must apply the exact rate by multiplication.
+            amounts = [Amount(q.value, q.unit, None) for q in quantities.values()]
+            proposal = normalize_applied_rates(self.proposal, amounts, either_order=True)
+            plans = plan, proposal, list(quantities.values())
+            _require(len(formulas) == 1 and (equivalent(*plans) or equivalent_allocation(*plans)
+                                           or equivalent_distribution(*plans)))
         results = []
         for formula in formulas:
             result = evaluate(formula.plan, [quantities[r] for r in formula.ids])
@@ -235,6 +255,10 @@ def prepare_audit(data, context, plan, written, facts):
     try:
         plan = _proposal(plan, test)
     except ValueError:
+        return None
+    test, plan = unique_readings(test, plan)
+    if any(r.fact_id.startswith("must") for r in test.readings):
+        # Only the two-reader path can bind a written factor independently of the report.
         return None
     numbers = apply_denominations(figures(facts, "f"), facts)
     currencies = {f.unit for f in numbers.values() if f.unit in CURRENCIES}
@@ -273,16 +297,15 @@ def prepare_audit(data, context, plan, written, facts):
             _require(rule and rule.comparison == "points")
     _require(all(r.fact_id in data["observation_ids"] for r in test.readings))
     ids = [_source_id(r, facts, numbers) for r in test.readings]
+    if None in ids:
+        return None
     _require(len(set(ids)) == len(ids))
     _reported_inputs(plan, ids, numbers, facts, " ".join(v for k, v in written.items() if k.startswith("must")))
     if limit.unit == "points":
         rates = frozenset(f"r{i}" for i, r in enumerate(ids, 1) if numbers[r].unit == "%")
         plan = normalize_rates(plan, reported_rates=rates)
-    _require(not any(re.search(r"\b(?:withdrawn|retracted|rescinded|invalidated)\b", text, re.I)
-                     for text in facts.values()))
+    check_revisions(facts, numbers, ids)
     for ref, f in numbers.items():
-        if ref not in ids:
-            _require(not re.search(r"\b(?:correct|revis|restat|supersed)\w*", facts[f.key], re.I))
         if ref not in ids and f.key not in data["observation_ids"]:
             _require(not any(_span(r.metric, facts[f.key]) for r in test.readings))
     periods = required_periods(condition, test.count, context["event"], separate_sources=True)
@@ -318,8 +341,7 @@ def prepare_audit(data, context, plan, written, facts):
             label = test.threshold[len(limit.quote):].strip() or None
 
     catalog = numbers | limits
-    prompt = json.dumps(dict(issuer=context.get("company_name"), ticker=context.get("ticker"),
-                             written=written, report=facts,
-                             inputs={r: [f.key, f.quote] for r, f in catalog.items()}), ensure_ascii=False)
+    prompt = json.dumps(dict(issuer=context.get("company_name"), ticker=context.get("ticker"), periods=periods,
+                             written=annotate(written, limits), report=annotate(facts, numbers)), ensure_ascii=False)
     return NumericalAudit(prompt, plan, written | facts, catalog, ids, limit_id, operator, test.kind,
                           tuple(p.casefold() for p in periods), label, scale, rule, single_label, condition)

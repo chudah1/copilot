@@ -74,7 +74,7 @@ def _remap(plan, symbols):
     return plan.model_copy(update={"steps": steps})
 
 
-def _unique_readings(test, plan):
+def unique_readings(test, plan):
     # A model may repeat a reading instead of reusing its ID. Coalesce only
     # identical citations; distinct labels for the same span remain an error.
     readings, refs = {}, {}
@@ -133,7 +133,7 @@ def prepare_check(plan: Plan, raw: dict, *, conditions, cited, facts, observed) 
     test = Measurement.model_validate(raw)
     plan = single_result(plan, test.count)
     validate_shape(plan, len(test.readings), independent=True)
-    test, plan = _unique_readings(test, plan)
+    test, plan = unique_readings(test, plan)
     rule = bind_exit(test, conditions, cited, plan=plan)
     _require(rule.count == 1 and sum(map(len, facts.values())) <= 12000)
     plan = _canonical_change(normalize_rates(plan), test)

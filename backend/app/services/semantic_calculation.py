@@ -16,9 +16,9 @@ from app.services.calculation_rules import WrittenExit, compiled_exit, condition
 from app.services.condition_verification import (
     _AFTER, _BEFORE, _COMPARISONS, _DOWN, _MONTH, _UP, _YEAR, _quarter_number, _terms, _test,
 )
-from app.services.contract_terms import _EXIT, _comparison_prefix
+from app.services.contract_terms import _EXIT, _FACTOR, _comparison_prefix
 from app.services.currencies import CURRENCIES
-from app.services.figure_catalog import Figure, apply_denominations, figures
+from app.services.figure_catalog import Figure, annotate, apply_denominations, check_revisions, figures
 from app.services.financial_basis import count_basis
 from app.services.financial_report import needs_report
 from app.services.financial_tables import detect_table
@@ -360,6 +360,22 @@ def _cited(figure, source, quote):
     return False
 
 
+def cited_group(reading, source, catalog):
+    """Multiple whole amounts in one unique, verbatim span. Never infer their operation."""
+    quote = reading.quantity.strip()
+    text = source.casefold()
+    start = text.find(quote.casefold())
+    if (start < 0 or len(text) != len(source) or len(quote) > 400 or not _span(quote, source)
+            or text.find(quote.casefold(), start + 1) >= 0):
+        return ()
+    end = start + len(quote)
+    refs = [ref for ref, f in catalog.items() if f.key == reading.fact_id and f.start < end and f.end > start]
+    if len(refs) < 2 or any(catalog[r].column or catalog[r].start < start or catalog[r].end > end
+                            for r in refs):
+        return ()
+    return tuple(refs)
+
+
 _REVIEW = re.compile(r"\b(?:review|watch|warning|revisit|reconsider|reassess)\b")
 _NEGATED = re.compile(r"\b(?:not|never|might|may|could|unless|except)\b|n['’]t\b")
 
@@ -422,8 +438,9 @@ def _request(context, written, facts, catalog, required, limit_id, count, *, rev
     pairs = tuple(_group_pairs(facts, catalog, required))
     required = set(required) | {base for base, _ in pairs}
     _check(len(required) <= 32)
+    reported = {r: f for r, f in catalog.items() if r in required and r.startswith("f")}
     payload = {"issuer": context.get("company_name"), "ticker": context.get("ticker"),
-               "written": written, "report": facts, "limit": catalog[limit_id].quote,
+               "written": written, "report": annotate(facts, reported), "limit": catalog[limit_id].quote,
                "periods": periods, "inputs": {r: [f.key, f.quote] for r, f in catalog.items() if r in required}}
     columns = {r: f.column for r, f in catalog.items() if r in required and f.column}
     if columns:
@@ -568,8 +585,19 @@ def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
                 matching = [r for r, f in numbers.items() if f.key == key
                             and (label := shared_unit(f, sources[key], numbers))
                             and reading.quantity.casefold() == f"{f.quote} {label}".casefold()]
+            if len(matching) > 1 and key.startswith("fact"):
+                _check(tuple(matching) == cited_group(reading, sources[key], numbers))
+                _check(not required.intersection(matching))
+                citations.update(dict.fromkeys(matching, reading))
+                required.update(matching)
+                continue
             _check(len(matching) == 1)
             ref = matching[0]
+            if key.startswith("must"):
+                # A time window is not a multiplier. Require the written operation.
+                require_reported(sources[key])
+                f = constants[ref]
+                _check(f.unit == "number" and f.value > 0 and _FACTOR.search(sources[key][:f.start].lower()))
             if ref in citations:
                 earlier = citations[ref]
                 _check(reading.metric.casefold() == earlier.metric.casefold() and reading.status == earlier.status)
@@ -581,6 +609,7 @@ def prepare_semantic(data: dict, context: dict) -> SemanticRequest | None:
             citations[ref] = reading
             required.add(ref)
         _check(sum(r.startswith("f") for r in required) >= 2)
+        check_revisions(facts, numbers, required)
         factors = [r for r, f in constants.items() if f.key.startswith("must")
                    and re.search(r"\bfixed\s+$", written[f.key][:f.start], re.I)
                    and re.match(r"[- ](?:day|week|month|year|hour)s?\b", written[f.key][f.end:], re.I)]

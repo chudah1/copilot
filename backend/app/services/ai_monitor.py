@@ -157,17 +157,24 @@ For a decisive numeric exit requiring arithmetic, supply plan alongside measurem
 Use null for direct observations, simple reported changes, benchmarks, or if no
 calculation is needed. Cite every operand's exact source metric
 and period; include the year when given. Cite both the definition and the exit if split.
-Only use a formula supported by the written test. Never supply your own numbers.
+Translate the written definition first. Identify the result and its unit, the original
+base, and which amounts are already included in it. Match each to its own report period
+and population. Apply each adjustment once. Never supply your own numbers.
 Plan = {"steps":[{"operation":"subtract","inputs":["r1","r2"]},
 {"operation":"percentage","inputs":["s1","r3"]}],"outputs":["s2"]}.
 This example means (first reading minus second) as a percentage of third. References
 r1, r2, ... follow measurement.readings in order; s1, s2, ... follow earlier steps.
-List each source quantity once. Use every reading and step; reuse its reference if the
-definition requires the same base or factor more than once. Do not double count.
-Available operations:
-add, subtract, multiply, divide, percentage (part then whole), change (current then
-prior, signed percent), points (current percent then prior percent), average, rolling_sum,
-rolling_average. A rolling total has one output covering all adjacent periods, whereas
+Give each operand its own reading, even if several appear together. List a source
+quantity only once and reuse its ID. An explicit fixed multiplier in the definition
+uses its must ID with status other; dates, thresholds and forecasts are not multipliers.
+Choose operations by the units they produce:
+- multiply(amount, reported percent) applies a rate and returns an amount. Do not divide
+  the rate by 100. percentage(part, whole) divides like quantities and returns a percent.
+- divide returns a ratio or a per-unit amount. Keep the denominator specified in the test.
+- add, subtract and average take like units. Subtract excluded items from a gross amount,
+  not from an amount already reported net of them.
+- change compares current to prior as a signed percent; points compares two percentages.
+- rolling_sum and rolling_average have one output covering all adjacent periods, whereas
 consecutive misses require a separate output per period. Use count for the number of
 periods in the written test and cadence for their frequency. Never mix business lines.
 For a decline still use change(current,prior) or points(current,prior); the server

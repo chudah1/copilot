@@ -1,8 +1,8 @@
 """Resolve repeated exit tests from the written count and explicit report headings."""
-from calendar import month_abbr, month_name
+from calendar import month_abbr, month_name, monthrange
 import re
 
-from app.services.alert_measurements import _period
+from app.services.alert_measurements import _period, _span
 from app.services.calculation_engine import Plan
 from app.services.calculation_rules import WrittenExit
 from app.services.condition_verification import (
@@ -33,6 +33,10 @@ _RELATIVE = re.compile(r"\b(this|current|last|prior|previous|preceding) (?:fisca
 _NAMED_PERIOD = re.compile(rf"\b(this|current|last|prior|previous|preceding) ({_MONTH})(?: quarter)?\b")
 _MONTH_QUARTER = re.compile(rf"\b(?:(last|prior|previous|preceding) )?({_MONTH}) quarter\b")
 _DATED_YEAR = re.compile(rf"\b(?:in|for|during|year|fy|q[1-4])\s+({_YEAR.pattern})")
+_CUTOFF = re.compile(
+    rf"\b(?:(?P<day>\d{{1,2}}) (?P<month>{_MONTH})|(?P<us_month>{_MONTH})(?: (?P<us_day>\d{{1,2}}),?)?)"
+    rf" (?P<year>{_YEAR.pattern})"
+)
 _SEPARATOR = re.compile(r"[,;](?!\d)|\b(?:and|but|while|whereas|versus|vs)\b")
 
 
@@ -129,11 +133,11 @@ def _period_roles(source, entries, years, current_quarter):
     if current_quarter:
         markers.extend((m.start(), _quarter_number(m[0]) == current_quarter)
                        for m in _NAMED_QUARTER.finditer(source))
-    for m in _DATED_YEAR.finditer(source):
-        if any(f.start < m.end(1) and f.end > m.start(1) for _, f in entries):
+    for m, year in _reporting_years(source):
+        if any(f.start < m.end() and f.end > m.start() for _, f in entries):
             raise ValueError("A reporting year cannot be an operand")
         if len(years) == 2:
-            markers.append((m.start(), m[1] == max(years)))
+            markers.append((m.start(), year == max(years)))
     roles = {role for _, role in markers}
     if len(roles) <= 1:
         return next(iter(roles), None), {}
@@ -151,6 +155,24 @@ def _period_roles(source, entries, years, current_quarter):
     return None, local
 
 
+def _reporting_years(text):
+    """A full date can identify a year, but only against the same calendar cutoff."""
+    for m in _DATED_YEAR.finditer(text):
+        yield m, m[1]
+    cutoff = None
+    for m in _CUTOFF.finditer(text):
+        month = list(month_name).index(_MONTHS[m["month"] or m["us_month"]])
+        day = m["day"] or m["us_day"]
+        if day is not None:
+            day = int(day)
+            if not 1 <= day <= monthrange(int(m["year"]), month)[1]:
+                raise ValueError("Invalid reporting date")
+        if cutoff not in (None, (month, day)):
+            raise ValueError("Non-comparable reporting dates")
+        cutoff = (month, day)
+        yield m, m["year"]
+
+
 def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str, str],
                       rule: WrittenExit | None) -> None:
     """Check the period order against the original report, not just reader agreement."""
@@ -165,7 +187,10 @@ def verify_comparison(plan: Plan, catalog: dict[str, Figure], sources: dict[str,
     text = " ".join(s.lower() for key, s in sources.items() if key in facts)
     if rule:
         _comparison_window(rule, text)
-    years = set(_DATED_YEAR.findall(text))
+    years = {year for _, year in _reporting_years(text)}
+    if _CUTOFF.search(text) and len(years) > 1:
+        if not rule or not (rule.cadence == "year" or _YOY.search((rule.definition + " " + rule.condition).lower())):
+            raise ValueError("Matching calendar cutoffs establish only an annual comparison")
     paired_current = _paired_quarter(rule, sources, facts) if rule else None
     quarters = {_quarter_number(m[0]) for m in _NAMED_QUARTER.finditer(text)}
     current_quarter = None
@@ -279,6 +304,13 @@ def verify_paired_columns(periods: tuple[str, ...], catalog: dict[str, Figure],
     rows = [(r, f) for r, f in catalog.items() if r.startswith("f")]
     monthly = any(f.column for _, f in rows)
     if not monthly and periods != ("first half", "second half"):
+        if len(periods) > 1:
+            for period, refs in zip(periods, columns, strict=True):
+                for ref in refs:
+                    if ref.startswith("f"):
+                        sentence = sources[catalog[ref].key]
+                        if [p for p in periods if _span(p, sentence)] != [period]:
+                            raise ValueError("Unproven period for reported figure")
         return
     if len(periods) != 2 or len(columns) != 2:
         raise ValueError("Expected two period columns")
